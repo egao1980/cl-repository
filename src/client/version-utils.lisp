@@ -52,10 +52,17 @@ Numeric segments sort after alpha segments and by integer value."
           (t 0)))))
 
 (defun version< (left right)
-  "Return T when LEFT should be ordered before RIGHT."
-  (let ((cmp (compare-segments (split-version-segments left)
-                               (split-version-segments right))))
-    (< cmp 0)))
+  "Return T when LEFT should be ordered before RIGHT.
+   latest, what a package whose .asd has no :version used to install as, is
+   older than any version: next to cl+ssl/latest/ a cl+ssl/<commit>/ install
+   is preferred, and the latest one is resolved again (#216). By segments it
+   sorted after a commit starting with a lower letter (d7a92f9…)."
+  (let ((left-latest (string-equal left "latest"))
+        (right-latest (string-equal right "latest")))
+    (cond ((or left-latest right-latest) (and left-latest (not right-latest)))
+          (t (< (compare-segments (split-version-segments left)
+                                  (split-version-segments right))
+                0)))))
 
 (defun select-preferred-version (versions)
   "Choose the best/latest version from VERSIONS."

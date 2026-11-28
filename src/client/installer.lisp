@@ -191,8 +191,8 @@
         (let ((result (if (eq type :ocicl)
                           (install-from-ocicl-manifest reg repository obj reference registry-url)
                           (etypecase obj
-                            (image-index (install-from-index reg repository obj registry-url))
-                            (manifest (install-from-manifest reg repository obj registry-url))))))
+                            (image-index (install-from-index reg repository obj registry-url :tag reference))
+                            (manifest (install-from-manifest reg repository obj registry-url :tag reference))))))
           (setf (install-result-index-digest result) index-digest)
           result)))))
 
@@ -200,7 +200,21 @@
   "Compute the tarball prefix that the packager uses: \"<name>-<version>/\"."
   (format nil "~a-~a/" name (or version "latest")))
 
-(defun install-from-index (registry repository index registry-url)
+(defun install-version (config-version tag)
+  "The version a package installs as, its install directory and lock entry:
+   the :version of its config. A package whose .asd has none (cl+ssl, published
+   at commit tags) installs as the tag it was pulled by, unless that is
+   latest or a digest: then latest. Installed as latest from a commit tag,
+   cl-repo.lock recorded cl+ssl at version latest, whose tag is the
+   system-name anchor, and a locked install then failed on it (#216)."
+  (cond (config-version)
+        ((and (stringp tag) (plusp (length tag))
+              (not (string-equal tag "latest"))
+              (not (find #\: tag)))
+         tag)
+        (t "latest")))
+
+(defun install-from-index (registry repository index registry-url &key tag)
   "Install from an image index - resolve platform and pull appropriate manifests.
    *REQUESTED-OVERLAY* names an opt-in overlay (cuda) placed on top of the automatic stack."
   (multiple-value-bind (universal-desc overlay-descs)
@@ -223,8 +237,9 @@
                      (from-json 'cl-system-config
                                 (babel:octets-to-string config-json :encoding :utf-8))))
            (name (if config (config-system-name config) repository))
-           (version (or (and config (cl-oci/config:config-version config)) "latest"))
-           (strip-prefix (compute-strip-prefix name version))
+           (version (install-version (and config (cl-oci/config:config-version config)) tag))
+           ;; the packager's prefix names the config's version, latest when it has none
+           (strip-prefix (compute-strip-prefix name (and config (cl-oci/config:config-version config))))
            (install-dir (system-install-path name version)))
       ;; A provides link systems/NAME -> systems/OTHER/ would put this install
       ;; in OTHER's directory (#124, #128).
@@ -276,7 +291,7 @@
                            :overlay-digests overlay-digests
                            :registry-url registry-url))))
 
-(defun install-from-manifest (registry repository manifest registry-url)
+(defun install-from-manifest (registry repository manifest registry-url &key tag)
   "Install from a single manifest (no index)."
   (when (and (null (manifest-layers manifest))
              (let ((at (manifest-artifact-type manifest)))
@@ -287,8 +302,8 @@
          (config (from-json 'cl-system-config
                             (babel:octets-to-string config-json :encoding :utf-8)))
          (name (config-system-name config))
-         (version (or (cl-oci/config:config-version config) "latest"))
-         (strip-prefix (compute-strip-prefix name version))
+         (version (install-version (cl-oci/config:config-version config) tag))
+         (strip-prefix (compute-strip-prefix name (cl-oci/config:config-version config)))
          (install-dir (system-install-path name version)))
     (claim-system-directory name)
     (ensure-directories-exist (merge-pathnames "x" install-dir))
