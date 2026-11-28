@@ -179,6 +179,88 @@
       (uiop:delete-directory-tree client :validate t :if-does-not-exist :ignore)
       (uiop:delete-directory-tree checkout :validate t :if-does-not-exist :ignore))))
 
+(defun %write-file (path text)
+  (ensure-directories-exist path)
+  (with-open-file (s path :direction :output :if-exists :supersede)
+    (write-string text s)))
+
+(deftest-unpinned issue-208-a-secondary-the-pinned-file-lacks-is-not-found-without-a-reread
+  "cl-repository#208: FIND-SYSTEM of pin-demo/extra while the image runs
+   pin-demo 1.0.0, pinned, whose .asd does not define it. The pin had no
+   entry for the name, so ASDF loaded the .asd the registry gave for it:
+   the 2.0.0 one (which redefines pin-demo) or the pinned file again. Either
+   way pin-demo was registered anew and no longer COMPONENT-LOADED-P,
+   although its 1.0.0 code still ran, and a LOAD-SYSTEM after that loaded it
+   a second time. Now the pinned copy answers for its secondary systems:
+   one it defines is returned as registered, one it does not define is not
+   found, and no .asd is read."
+  (let ((live (%tmp-tree "s-live")) (newer (%tmp-tree "s-newer"))
+        (saved asdf:*source-registry-parameter*)
+        (flag (intern "*PIN-DEMO-208-READ*" :cl-user)))
+    (%write-system live "1.0.0")
+    (with-open-file (s (merge-pathnames "pin-demo.asd" live) :direction :output
+                                                             :if-exists :append)
+      (format s "(defsystem \"pin-demo/tests\" :depends-on (\"pin-demo\"))~%"))
+    (%write-file (merge-pathnames "pin-pi/pin-pi.asd" live)
+                 "(defsystem \"pin-pi\" :class :package-inferred-system :version \"1.0.0\")")
+    (%write-file (merge-pathnames "pin-pi/sub.lisp" live)
+                 "(defpackage :pin-pi/sub (:use :cl)) (in-package :pin-pi/sub)")
+    (%write-file (merge-pathnames "pin-demo.asd" newer)
+                 "(defparameter cl-user::*pin-demo-208-read* t)
+(defsystem \"pin-demo\" :version \"2.0.0\")
+(defsystem \"pin-demo/extra\" :depends-on (\"pin-demo\"))")
+    (%write-file (merge-pathnames "pin-pi.asd" newer)
+                 "(defparameter cl-user::*pin-demo-208-read* t)
+(defsystem \"pin-pi\" :class :package-inferred-system :version \"2.0.0\")")
+    (makunbound flag)
+    (unwind-protect
+        (progn
+          (asdf:initialize-source-registry
+           `(:source-registry (:tree ,live) :ignore-inherited-configuration))
+          (%load "pin-demo")
+          (%load "pin-pi")
+          (flet ((check (label)
+                   (with-loaded-systems-pinned ()
+                     (let ((asdf/session:*asdf-session* nil))
+                       (ok (null (asdf:find-system "pin-demo/extra" nil))
+                           (format nil "~a: a secondary the pinned file lacks is not found" label))
+                       (ok (signals (asdf:find-system "pin-demo/extra") 'asdf:missing-component)
+                           (format nil "~a: with ERROR-P, MISSING-COMPONENT" label)))
+                     (ok (eq (asdf:registered-system "pin-demo/tests") (%find "pin-demo/tests"))
+                         (format nil "~a: a secondary the pinned file defines is the registered one"
+                                 label))
+                     (ok (%find "pin-pi/sub")
+                         (format nil "~a: a package-inferred secondary comes from the pinned primary"
+                                 label))
+                     (ok (asdf:component-loaded-p "pin-demo")
+                         (format nil "~a: the running pin-demo is still loaded" label))
+                     (ok (asdf:component-loaded-p "pin-pi")
+                         (format nil "~a: the running pin-pi is still loaded" label))
+                     (ok (equal "1.0.0" (asdf:component-version (asdf:registered-system "pin-demo")))
+                         (format nil "~a: pin-demo 1.0.0 stays registered" label))
+                     (ok (not (boundp flag))
+                         (format nil "~a: no other .asd was read" label)))))
+            ;; the registry gives the newer release first
+            (asdf:initialize-source-registry
+             `(:source-registry (:tree ,newer) (:tree ,live) :ignore-inherited-configuration))
+            (check "newer first")
+            ;; the registry gives the pinned files themselves
+            (asdf:initialize-source-registry
+             `(:source-registry (:tree ,live) :ignore-inherited-configuration))
+            (check "pinned files"))
+          (testing "unpinned, the registry decides again"
+            (asdf:initialize-source-registry
+             `(:source-registry (:tree ,newer) (:tree ,live) :ignore-inherited-configuration))
+            (ok (%find "pin-demo/extra"))))
+      (makunbound flag)
+      (dolist (s '("pin-demo" "pin-demo/tests" "pin-demo/extra" "pin-pi" "pin-pi/sub"))
+        (asdf:clear-system s))
+      (dolist (p '("PIN-DEMO" "PIN-PI/SUB"))
+        (when (find-package p) (delete-package p)))
+      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
+      (uiop:delete-directory-tree live :validate t :if-does-not-exist :ignore)
+      (uiop:delete-directory-tree newer :validate t :if-does-not-exist :ignore))))
+
 (deftest defined-system-names-skip-dot-directories
   "A checkout's .qlot/ links into ~/.cache/qlot; its systems are not the checkout's."
   (let* ((checkout (%tmp-tree "co-dot"))
