@@ -13,7 +13,7 @@
                 #:install-result-overlay-digest #:install-result-overlay-digests
                 #:install-result-registry-url #:provides-link-target)
   (:import-from :cl-repository-client/lockfile
-                #:lockfile-entry #:lockfile-path
+                #:lockfile-entry #:lockfile-path #:read-lockfile-inputs
                 #:lockfile-entry-system #:lockfile-entry-version
                 #:lockfile-entry-index-digest #:lockfile-entry-registry)
   (:import-from :cl-repository-client/protected-systems #:implementation-system-p)
@@ -30,6 +30,7 @@
                 #:verify-lockfile-entry-digest #:*default-namespace* #:lockfile-digest-mismatch
                 #:lockfile-digest-mismatch-actual)
   (:export #:lockfile-not-current
+           #:project-inputs
            #:lockfile-not-current-path
            #:lockfile-not-current-reason
            #:lockfile-stale-reason
@@ -61,9 +62,9 @@
   ((path :initarg :path :reader lockfile-not-current-path)
    (reason :initarg :reason :reader lockfile-not-current-reason))
   (:documentation
-   "A sync or test with --locked found cl-repo.lock missing, older than a
-    project .asd or qlfile, or not locking the dependency closure, and was not
-    allowed to resolve.")
+   "A sync or test with --locked found cl-repo.lock missing, resolved from
+    other inputs (.asd, qlfile, qlfile.lock, cl-repo.conf content), or not
+    locking the dependency closure, and was not allowed to resolve.")
   (:report (lambda (c s)
              (format s "cl-repo: ~a is not current: ~a. ~
                         Run cl-repo sync without --locked to resolve and rewrite it."
@@ -89,26 +90,68 @@
                      (lockfile-entry-unavailable-cause c)))))
 
 (defun project-input-files (directory)
-  "The files the dependencies of the project in DIRECTORY are declared in:
-   its top-level .asd files, qlfile and qlfile.lock."
+  "The files the dependencies of the project in DIRECTORY are declared in or
+   resolved under: its top-level .asd files (with their :cl-repo extras),
+   qlfile, qlfile.lock and cl-repo.conf (registries, source policy), sorted
+   by name."
   (let ((dir (uiop:ensure-directory-pathname directory)))
-    (append (directory (merge-pathnames "*.asd" dir))
-            (remove-if-not #'probe-file
-                           (list (merge-pathnames "qlfile" dir)
-                                 (merge-pathnames "qlfile.lock" dir))))))
+    (sort (append (uiop:directory-files dir "*.asd")
+                  (remove-if-not #'probe-file
+                                 (mapcar (lambda (name) (merge-pathnames name dir))
+                                         '("qlfile" "qlfile.lock" "cl-repo.conf"))))
+          #'string< :key #'file-namestring)))
+
+(defun file-content-digest (file)
+  "sha256 digest string of FILE's bytes, CRLF read as LF: a checkout with
+   core.autocrlf (Windows) has the same content as one without."
+  (let* ((octets (with-open-file (s file :element-type '(unsigned-byte 8))
+                   (let ((v (make-array (file-length s) :element-type '(unsigned-byte 8))))
+                     (subseq v 0 (read-sequence v s)))))
+         (n (length octets))
+         (out (make-array n :element-type '(unsigned-byte 8) :fill-pointer 0)))
+    (dotimes (i n)
+      (let ((b (aref octets i)))
+        (unless (and (= b 13) (< (1+ i) n) (= (aref octets (1+ i)) 10))
+          (vector-push b out))))
+    (format-digest (compute-digest (coerce out '(simple-array (unsigned-byte 8) (*)))))))
+
+(defun project-inputs (directory)
+  "The inputs record of the project in DIRECTORY: (name digest) of each of
+   its PROJECT-INPUT-FILES, by content. cl-repo.lock records it when it is
+   written; the lock is current only while it is the same (#224). File write
+   dates play no part: a checkout gives every file a new one."
+  (mapcar (lambda (file) (list (file-namestring file) (file-content-digest file)))
+          (project-input-files directory)))
+
+(defun inputs-change (recorded current)
+  "A phrase naming the first file that differs between the inputs records
+   RECORDED and CURRENT, or NIL when they are the same."
+  (or (loop for (name digest) in current
+            for old = (assoc name recorded :test #'string=)
+            unless old return (format nil "~a was added" name)
+            unless (string= digest (second old)) return (format nil "~a changed" name))
+      (loop for (name) in recorded
+            unless (assoc name current :test #'string=)
+              return (format nil "~a was removed" name))))
 
 (defun lockfile-stale-reason (directory)
-  "NIL when DIRECTORY has a cl-repo.lock that no project .asd, qlfile or
-   qlfile.lock is newer than (file write dates). Otherwise why not, a phrase."
-  (let* ((lock (lockfile-path (uiop:ensure-directory-pathname directory)))
-         (date (and (probe-file lock) (file-write-date lock))))
-    (if (null date)
+  "NIL when DIRECTORY has a cl-repo.lock whose inputs record (the content
+   digests of the .asd files, qlfile, qlfile.lock and cl-repo.conf it was
+   resolved from) matches the project's files now. Otherwise why not, a
+   phrase. A lock an older client wrote has no record: it is not stale on
+   that account (NIL, and :UNRECORDED as the second value), and the other
+   checks of SYNC-FROM-LOCKFILE decide; a sync that uses it records the
+   inputs."
+  (let ((lock (lockfile-path (uiop:ensure-directory-pathname directory))))
+    (if (not (probe-file lock))
         "there is no cl-repo.lock"
-        (let ((newer (find-if (lambda (file)
-                                (let ((d (file-write-date file)))
-                                  (and d (> d date))))
-                              (project-input-files directory))))
-          (and newer (format nil "~a is newer" (file-namestring newer)))))))
+        (let ((recorded (handler-case (read-lockfile-inputs lock)
+                          ((or reader-error end-of-file) (e)
+                            (return-from lockfile-stale-reason
+                              (format nil "it cannot be read (~a)" e))))))
+          (if (eq recorded :none)
+              (values nil :unrecorded)
+              (inputs-change recorded (project-inputs directory)))))))
 
 ;;; The closure's packages
 

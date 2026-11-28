@@ -39,6 +39,10 @@ ASDF の二次システム（`ai-agent-protocol/mcp`）は GHCR のパス成分�
 
 `skip-catalog` は共有 `<ns>/catalog` だけを省略する（他リポの `GITHUB_TOKEN` は 403）。パッケージリポの `<ns>/<system>:latest` アンカーは常に書く（owning-repo トークンは書ける）。
 
+## `cl-repo.lock`
+
+S 式。エントリ（`:system`、`:version`、`:index-digest`、`:registry` など）のリストの後に 2 番目のフォーム `(:inputs (("name" "sha256:…") …))` が続く。プロジェクト直下の各 `.asd`、`qlfile`、`qlfile.lock`、`cl-repo.conf` の sha256（CRLF は LF として読む）である。これらの digest がファイルと一致する間だけ lock は最新である（閉包・ポリシー・系列・タグの検査も加わる）。ファイルの更新日時は使わない（#224）。古いクライアントは最初のフォームだけを読む。`:inputs` のない lock は他の検査が通れば最新で、sync（`--locked` でない）が記録を加える。
+
 ## 注意
 
 厳密な仕様（media types、anchors/referrers、layer roles、JSON 例）は `docs/spec.md` を参照してください。

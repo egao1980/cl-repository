@@ -4,7 +4,8 @@
                 #:lockfile-entry #:lockfile-entry-system #:lockfile-entry-version
                 #:lockfile-entry-index-digest #:lockfile-entry-source-digest
                 #:lockfile-entry-overlay-digest #:lockfile-entry-registry
-                #:read-lockfile #:write-lockfile #:add-lockfile-entry)
+                #:read-lockfile #:write-lockfile #:add-lockfile-entry
+                #:read-lockfile-inputs)
   (:import-from :cl-repository-client/installer
                 #:install-result #:make-install-result
                 #:install-result-path #:install-result-name #:install-result-version
@@ -76,6 +77,37 @@
                (ok (string= (lockfile-entry-version alex) "1.5"))
                (ok (string= (lockfile-entry-index-digest alex) "sha256:ccc")))))
       (when (probe-file tmp-path) (delete-file tmp-path)))))
+
+(deftest lockfile-inputs-record
+  "cl-repository#224: the inputs record is a second form. READ-LOCKFILE, and
+   an older client's (the first form only), read the entries as before."
+  (let ((path (merge-pathnames "cl-repo-inputs-test.lock" (uiop:temporary-directory)))
+        (inputs '(("foo.asd" "sha256:aaa") ("qlfile" "sha256:bbb")))
+        (entry (make-instance 'lockfile-entry :system "alexandria" :version "1.4"
+                                              :index-digest "sha256:idx" :registry "ghcr.io")))
+    (unwind-protect
+         (progn
+           (write-lockfile (list entry) path)
+           (ok (eq :none (read-lockfile-inputs path)) "no record written")
+           (write-lockfile (list entry) path inputs)
+           (ok (equal inputs (read-lockfile-inputs path)) "the record round-trips")
+           (ok (equal '((:system "alexandria" :version "1.4" :index-digest "sha256:idx"
+                         :registry "ghcr.io"))
+                      (with-open-file (s path)
+                        (let ((*read-eval* nil)) (read s))))
+               "an older client's read: the first form, the entries alone")
+           (ok (equal '("alexandria") (mapcar #'lockfile-entry-system (read-lockfile path))))
+           (add-lockfile-entry (make-instance 'lockfile-entry :system "cffi" :version "0.24.1"
+                                                              :index-digest "sha256:c"
+                                                              :registry "ghcr.io")
+                               path)
+           (ok (equal inputs (read-lockfile-inputs path)) "ADD-LOCKFILE-ENTRY keeps it")
+           (write-lockfile (list entry) path '())
+           (ok (null (read-lockfile-inputs path)) "an empty record is a record"))
+      (when (probe-file path) (delete-file path)))
+    (ok (eq :none (read-lockfile-inputs (merge-pathnames "does-not-exist.lock"
+                                                          (uiop:temporary-directory))))
+        "no lock: no record")))
 
 (deftest lockfile-read-missing
   (testing "Reading a non-existent lockfile returns NIL"

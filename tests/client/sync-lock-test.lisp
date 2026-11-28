@@ -3,10 +3,10 @@
   (:import-from :cl-repository-client/project #:cmd-sync #:cmd-test)
   (:import-from :cl-repository-client/sync-lock
                 #:lockfile-not-current #:lockfile-stale-reason #:closure-packages
-                #:closure-line-conflicts #:lockfile-tag-moved)
+                #:closure-line-conflicts #:lockfile-tag-moved #:project-inputs)
   (:import-from :cl-repository-client/commands #:lockfile-digest-mismatch)
   (:import-from :cl-repository-client/lockfile
-                #:lockfile-entry #:read-lockfile #:write-lockfile
+                #:lockfile-entry #:read-lockfile #:write-lockfile #:read-lockfile-inputs
                 #:lockfile-entry-system #:lockfile-entry-version
                 #:lockfile-entry-index-digest #:lockfile-entry-registry)
   (:import-from :cl-repository-client/installer #:make-install-result #:system-install-path)
@@ -87,18 +87,27 @@
                  for i from 0
                  collect `(setf (fdefinition ',(first pair)) (nth ,i ,saved)))))))
 
-(defun write-project (dir)
+(defun write-project (dir &key description (newline (string #\Newline)))
+  "The project's .asd. DESCRIPTION is an edit that keeps the dependencies;
+   NEWLINE the line end it is written with."
   (with-open-file (o (merge-pathnames (format nil "~a.asd" *project*) dir)
                      :direction :output :if-exists :supersede)
-    (format o "(defsystem ~s :depends-on (\"cl-repo-lk-a\") ~
-               :properties (:cl-repo (:ci (:with (\"cl-repo-lk-c\")))))~%"
-            *project*)))
+    (format o "(defsystem ~s~@[ :description ~s~] :depends-on (\"cl-repo-lk-a\") ~
+               :properties (:cl-repo (:ci (:with (\"cl-repo-lk-c\")))))~a"
+            *project* description newline)))
 
 (defun touch-project (dir)
-  "Rewrite the project's .asd a second after the lock: file write dates
-   count whole seconds."
+  "Rewrite the project's .asd with the same bytes a second after the lock
+   (file write dates count whole seconds): only its write date changes, as
+   in a fresh checkout."
   (sleep 1.1)
   (write-project dir))
+
+(defvar *edits* 0)
+
+(defun change-project (dir)
+  "Edit the project's .asd (a new :description, the same dependencies)."
+  (write-project dir :description (format nil "edit ~d" (incf *edits*))))
 
 (defun forget-systems ()
   (dolist (name (cons *project* *fake-systems*))
@@ -252,15 +261,93 @@
       (ok (equal '(("cl-repo-lk-b" . "1.0")) (closure-packages '("cl-repo-lk-b")))
           "what a fresh image under this registry loads"))))
 
-(deftest a-newer-asd-makes-the-lock-stale
+(deftest a-newer-asd-keeps-the-lock-current
+  "cl-repository#224: a write date is no content. After a checkout the .asd
+   can be newer than the lock: the lock stays current."
   (with-fake-registry (dir)
     (sync dir)
     (touch-project dir)
-    (ok (search ".asd is newer" (lockfile-stale-reason dir)))
+    (ok (> (file-write-date (merge-pathnames (format nil "~a.asd" *project*) dir)) (lock-date dir))
+        "precondition: the .asd is newer than the lock")
+    (ok (null (lockfile-stale-reason dir)) "the lock is current")
     (let ((date (lock-date dir))
           (calls (sync dir)))
+      (ok (quiet-p calls) "nothing resolved")
+      (ok (= date (lock-date dir)) "and the lock not rewritten"))
+    (ok (quiet-p (sync dir :locked t)) "--locked installs from it")))
+
+(deftest a-crlf-checkout-keeps-the-lock-current
+  "core.autocrlf: the same .asd with CRLF line ends is the same input."
+  (with-fake-registry (dir)
+    (sync dir)
+    (write-project dir :newline (coerce '(#\Return #\Newline) 'string))
+    (ok (null (lockfile-stale-reason dir)))))
+
+(deftest an-older-asd-that-changed-makes-the-lock-stale
+  "cl-repository#224: the lock newer than an edited .asd (checkout order)
+   is stale all the same."
+  (with-fake-registry (dir)
+    (sync dir)
+    (change-project dir)
+    (let ((path (merge-pathnames "cl-repo.lock" dir)))
+      (sleep 1.1)
+      (write-lockfile (read-lockfile path) path (read-lockfile-inputs path)))
+    (ok (< (file-write-date (merge-pathnames (format nil "~a.asd" *project*) dir)) (lock-date dir))
+        "precondition: the lock is newer than the .asd")
+    (ok (equal (format nil "~a.asd changed" *project*) (lockfile-stale-reason dir))
+        (format nil "stale: ~a" (lockfile-stale-reason dir)))
+    (ok (resolved-p (sync dir)) "resolved again")
+    (ok (null (lockfile-stale-reason dir)))))
+
+(deftest a-changed-input-file-set-makes-the-lock-stale
+  (with-fake-registry (dir)
+    (sync dir)
+    (let ((conf (merge-pathnames "cl-repo.conf" dir)))
+      (with-open-file (o conf :direction :output :if-exists :supersede)
+        (write-line "(:registries ())" o))
+      (ok (equal "cl-repo.conf was added" (lockfile-stale-reason dir)))
+      (delete-file conf)
+      (ok (null (lockfile-stale-reason dir)) "and current again without it"))
+    (let ((other (merge-pathnames "other.asd" dir))
+          (path (merge-pathnames "cl-repo.lock" dir)))
+      (with-open-file (o other :direction :output)
+        (write-line "(defsystem \"other\")" o))
+      ;; the lock as a sync with other.asd present records it
+      (write-lockfile (read-lockfile path) path (project-inputs dir))
+      (ok (null (lockfile-stale-reason dir)) "precondition: other.asd recorded")
+      (delete-file other))
+    (ok (equal "other.asd was removed" (lockfile-stale-reason dir)))))
+
+(deftest a-lock-without-an-inputs-record-is-current-and-gets-one
+  "cl-repository#224: a lock an older client wrote records no inputs. It is
+   current when the other checks pass; a sync from it adds the record and
+   keeps the entries, --locked leaves the file as it is."
+  (with-fake-registry (dir)
+    (sync dir)
+    (let ((path (merge-pathnames "cl-repo.lock" dir)))
+      (write-lockfile (read-lockfile path) path)
+      (ok (eq :none (read-lockfile-inputs path)) "precondition: no record")
+      (touch-project dir)
+      (multiple-value-bind (reason unrecorded) (lockfile-stale-reason dir)
+        (ok (null reason))
+        (ok (eq :unrecorded unrecorded)))
+      (ok (quiet-p (sync dir :locked t)) "--locked installs from it")
+      (ok (eq :none (read-lockfile-inputs path)) "and does not write it")
+      (ok (quiet-p (sync dir)) "a sync installs from it")
+      (ok (equal (project-inputs dir) (read-lockfile-inputs path)) "and records the inputs")
+      (ok (equal *closure-lock* (lock-of dir)) "the entries unchanged"))))
+
+(deftest a-changed-asd-makes-the-lock-stale
+  (with-fake-registry (dir)
+    (sync dir)
+    (change-project dir)
+    (ok (search ".asd changed" (lockfile-stale-reason dir)))
+    (let ((before (read-lockfile-inputs (merge-pathnames "cl-repo.lock" dir)))
+          (calls (sync dir)))
       (ok (resolved-p calls) "resolved again")
-      (ok (> (lock-date dir) date) "and the lock rewritten")
+      (ok (and (not (equal before (project-inputs dir)))
+               (equal (project-inputs dir) (read-lockfile-inputs (merge-pathnames "cl-repo.lock" dir))))
+          "and the lock rewritten, with the edited .asd's record")
       (ok (equal *closure-lock* (lock-of dir)))
       (ok (null (lockfile-stale-reason dir))))))
 
@@ -279,18 +366,18 @@
     (ok (quiet-p *calls*))
     (sync dir)
     (ok (quiet-p (sync dir :locked t)) "a current lock is installed")
-    (touch-project dir)
+    (change-project dir)
     (let ((e (handler-case (progn (sync dir :locked t) nil)
                (lockfile-not-current (e) e))))
       (ok e "a stale lock")
-      (ok (and e (search ".asd is newer" (princ-to-string e))) "says why"))
+      (ok (and e (search ".asd changed" (princ-to-string e))) "says why"))
     (ok (quiet-p *calls*) "nothing resolved")
     (ok (signals (sync dir :locked t :lock nil) 'error) "--locked with --no-lock")))
 
 (deftest no-lock-resolves-and-leaves-the-lock-alone
   (with-fake-registry (dir)
     (sync dir)
-    (touch-project dir)
+    (change-project dir)
     (let* ((leaked '())
            (date (lock-date dir))
            (before (lock-of dir))
@@ -653,7 +740,7 @@
                             (read-lockfile (merge-pathnames "cl-repo.lock" dir)))
                     (merge-pathnames "cl-repo.lock" dir))
     (sync dir)
-    (touch-project dir)
+    (change-project dir)
     (let ((calls (sync dir)))
       (ok (resolved-p calls) "resolved")
       (ok (equal '("cl-repo-lk-b" "1.0" "sha256:cl-repo-lk-b-1.0" "https://fake.test")
@@ -728,7 +815,6 @@
     (ok (equal "1.0" (cdr (assoc "cl-repo-ml-pg" (lock-versions dir) :test #'string=)))
         (format nil "precondition, the old lock: ~s" (lock-versions dir)))
     (setf *spec* *lines-spec-2*)
-    (sleep 1.1)
     (write-asd dir '("cl-repo-ml-pg" "cl-repo-ml-duck"))
     (sync dir)
     (ok (equal '(("cl-repo-ml-duck" . "1.0") ("cl-repo-ml-pg" . "2.0") ("cl-repo-ml-proto" . "2.0"))
@@ -745,7 +831,6 @@
   (with-line-registry (dir)
     (sync dir)
     (setf *spec* *lines-spec-2*)
-    (sleep 1.1)
     (write-asd dir '("cl-repo-ml-pg" "cl-repo-ml-duck"))
     (sync dir)
     (write-lockfile (list (make-instance 'lockfile-entry
@@ -761,7 +846,7 @@
                                          :index-digest "sha256:cl-repo-ml-proto-2.0"
                                          :registry "https://fake.test"))
                     (merge-pathnames "cl-repo.lock" dir))
-    (ok (null (lockfile-stale-reason dir)) "precondition: nothing is newer than the lock")
+    (ok (null (lockfile-stale-reason dir)) "precondition: the inputs did not change")
     (let ((e (handler-case (progn (sync dir :locked t) nil)
                (lockfile-not-current (e) e))))
       (ok e "--locked: not current")

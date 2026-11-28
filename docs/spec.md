@@ -344,7 +344,18 @@ The cl-repo installer skips source-role layers when extracting overlays (they ar
   :index-digest "sha256:ddd..."
   :source-digest "sha256:eee..."
   :registry "ghcr.io/cl-systems"))
+;;; the project files this lock was resolved from
+(:inputs (("cffi-user.asd" "sha256:fff...")
+          ("cl-repo.conf" "sha256:999...")))
 ```
+
+The second form (cl-repository#224) records the sha256 of each top-level
+`.asd`, `qlfile`, `qlfile.lock` and `cl-repo.conf` of the project, CRLF read
+as LF. The lock is current only while those digests match the files (plus
+the closure, policy, line and tag checks); file write dates are not used.
+Readers that take the first form only (older clients) ignore it. A lock
+without it is current when the other checks pass, and a sync (not
+`--locked`) that installs from it adds the record.
 
 ## Registry Naming Convention
 
