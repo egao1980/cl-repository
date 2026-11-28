@@ -27,7 +27,8 @@
            #:shadowed-system-name
            #:shadowed-loaded-version
            #:shadowed-newer-version
-           #:shadowed-newer-file))
+           #:shadowed-newer-file
+           #:pinned-system-lacks-secondary))
 (in-package :cl-oci-client/pin)
 
 (defvar *pinned* nil
@@ -151,6 +152,56 @@
 (defun pinned-system-p (name)
   "True while NAME is pinned: loaded in this image and outside the checkout."
   (and *pinned* (nth-value 1 (gethash (string-downcase (string name)) *pinned*))))
+
+;;; Secondary systems of a pinned system (cl-repository#208). ASDF finds
+;;; "foo/bar" by searching for it, and a search function can only answer
+;;; with a system, a pathname, or NIL to let the next one try. For a name the
+;;; pin has no entry for (foo/bar is not loaded) the source registry then
+;;; answered with an .asd for foo: a newer release, or the pinned file itself.
+;;; FIND-SYSTEM loaded it, which registered foo anew: no longer
+;;; COMPONENT-LOADED-P while its code runs, and a LOAD-SYSTEM after that
+;;; loaded it a second time, which is what the pin is there to prevent. While
+;;; pinned, the pinned copy answers for its secondary systems itself, before
+;;; any search: one its .asd defines is the registered system, one a
+;;; package-inferred primary infers comes from that primary's directory, and
+;;; any other is not found.
+
+(define-condition pinned-system-lacks-secondary (asdf:missing-component)
+  ((file :initarg :file :initform nil :reader pinned-system-lacks-secondary-file))
+  (:documentation "FIND-SYSTEM of a secondary system that the .asd of its
+pinned primary system does not define. The image runs that primary and keeps
+it loaded, so no other .asd for it is read here.")
+  (:report (lambda (c s)
+             (let* ((name (asdf/find-component:missing-requires c))
+                    (primary (asdf:primary-system-name name)))
+               (format s "cl-repo: ~a is not defined by ~a~@[ (~a)~], which this image runs and ~
+                          keeps loaded; a release of ~a that defines it is not read here. ~
+                          Load the project in a fresh image (cl-repo test, cl-repo run)."
+                       name primary (pinned-system-lacks-secondary-file c) primary)))))
+
+(defun pinned-secondary (name)
+  "While pinned, the answer for NAME when it is a secondary system of a pinned
+   primary: (values system T), SYSTEM NIL when there is none. The second value
+   is NIL when the pin does not decide NAME."
+  (when *pinned*
+    (let ((primary (asdf:primary-system-name name)))
+      (when (and (string/= primary name) (pinned-system-p primary))
+        (let ((registered (asdf:registered-system name)))
+          (cond (registered (values registered t))
+                ((typep (asdf:registered-system primary) 'asdf:package-inferred-system)
+                 (values (asdf/package-inferred-system:sysdef-package-inferred-system-search name)
+                         t))
+                (t (values nil t))))))))
+
+(defmethod asdf:find-system :around ((name string) &optional (error-p t))
+  (multiple-value-bind (system decided) (pinned-secondary name)
+    (cond ((not decided) (call-next-method))
+          (system system)
+          (error-p
+           (error 'pinned-system-lacks-secondary
+                  :requires name
+                  :file (gethash (asdf:primary-system-name name) *pinned*)))
+          (t nil))))
 
 (defun unpin-system (name)
   "Stop pinning NAME (and its secondary systems) for the rest of this pin
