@@ -2,7 +2,7 @@
   (:use :cl :rove)
   (:import-from :cl-repository-client/installer #:system-install-path #:role-subdirectory
                 #:drop-sibling-asds #:provides-link-target #:claim-system-directory
-                #:drop-stale-provides-links)
+                #:drop-stale-provides-links #:parse-directory-links #:directory-link-failed)
   (:import-from :cl-oci/config #:make-cl-system-config)
   (:import-from :flexi-streams))
 (in-package :cl-repository-client/tests/installer-test)
@@ -291,3 +291,37 @@
                 (setf (uiop:getenv "CL_REPOSITORY_DEST") "")
                 (ok (null (package-of http)) "no CL_REPOSITORY_DEST, no client tree"))
             (setf (uiop:getenv "CL_REPOSITORY_DEST") (or old ""))))))))
+
+;;; --- links on Windows and ECL (#222) ---
+
+(deftest issue-222-dir-al-output-names-junctions-and-their-targets
+  "SBCL's TRUENAME does not resolve a Windows junction, so provides links are
+   read from `dir /AL`. Junctions and directory symlinks count; file
+   symlinks and the summary lines do not."
+  (let ((text (format nil "~{~a~c~%~}"
+                      (loop for line in
+                            '(" Volume in drive C has no label."
+                              ""
+                              " Directory of C:\\Users\\r\\systems"
+                              ""
+                              "11/28/2026  03:12 PM    <JUNCTION>     sql-protocol [C:\\Users\\r\\systems\\sql-backend-postgres\\]"
+                              "11/28/2026  03:12 PM    <SYMLINKD>     babel-streams [C:\\Users\\r\\systems\\babel]"
+                              "11/28/2026  03:12 PM    <SYMLINK>      notes.txt [x.txt]"
+                              "               0 File(s)              0 bytes")
+                            append (list line #\Return)))))
+    (ok (equal '(("sql-protocol" . "C:\\Users\\r\\systems\\sql-backend-postgres\\")
+                 ("babel-streams" . "C:\\Users\\r\\systems\\babel"))
+               (parse-directory-links text)))
+    (ok (null (parse-directory-links "File Not Found")) "no links: dir says so")))
+
+(deftest issue-222-a-failed-link-command-is-a-typed-error
+  "Link tools run with their error output merged into the output, so ECL 26
+   sees the real exit code; a failure says what the tool printed."
+  (with-temp-systems-root (root)
+    (ok (uiop:directory-exists-p root) "precondition: an empty install tree")
+    (let ((e (handler-case (progn (cl-repository-client/installer::remove-directory-link
+                                   "not-a-link-anywhere")
+                                  nil)
+               (directory-link-failed (e) e))))
+      (ok e "DIRECTORY-LINK-FAILED")
+      (ok (and e (not (eql 0 (cl-repository-client/installer::directory-link-failed-code e))))))))

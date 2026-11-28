@@ -20,7 +20,9 @@
   (:import-from :cl-repository-client/sync-lock
                 #:lockfile-not-current #:lockfile-stale-reason #:closure-lock-entries
                 #:lockfile-closure-gap #:lockfile-policy-gap #:lockfile-reproduction-gap
-                #:install-lockfile-entries)
+                #:install-lockfile-entries #:lockfile-tag-moved
+                #:closure-line-conflicts #:line-conflict-package #:describe-line-conflict
+                #:lockfile-line-gap #:mixed-package-lines)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form)
   (:import-from :cl-repository-client/installer #:systems-root #:*requested-overlay*
@@ -776,16 +778,25 @@ install tree, since the project's .asd is read in this image."
     (unless reason
       (setf reason (lockfile-reproduction-gap entries)))
     (unless reason
-      (when (install-lockfile-entries entries)
-        (register-project dir))
+      ;; a mutable tag (latest) that moved off a digest the registry no
+      ;; longer serves: the lock cannot be installed as written (#222)
+      (handler-case (when (install-lockfile-entries entries)
+                      (register-project dir))
+        (lockfile-tag-moved (e)
+          (setf reason (princ-to-string e)))))
+    (unless reason
       (let ((gap (locked-defsystem-depends-on-gap dir)))
         (when gap
           (setf reason (format nil "~{~a~^, ~} (:defsystem-depends-on) not installed" gap)))))
     (unless reason
       (multiple-value-bind (closure missing) (project-closure dir system)
-        (setf reason (if missing
-                         (format nil "~{~a~^, ~} not installed or too old" missing)
-                         (lockfile-closure-gap entries closure)))))
+        (setf reason (or (if missing
+                             (format nil "~{~a~^, ~} not installed or too old" missing)
+                             (lockfile-closure-gap entries closure))
+                         ;; a locked multi-system image next to the newer
+                         ;; own packages of what it bundles (#222)
+                         (lockfile-line-gap
+                          closure :locked cl-repository-client/asdf-integration:*locked-versions*)))))
     (cond ((null reason)
            (msg "~&; cl-repo: dependencies from cl-repo.lock (~d package~:p)~%" (length entries))
            t)
@@ -818,6 +829,34 @@ install tree, since the project's .asd is read in this image."
     (dolist (name entries)
       (when (asdf:find-system name nil)
         (ensure-system-dependencies name :also-tests nil :newest t :keep entries)))))
+
+(defun settle-package-lines (dir system)
+  "After SYNC-RESOLVING: when the closure mixes package lines
+   (CLOSURE-LINE-CONFLICTS), each stale carrier gives way. It leaves the
+   locked versions (*LOCKED-VERSIONS*) and the walk resolves it again, to
+   the newest published version as any package the lock does not hold
+   (#167), as a lock entry below a floor gives way (#196). A sql-orm lock
+   pinned sql-backend-postgres 0.1.0, which bundles sql-protocol 0.1.0, and
+   kept it next to sql-protocol 0.2.0 (#222). What still mixes after that
+   signals MIXED-PACKAGE-LINES; CONTINUE writes the lock anyway."
+  (flet ((conflicts ()
+           (closure-line-conflicts (project-closure dir system)
+                                   :locked cl-repository-client/asdf-integration:*locked-versions*)))
+    (let ((conflicts (conflicts)))
+      (when conflicts
+        (let ((stale (remove-duplicates (mapcar #'line-conflict-package conflicts)
+                                        :test #'string=)))
+          (msg "~&; cl-repo: ~{~a~^; ~}; resolving ~{~a~^, ~} again~%"
+               (mapcar #'describe-line-conflict conflicts) stale)
+          (setf cl-repository-client/asdf-integration:*locked-versions*
+                (remove-if (lambda (locked) (member (car locked) stale :test #'string-equal))
+                           cl-repository-client/asdf-integration:*locked-versions*))
+          (configure-asdf-source-registry)
+          (sync-resolving dir system)
+          (let ((left (conflicts)))
+            (when left
+              (cerror "Write cl-repo.lock with these package lines anyway."
+                      'mixed-package-lines :conflicts left))))))))
 
 (defun write-project-lock (dir system installs)
   "Write DIR's cl-repo.lock: the packages the project's dependency closure is
@@ -893,6 +932,8 @@ install tree, since the project's .asd is read in this image."
            ((and outer *use-lockfile* (sync-from-lockfile dir system :strict locked)))
            (t
             (sync-resolving dir system)
+            (unless *dry-run*
+              (settle-package-lines dir system))
             (when (and outer *use-lockfile* (not *dry-run*))
               (write-project-lock dir system installs)))))))))
 

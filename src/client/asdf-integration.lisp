@@ -1,6 +1,6 @@
 (defpackage :cl-repository-client/asdf-integration
   (:use :cl)
-  (:import-from :cl-repository-client/installer #:systems-root)
+  (:import-from :cl-repository-client/installer #:systems-root #:install-truename)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version)
   (:import-from :cl-repository-client/client-tree
                 #:client-tree-copies #:uninstall-client-tree-search)
@@ -121,7 +121,9 @@
       (loop for sys-dir in (uiop:subdirectories root-true)
             for name = (dir-leaf sys-dir)
             for found = (asdf/source-registry:sysdef-source-registry-search name)
-            for found-true = (and found (uiop:truename* found))
+            ;; INSTALL-TRUENAME: on Windows a bundled copy reached through a
+            ;; junction must not pass for the own install (#222)
+            for found-true = (and found (install-truename found))
             for own = (and found-true
                            (uiop:subpathp found-true root-true)
                            (not (uiop:subpathp found-true sys-dir))
