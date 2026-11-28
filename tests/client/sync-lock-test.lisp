@@ -308,10 +308,14 @@
       (ok (equal "cl-repo.conf was added" (lockfile-stale-reason dir)))
       (delete-file conf)
       (ok (null (lockfile-stale-reason dir)) "and current again without it"))
-    (with-open-file (o (merge-pathnames "other.asd" dir) :direction :output)
-      (write-line "(defsystem \"cl-repo-lk-other\")" o))
-    (sync dir)
-    (delete-file (merge-pathnames "other.asd" dir))
+    (let ((other (merge-pathnames "other.asd" dir))
+          (path (merge-pathnames "cl-repo.lock" dir)))
+      (with-open-file (o other :direction :output)
+        (write-line "(defsystem \"other\")" o))
+      ;; the lock as a sync with other.asd present records it
+      (write-lockfile (read-lockfile path) path (project-inputs dir))
+      (ok (null (lockfile-stale-reason dir)) "precondition: other.asd recorded")
+      (delete-file other))
     (ok (equal "other.asd was removed" (lockfile-stale-reason dir)))))
 
 (deftest a-lock-without-an-inputs-record-is-current-and-gets-one
@@ -338,10 +342,12 @@
     (sync dir)
     (change-project dir)
     (ok (search ".asd changed" (lockfile-stale-reason dir)))
-    (let ((date (lock-date dir))
+    (let ((before (read-lockfile-inputs (merge-pathnames "cl-repo.lock" dir)))
           (calls (sync dir)))
       (ok (resolved-p calls) "resolved again")
-      (ok (> (lock-date dir) date) "and the lock rewritten")
+      (ok (and (not (equal before (project-inputs dir)))
+               (equal (project-inputs dir) (read-lockfile-inputs (merge-pathnames "cl-repo.lock" dir))))
+          "and the lock rewritten, with the edited .asd's record")
       (ok (equal *closure-lock* (lock-of dir)))
       (ok (null (lockfile-stale-reason dir))))))
 
