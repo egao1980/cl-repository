@@ -10,6 +10,7 @@
            #:lockfile-entry-overlay-digests
            #:lockfile-entry-registry
            #:read-lockfile
+           #:read-lockfile-inputs
            #:write-lockfile
            #:add-lockfile-entry
            #:lockfile-path))
@@ -57,21 +58,53 @@
   "Read a lockfile, returning a list of LOCKFILE-ENTRY objects."
   (mapcar #'plist-to-entry (read-sexp-file path)))
 
-(defun write-lockfile (entries &optional (path (lockfile-path)))
-  "Write a lockfile from a list of LOCKFILE-ENTRY objects."
+;;; The inputs record (cl-repository#224): a second form after the entries,
+;;; (:inputs (("name" "sha256:...") ...)), the digest of each project file the
+;;; lock was resolved from. READ-LOCKFILE, here and in older clients, reads
+;;; the first form only, so a lock with the record stays readable by them; a
+;;; lock an older client writes has none.
+
+(defun read-lockfile-inputs (&optional (path (lockfile-path)))
+  "The inputs record of the lockfile at PATH: a list of (name digest), sorted
+   by name, or :NONE when the lock has no record (an older client wrote it,
+   or there is no lock). The reader does not evaluate (#. is refused)."
+  (if (probe-file path)
+      (with-open-file (s path :direction :input)
+        (let ((*read-eval* nil)
+              (eof '#:eof))
+          (read s nil eof)
+          (let ((form (read s nil eof)))
+            (if (and (consp form)
+                     (eq (first form) :inputs)
+                     (listp (second form))
+                     (every (lambda (pair)
+                              (and (consp pair) (stringp (first pair))
+                                   (consp (rest pair)) (stringp (second pair))))
+                            (second form)))
+                (second form)
+                :none))))
+      :none))
+
+(defun write-lockfile (entries &optional (path (lockfile-path)) (inputs :none))
+  "Write a lockfile from a list of LOCKFILE-ENTRY objects. INPUTS, a list of
+   (name digest) (READ-LOCKFILE-INPUTS), is written after them unless :NONE."
   (with-atomic-output-file (s path)
     (format s ";;; cl-repo.lock -- auto-generated, do not edit~%")
     (let ((*print-case* :downcase))
-      (prin1 (mapcar #'entry-to-plist entries) s))
-    (terpri s)))
+      (prin1 (mapcar #'entry-to-plist entries) s)
+      (terpri s)
+      (unless (eq inputs :none)
+        (format s ";;; the project files this lock was resolved from~%")
+        (prin1 (list :inputs inputs) s)
+        (terpri s)))))
 
 (defun add-lockfile-entry (entry &optional (path (lockfile-path)))
-  "Add or update a lockfile entry."
+  "Add or update a lockfile entry. The inputs record is kept."
   (let* ((entries (read-lockfile path))
          (existing (find (lockfile-entry-system entry) entries
                          :key #'lockfile-entry-system :test #'string=))
          (new-entries (if existing
                          (substitute entry existing entries)
                          (append entries (list entry)))))
-    (write-lockfile new-entries path)
+    (write-lockfile new-entries path (read-lockfile-inputs path))
     new-entries))

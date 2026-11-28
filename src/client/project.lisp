@@ -15,10 +15,11 @@
   (:import-from :cl-repository-client/dep-satisfy #:system-satisfied-p #:asdf-dep-spec #:note-minimum)
   (:import-from :cl-repository-client/version-utils #:version< #:select-preferred-version)
   (:import-from :cl-repository-client/lockfile
-                #:lockfile-path #:read-lockfile #:write-lockfile
+                #:lockfile-path #:read-lockfile #:write-lockfile #:read-lockfile-inputs
                 #:lockfile-entry-system #:lockfile-entry-version)
   (:import-from :cl-repository-client/sync-lock
                 #:lockfile-not-current #:lockfile-stale-reason #:closure-lock-entries
+                #:project-inputs
                 #:lockfile-closure-gap #:lockfile-policy-gap #:lockfile-reproduction-gap
                 #:install-lockfile-entries #:lockfile-tag-moved
                 #:closure-line-conflicts #:line-conflict-package #:describe-line-conflict
@@ -755,17 +756,24 @@ install tree, since the project's .asd is read in this image."
 
 (defun sync-from-lockfile (dir system &key strict)
   "Install the project in DIR from its cl-repo.lock when the lock is current:
-   no project .asd or qlfile is newer, source policy allows its entries, each
+   its inputs record matches the content of the project's .asd files, qlfile,
+   qlfile.lock and cl-repo.conf (LOCKFILE-STALE-REASON; write dates do not
+   count, #224), source policy allows its entries, each
    entry not installed records a registry or digest to install it from
    (LOCKFILE-REPRODUCTION-GAP), and it locks every package the dependency
    walk (PROJECT-CLOSURE) reaches, at
    the version the registry then resolves. A version not installed is pulled
    by its tag after a digest check; nothing is resolved and no tag listed.
    → T when the lock was used, NIL when it is not current. With STRICT
-   (--locked), a lock that is not current signals LOCKFILE-NOT-CURRENT."
+   (--locked), a lock that is not current signals LOCKFILE-NOT-CURRENT.
+   A lock with no inputs record (an older client wrote it) is current when
+   the other checks pass; without STRICT the record is then added to it,
+   entries unchanged. --locked leaves the file as it is."
   (let* ((path (lockfile-path dir))
-         (reason (lockfile-stale-reason dir))
-         (entries '()))
+         (entries '())
+         (reason nil)
+         (unrecorded nil))
+    (multiple-value-setq (reason unrecorded) (lockfile-stale-reason dir))
     (unless reason
       (handler-case (setf entries (read-lockfile path))
         (error (e)
@@ -799,6 +807,9 @@ install tree, since the project's .asd is read in this image."
                           closure :locked cl-repository-client/asdf-integration:*locked-versions*)))))
     (cond ((null reason)
            (msg "~&; cl-repo: dependencies from cl-repo.lock (~d package~:p)~%" (length entries))
+           (when (and unrecorded (not strict) (not *dry-run*))
+             (write-lockfile entries path (project-inputs dir))
+             (msg "~&; cl-repo: recorded the project's inputs in cl-repo.lock~%"))
            t)
           (strict
            (error 'lockfile-not-current :path path :reason reason))
@@ -874,7 +885,7 @@ install tree, since the project's .asd is read in this image."
                       :key #'lockfile-entry-system :test #'string=)
           (push old entries)))
       (setf entries (sort entries #'string< :key #'lockfile-entry-system)))
-    (write-lockfile entries path)
+    (write-lockfile entries path (project-inputs dir))
     (setf cl-repository-client/asdf-integration:*locked-versions*
           (mapcar (lambda (e) (cons (lockfile-entry-system e) (lockfile-entry-version e)))
                   entries))
