@@ -325,3 +325,25 @@
                (directory-link-failed (e) e))))
       (ok e "DIRECTORY-LINK-FAILED")
       (ok (and e (not (eql 0 (cl-repository-client/installer::directory-link-failed-code e))))))))
+
+(deftest issue-216-a-version-less-package-installs-as-its-tag
+  "cl-repository#216: cl+ssl's .asd has no :version and it is published at
+   commit tags. Pulled by one, it installed as latest, and cl-repo.lock then
+   recorded version latest, which names the system-name anchor. The tag it
+   was pulled by is its version now; latest only for a pull by latest or by
+   a digest."
+  (let ((install-version (symbol-function 'cl-repository-client/installer::install-version)))
+    (ok (equal "1.2.3" (funcall install-version "1.2.3" "d7a92f9")) "a config :version wins")
+    (ok (equal "d7a92f9ed0cbae10f07b1b9a9c3c5cc179798748"
+               (funcall install-version nil "d7a92f9ed0cbae10f07b1b9a9c3c5cc179798748"))
+        "no :version: the commit tag")
+    (ok (equal "latest" (funcall install-version nil "latest")) "pulled by latest")
+    (ok (equal "latest" (funcall install-version nil "sha256:0123abcd")) "pulled by a digest")
+    (ok (equal "latest" (funcall install-version nil nil)) "no tag"))
+  (testing "latest is older than any version"
+    (ok (cl-repository-client/version-utils:version< "latest" "d7a92f9"))
+    (ok (not (cl-repository-client/version-utils:version< "d7a92f9" "latest")))
+    (ok (cl-repository-client/version-utils:version< "latest" "0.1"))
+    (ok (not (cl-repository-client/version-utils:version< "latest" "latest")))
+    (ok (equal "e9de2ca" (cl-repository-client/version-utils:select-preferred-version
+                          '("latest" "e9de2ca"))))))

@@ -908,3 +908,27 @@
         (ok (and e (search "published again" (princ-to-string e))) (format nil "~a" e)))
       (ok (resolved-p (sync dir)) "a sync resolves instead of failing")
       (ok (equal *closure-lock* (lock-of dir)) "and rewrites the lock"))))
+
+(deftest issue-216-a-latest-install-is-locked-at-a-concrete-version
+  "cl-repository#216: cl+ssl has no :version and is published at commit
+   tags (and a system-name anchor at latest). Installed as cl+ssl/latest/,
+   with no digest on record, the sync locked it at version latest, with the
+   anchor's digest, and a locked install of that lock failed on the anchor.
+   latest is older than any published version now, so the sync resolves it
+   again to the commit tag, installs it under that tag, and locks it there
+   with its digest."
+  (let ((*spec* '(("cl-repo-lk-a" ("1.0" "cl-repo-lk-b"))
+                  ("cl-repo-lk-b" ("c0ffee1"))
+                  ("cl-repo-lk-c" ("1.0")))))
+    (with-fake-registry (dir)
+      ;; an earlier client's install, its digest not on record
+      (fake-install "https://fake.test" "ns/cl-repo-lk-b" "latest")
+      (sync dir)
+      (let ((entry (assoc "cl-repo-lk-b" (lock-of dir) :test #'string=)))
+        (ok (equal '("cl-repo-lk-b" "c0ffee1" "sha256:cl-repo-lk-b-c0ffee1" "https://fake.test")
+                   entry)
+            (format nil "locked at the commit tag with its digest: ~s" entry)))
+      (ok (member '("cl-repo-lk-b" . "c0ffee1") (calls-installs *calls*) :test #'equal)
+          "the commit tag is installed")
+      (ok (null (find "latest" (lock-of dir) :key #'second :test #'string-equal))
+          "no entry at version latest"))))
