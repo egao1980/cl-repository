@@ -909,26 +909,43 @@
       (ok (resolved-p (sync dir)) "a sync resolves instead of failing")
       (ok (equal *closure-lock* (lock-of dir)) "and rewrites the lock"))))
 
-(deftest issue-216-a-latest-install-is-locked-at-a-concrete-version
+(deftest issue-216-a-latest-install-is-locked-at-the-anchors-release
   "cl-repository#216: cl+ssl has no :version and is published at commit
-   tags (and a system-name anchor at latest). Installed as cl+ssl/latest/,
-   with no digest on record, the sync locked it at version latest, with the
-   anchor's digest, and a locked install of that lock failed on the anchor.
-   latest is older than any published version now, so the sync resolves it
-   again to the commit tag, installs it under that tag, and locks it there
-   with its digest."
+   tags, with a system-name anchor at latest. An older client installed it
+   as cl+ssl/latest/; with no digest on record, the sync locked it with the
+   anchor's digest, and a locked install failed on the anchor. The digest is
+   the one of the release the anchor names now. The install stays where it
+   is: 0.27.49 resolved it again at the newest commit as a minimum, which a
+   copy without a :version, already loaded in the client, never met, and
+   the sync failed."
   (let ((*spec* '(("cl-repo-lk-a" ("1.0" "cl-repo-lk-b"))
                   ("cl-repo-lk-b" ("c0ffee1"))
-                  ("cl-repo-lk-c" ("1.0")))))
+                  ("cl-repo-lk-c" ("1.0"))))
+        (heads '()))
     (with-fake-registry (dir)
       ;; an earlier client's install, its digest not on record
       (fake-install "https://fake.test" "ns/cl-repo-lk-b" "latest")
-      (sync dir)
+      (with-stubs ((cl-repository-client/quickload::find-via-anchor
+                    (lambda (registry repository)
+                      (declare (ignore registry))
+                      (and (string= (repository-name repository) "cl-repo-lk-b")
+                           (values repository "c0ffee1"))))
+                   (cl-oci-client/pull:head-manifest
+                    (lambda (registry repository reference)
+                      (declare (ignore registry))
+                      (push (cons (repository-name repository) reference) heads)
+                      (let ((headers (make-hash-table :test 'equal)))
+                        (setf (gethash "docker-content-digest" headers)
+                              (fake-digest (repository-name repository) reference))
+                        (values 200 headers)))))
+        (sync dir))
       (let ((entry (assoc "cl-repo-lk-b" (lock-of dir) :test #'string=)))
-        (ok (equal '("cl-repo-lk-b" "c0ffee1" "sha256:cl-repo-lk-b-c0ffee1" "https://fake.test")
+        (ok (equal '("cl-repo-lk-b" "latest" "sha256:cl-repo-lk-b-c0ffee1" "https://fake.test")
                    entry)
-            (format nil "locked at the commit tag with its digest: ~s" entry)))
-      (ok (member '("cl-repo-lk-b" . "c0ffee1") (calls-installs *calls*) :test #'equal)
-          "the commit tag is installed")
-      (ok (null (find "latest" (lock-of dir) :key #'second :test #'string-equal))
-          "no entry at version latest"))))
+            (format nil "the anchor's release digest, not the anchor's: ~s" entry)))
+      (ok (member '("cl-repo-lk-b" . "c0ffee1") heads :test #'equal)
+          "the release the anchor names is asked for")
+      (ok (not (member '("cl-repo-lk-b" . "latest") heads :test #'equal))
+          "the anchor's own digest is not")
+      (ok (null (assoc "cl-repo-lk-b" (calls-installs *calls*) :test #'string=))
+          "the latest install is not resolved again"))))

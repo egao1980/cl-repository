@@ -482,6 +482,12 @@
                     (multiple-value-bind (package version) (client-tree-package file)
                       (values package version "in the client's tree"))))
             (when (and package
+                       ;; latest: a package with no :version (cl+ssl, cl-utilities) installed
+                       ;; by an older client. Its tags are commits, which no minimum orders,
+                       ;; and its copy has no :version to compare: resolving it "again" at
+                       ;; the newest commit could never be met (0.27.49). It stays; the lock
+                       ;; records the digest the anchor names (REMOTE-DIGEST, #216).
+                       (not (string-equal version "latest"))
                        (not (assoc package cl-repository-client/asdf-integration:*locked-versions*
                                    :test #'string-equal))
                        (not (member package keep :test #'string-equal))
