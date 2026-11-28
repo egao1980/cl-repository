@@ -318,7 +318,7 @@
   "Link tools run with their error output merged into the output, so ECL 26
    sees the real exit code; a failure says what the tool printed."
   (with-temp-systems-root (root)
-    (declare (ignorable root))
+    (ok (uiop:directory-exists-p root) "precondition: an empty install tree")
     (let ((e (handler-case (progn (cl-repository-client/installer::remove-directory-link
                                    "not-a-link-anywhere")
                                   nil)
