@@ -736,6 +736,78 @@
         (dolist (s names) (asdf:clear-system s))
         (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
         (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore)))))
+
+(deftest issue-220-a-registry-copy-with-read-time-forms-still-decides
+  "cl-repository#220: the client runs event-backend-libuv 0.2.3, pinned for
+   the sync; the project needs (:version \"event-backend-libuv\" \"0.2.4\"),
+   which is installed and which the registry gives a fresh image. That .asd
+   holds #. forms (a stub CFFI-GROVEL package, a grovel layout chosen at read
+   time). Read with *READ-EVAL* NIL, the first one stopped the reader, so no
+   DEFSYSTEM form was found, the pinned 0.2.3 decided and the floor failed:
+   \"0.2.4 is installed ... and meets the required 0.2.4, but ASDF resolves
+   event-backend-libuv to ~/.cl-repository-client/event-backend-libuv-0.2.3\".
+   A #. form is skipped unread now (it is not evaluated), so the registry's
+   copy decides as for any other .asd (#180)."
+  (let* ((tmp (uiop:ensure-directory-pathname
+               (format nil "~a/cl-repo-220-~36r/" (uiop:temporary-directory)
+                       (random (expt 36 6) (make-random-state t)))))
+         (own (merge-pathnames "own/" tmp))
+         (root (merge-pathnames "systems/" tmp))
+         (project (merge-pathnames "project/" tmp))
+         (newer (merge-pathnames "cl-rt-demo/0.2.4/cl-rt-demo.asd" root))
+         (saved asdf/source-registry:*source-registry-parameter*)
+         (cl-repository-client/installer::*systems-root* root)
+         (cl-repository-client/asdf-integration:*locked-versions* nil)
+         (names '("cl-rt-root" "cl-rt-demo" "cl-rt-demo/extra")))
+    (flet ((write-file (path text)
+             (ensure-directories-exist path)
+             (with-open-file (out path :direction :output :if-exists :supersede)
+               (write-string text out)))
+           (use-registry (&rest trees)
+             (asdf:initialize-source-registry
+              `(:source-registry ,@(mapcar (lambda (d) (list :tree (namestring d))) trees)
+                :ignore-inherited-configuration))))
+      (write-file (merge-pathnames "cl-rt-demo.asd" own)
+                  "(defsystem \"cl-rt-demo\" :version \"0.2.3\")")
+      ;; read-time forms as in event-backend-libuv 0.2.4: one names a package
+      ;; that does not exist, so even reading it (not only evaluating) fails
+      (write-file newer
+                  "#.(progn (unless (find-package \"CL-RT-NO-SUCH\") nil) nil)
+(defsystem \"cl-rt-demo\"
+  :version \"0.2.4\"
+  :depends-on ()
+  :components #.(if (cl-rt-no-such:cached-p) '() '()))
+(defsystem \"cl-rt-demo/extra\" :depends-on (\"cl-rt-demo\"))")
+      (write-file (merge-pathnames "cl-rt-root.asd" project)
+                  "(defsystem \"cl-rt-root\"
+  :depends-on ((:version \"cl-rt-demo\" \"0.2.4\") \"cl-rt-demo/extra\"))")
+      (unwind-protect
+          (let ((asdf/session:*asdf-session* nil))
+            (use-registry own)
+            (let ((*standard-output* (make-broadcast-stream)))
+              (asdf:load-system "cl-rt-demo"))
+            (use-registry project root own)
+            (let ((cl-oci-client/pin::*pinned* nil))
+              (cl-oci-client/pin:with-loaded-systems-pinned (:except (list project)
+                                                             :warn-shadowing nil)
+                (ok (equal "0.2.4" (cl-repository-client/dep-satisfy:asd-form-version
+                                    newer "cl-rt-demo"))
+                    "the :version of a .asd with #. forms is read")
+                (ok (cl-repository-client/dep-satisfy:asd-form-version newer "cl-rt-demo/extra")
+                    "and its secondary systems are found")
+                (ok (cl-repository-client/dep-satisfy:system-satisfied-p "cl-rt-demo" "0.2.4")
+                    "the registry's 0.2.4 meets the floor, not the pinned 0.2.3")
+                (ok (cl-repository-client/dep-satisfy:system-satisfied-p "cl-rt-demo/extra")
+                    "the secondary only the registry's copy defines is there")
+                (ok (null (collect-missing-asdf-deps '("cl-rt-root")))
+                    "nothing is missing")
+                (ok (asdf:component-loaded-p "cl-rt-demo")
+                    "the running copy is still loaded")
+                (ng (find-package "CL-RT-NO-SUCH")
+                    "no #. form was evaluated"))))
+        (dolist (s names) (asdf:clear-system s))
+        (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
+        (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore)))))
 ;;; #120 / #132: a registry that fails to answer is not one without the package.
 ;;; A fake transport (an http-protocol backend scripted per URL) stands in for
 ;;; ghcr.io.

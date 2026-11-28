@@ -54,13 +54,34 @@
                (if (typep system 'asdf:system) system (asdf:find-system system nil))))))
     (and dir (search "quicklisp" (namestring dir) :test #'char-equal))))
 
+(defun %skip-read-time-form (stream subchar arg)
+  "#. reader macro of ASD-DATA-READTABLE: read the next form with
+   *READ-SUPPRESS* (no symbol is interned, no package looked up) and return NIL."
+  (declare (ignore subchar arg))
+  (let ((*read-suppress* t))
+    (read stream t nil t))
+  nil)
+
+(defun asd-data-readtable ()
+  "A standard readtable in which #. reads as NIL. An .asd is read here as data
+   (its :version, :depends-on, secondary systems), and *READ-EVAL* NIL alone
+   stops at the first #.: event-backend-libuv 0.2.4 starts with one that makes
+   a stub CFFI-GROVEL package and picks its :components with another, so no
+   DEFSYSTEM form was found in it and the client's own pinned 0.2.3 decided a
+   (:version \"event-backend-libuv\" \"0.2.4\") floor (cl-repository#220)."
+  (let ((readtable (copy-readtable nil)))
+    (set-dispatch-macro-character #\# #\. #'%skip-read-time-form readtable)
+    readtable))
+
 (defun asd-defsystem-form (file name)
   "The DEFSYSTEM form for system NAME in FILE, read without evaluating
-   anything (*READ-EVAL* off, a scratch package), or NIL when none can be read."
+   anything (a scratch package, ASD-DATA-READTABLE: each #. form reads as NIL),
+   or NIL when none can be read."
   (let ((*read-eval* nil)
+        (*readtable* (asd-data-readtable))
         (*package* (make-package (gensym "DEFSYSTEM-ASD-") :use '(:cl))))
     (unwind-protect
-         (ignore-errors
+        (ignore-errors
           (with-open-file (in file :external-format :utf-8)
             (loop for form = (read in nil in)
                   until (eq form in)
