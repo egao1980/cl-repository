@@ -192,15 +192,20 @@
 (defun local-digest (package version)
   "(values digest registry-url) of PACKAGE VERSION from what is on disk: the
    digest cache (what was installed), else the config store (the tag when
-   resolution read it). NIL when neither has it."
+   resolution read it). NIL when neither has it.
+   The config store is not asked for a mutable tag (latest): what it holds
+   for one is what the tag named when it was read, a system-name anchor for
+   cl+ssl, whose digest a locked install cannot use (#216). REMOTE-DIGEST
+   follows the anchor instead."
   (let ((registries (package-registries package)))
     (let ((digest (cached-digest package version)))
       (when digest
         (return-from local-digest (values digest (first (first registries))))))
-    (dolist (entry registries nil)
-      (let ((stored (stored-entry (first entry) (package-repository entry package) version)))
-        (when stored
-          (return (values (getf stored :digest) (first entry))))))))
+    (unless (mutable-tag-p version)
+      (dolist (entry registries nil)
+        (let ((stored (stored-entry (first entry) (package-repository entry package) version)))
+          (when stored
+            (return (values (getf stored :digest) (first entry)))))))))
 
 (defun remote-digest (package version)
   "(values digest registry-url) of PACKAGE VERSION from a HEAD of the tag in
