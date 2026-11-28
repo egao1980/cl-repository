@@ -205,16 +205,26 @@
 (defun remote-digest (package version)
   "(values digest registry-url) of PACKAGE VERSION from a HEAD of the tag in
    the first registry that answers with one, or NIL. Refused credentials
-   (CREDENTIALS-REJECTED) signal: they are not an absent tag."
+   (CREDENTIALS-REJECTED) signal: they are not an absent tag.
+   At latest a registry may hold a system-name anchor, which has no layers:
+   locked, its digest could not be installed (cl+ssl, #216). The anchor's
+   digest is never the answer: the release it names is."
   (dolist (entry (package-registries package) nil)
     (handler-case
-        (multiple-value-bind (status headers)
-            (head-manifest (pull-registry (first entry)) (package-repository entry package)
-                           version)
-          (let ((digest (and status (= status 200) headers
-                             (gethash "docker-content-digest" headers))))
-            (when digest
-              (return (values digest (first entry))))))
+        (let* ((registry (pull-registry (first entry)))
+               (repository (package-repository entry package))
+               (reference version))
+          (when (mutable-tag-p version)
+            (multiple-value-bind (alias-repository target)
+                (cl-repository-client/quickload::find-via-anchor registry repository)
+              (when target
+                (setf repository alias-repository
+                      reference target))))
+          (multiple-value-bind (status headers) (head-manifest registry repository reference)
+            (let ((digest (and status (= status 200) headers
+                               (gethash "docker-content-digest" headers))))
+              (when digest
+                (return (values digest (first entry)))))))
       (credentials-rejected (e) (error e))
       ((or registry-error registry-transport-error) () nil))))
 
