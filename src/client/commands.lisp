@@ -50,7 +50,8 @@
            #:*default-registry*
            #:*default-namespace*
            #:verify-lockfile-entry-digest
-           #:lockfile-digest-mismatch))
+           #:lockfile-digest-mismatch
+           #:lockfile-digest-mismatch-actual))
 (in-package :cl-repository-client/commands)
 
 (defvar *default-registry* "https://ghcr.io"

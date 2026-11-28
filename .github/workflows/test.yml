@@ -222,6 +222,21 @@ jobs:
             exit 1
           fi
 
+      - name: Provides links are seen as links (Windows junctions, #222)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          # SBCL's TRUENAME leaves a junction alone: the client must still see
+          # systems/X -> systems/P/ as a link, or an install goes into P/.
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          root="$(cygpath -m "$RUNNER_TEMP")/links-222/systems/"
+          mkdir -p "$root/carrier/1.0"
+          echo '(defsystem "bundled" :version "1.0")' > "$root/carrier/1.0/bundled.asd"
+          export LINKS_ROOT="$root"
+          ros -e '(asdf:initialize-source-registry (list :source-registry (list :tree (uiop:ensure-directory-pathname (uiop:getenv "GITHUB_WORKSPACE"))) (list :tree (uiop:ensure-directory-pathname (uiop:getenv "CL_REPOSITORY_DEST"))) :ignore-inherited-configuration))' \
+              -e '(asdf:load-system "cl-repository-client")' \
+              -e '(let* ((root (uiop:ensure-directory-pathname (uiop:getenv "LINKS_ROOT"))) (cl-repository-client/installer::*systems-root* root)) (cl-repository-client/installer::make-directory-link (merge-pathnames "bundled" root) (merge-pathnames "carrier/" root)) (let ((target (cl-repository-client/installer:provides-link-target "bundled")) (true (cl-repository-client/installer:install-truename (merge-pathnames "bundled/1.0/bundled.asd" root))) (pkg (cl-repository-client/installer:installed-package (merge-pathnames "bundled/1.0/bundled.asd" root)))) (format t "~&target ~a~%truename ~a~%package ~a~%" target true pkg) (unless (and target (equal pkg "carrier")) (uiop:quit 1))) (cl-repository-client/installer::remove-directory-link "bundled") (when (cl-repository-client/installer:provides-link-target "bundled") (uiop:quit 1)) (format t "~&junctions ok~%"))' -q
+
       - name: Launcher survives an inherited exception port (macOS)
         if: runner.os == 'macOS'
         shell: bash

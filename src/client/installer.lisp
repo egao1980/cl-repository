@@ -41,6 +41,9 @@
            #:systems-root
            #:system-install-path
            #:installed-package
+           #:install-truename
+           #:parse-directory-links
+           #:directory-link-failed
            #:*requested-overlay*
            #:create-provides-symlinks
            #:drop-sibling-asds
@@ -85,7 +88,7 @@
    that FILE lies in, reached through a provides link or not. NIL for a file
    outside the install tree."
   (let ((root (uiop:truename* (systems-root)))
-        (true (and file (uiop:truename* file))))
+        (true (and file (install-truename file))))
     (when (and root true (uiop:subpathp true root))
       (let ((below (nthcdr (length (pathname-directory root)) (pathname-directory true))))
         (when (and (stringp (first below)) (stringp (second below)))
@@ -383,36 +386,149 @@
    (lambda (stream)
      (extract-tar-stream stream target-dir :strip-prefix prefix))))
 
+(define-condition directory-link-failed (error)
+  ((command :initarg :command :reader directory-link-failed-command)
+   (code :initarg :code :reader directory-link-failed-code)
+   (output :initarg :output :reader directory-link-failed-output :initform ""))
+  (:documentation
+   "A link tool (ln, rm, mklink, rmdir) run on a provides link exited with
+    CODE; OUTPUT is what it printed, error output included.")
+  (:report (lambda (c s)
+             (format s "cl-repo: ~{~a~^ ~} exited with ~a~@[: ~a~]"
+                     (directory-link-failed-command c)
+                     (directory-link-failed-code c)
+                     (let ((out (string-trim '(#\Space #\Newline #\Return)
+                                             (directory-link-failed-output c))))
+                       (and (plusp (length out)) out))))))
+
+(defvar *directory-links* (make-hash-table :test 'equal)
+  "Windows: directory namestring → its links, (name . target) as `dir /AL`
+   lists them (WINDOWS-DIRECTORY-LINKS). Cleared whenever this client makes
+   or removes a link.")
+
+(defun run-link-command (command)
+  "Run COMMAND, a link tool, with its output and error output collected in
+   one string; DIRECTORY-LINK-FAILED when it exits other than 0. With
+   :ERROR-OUTPUT T (or :STRING) ECL 26 reports every exit as a failure, even
+   0, so a multi-system package made none of its links, and the `rm` of a
+   stale provides link failed the install (#222, the ECL job). → the output."
+  (clrhash *directory-links*)
+  (multiple-value-bind (output error-output code)
+      (uiop:run-program command :output :string :error-output :output
+                                :ignore-error-status t)
+    (declare (ignore error-output))
+    (unless (eql code 0)
+      (error 'directory-link-failed :command command :code code :output (or output "")))
+    output))
+
 (defun make-directory-link (link-path target-dir)
   "Create a directory symlink/junction LINK-PATH -> TARGET-DIR (portable)."
   (let ((link (uiop:native-namestring link-path))
         (target (uiop:native-namestring target-dir)))
-    #+windows
-    (uiop:run-program (list "cmd" "/c" "mklink" "/J" link target) :error-output t)
-    #-windows
-    (uiop:run-program (list "ln" "-s" target link) :error-output t)))
+    (run-link-command (if (uiop:os-windows-p)
+                          (list "cmd" "/c" "mklink" "/J" link target)
+                          (list "ln" "-s" target link)))))
 
 (defun system-name-directory (name)
   "systems/NAME/ under *SYSTEMS-ROOT*, as named (links not followed)."
   (merge-pathnames (format nil "~a/" name) *systems-root*))
 
+;;; Links on Windows (#222). There TRUENAME does not resolve a junction
+;;; (SBCL asks GetFullPathName, which leaves reparse points alone), so the
+;;; junction systems/sql-protocol -> sql-backend-postgres/ looked like a
+;;; directory of its own: CLAIM-SYSTEM-DIRECTORY kept it, sql-protocol 0.2.0
+;;; was extracted into sql-backend-postgres/0.2.0/ (next to the
+;;; sql-backend-sqlite3 0.2.0 install that had gone there the same way), and
+;;; DROP-SIBLING-ASDS then deleted that sql-backend-sqlite3.asd. ASDF loaded
+;;; the bundled sql-backend-sqlite3 0.1.0, with no sql-backend-dbi, silently.
+;;; `dir /AL` lists a directory's junctions and directory symlinks with their
+;;; targets and needs no privilege.
+
+(defun parse-directory-links (text)
+  "Alist (name . target-namestring) of the <JUNCTION> and <SYMLINKD> lines
+   of TEXT, the output of `dir /AL`: \"... <JUNCTION>     name [target]\"."
+  (let ((links '()))
+    (with-input-from-string (in text)
+      (loop for raw = (read-line in nil)
+            while raw
+            do (let* ((line (string-right-trim '(#\Return #\Space #\Tab) raw))
+                      (tag (or (search "<JUNCTION>" line) (search "<SYMLINKD>" line))))
+                 (when tag
+                   (let* ((rest (string-left-trim '(#\Space #\Tab)
+                                                  (subseq line (+ tag (length "<JUNCTION>")))))
+                          (open (search " [" rest)))
+                     (when (and open (plusp open)
+                                (char= (char rest (1- (length rest))) #\]))
+                       (push (cons (subseq rest 0 open)
+                                   (subseq rest (+ open 2) (1- (length rest))))
+                             links)))))))
+    (nreverse links)))
+
+(defun windows-directory-links (directory)
+  "Alist (name . target directory pathname) of the links directly in
+   DIRECTORY, from `dir /AL`, cached until this client changes a link. NIL
+   when there are none (dir then says File Not Found and exits 1)."
+  (let ((key (namestring (uiop:ensure-directory-pathname directory))))
+    (multiple-value-bind (links found) (gethash key *directory-links*)
+      (if found
+          links
+          (setf (gethash key *directory-links*)
+                (mapcar (lambda (link)
+                          (cons (car link)
+                                (uiop:ensure-directory-pathname
+                                 (uiop:parse-native-namestring (cdr link)))))
+                        (parse-directory-links
+                         (or (uiop:run-program
+                              (list "cmd" "/c" "dir" "/AL" (uiop:native-namestring key))
+                              :output :string :error-output nil :ignore-error-status t)
+                             ""))))))))
+
+(defun install-truename (path)
+  "The truename of PATH with a link in the install tree resolved, Windows
+   junctions too (WINDOWS-DIRECTORY-LINKS): systems/X/1.0/x.asd under the
+   link systems/X -> systems/P/ is systems/P/1.0/x.asd. NIL when PATH does
+   not exist."
+  (let ((true (uiop:truename* path)))
+    (if (and true (uiop:os-windows-p))
+        (let ((root (uiop:truename* *systems-root*)))
+          (if (and root (uiop:subpathp true root))
+              (let* ((below (nthcdr (length (pathname-directory root)) (pathname-directory true)))
+                     (target (and (stringp (first below))
+                                  (cdr (assoc (first below) (windows-directory-links root)
+                                              :test #'string-equal)))))
+                (if target
+                    (merge-pathnames (make-pathname :directory (cons :relative (rest below))
+                                                    :name (pathname-name true)
+                                                    :type (pathname-type true)
+                                                    :version nil
+                                                    :defaults target)
+                                     target)
+                    true))
+              true))
+        true)))
+
 (defun provides-link-target (name)
   "When systems/NAME is a link (a provides alias) to another directory, the
-   truename of that directory; NIL when it is a real directory or absent."
-  (let ((real (ignore-errors (truename (system-name-directory name))))
-        (root (ignore-errors (truename *systems-root*))))
-    (when (and real root
-               (not (uiop:pathname-equal
-                     real (merge-pathnames (format nil "~a/" name) root))))
-      real)))
+   truename of that directory; NIL when it is a real directory or absent.
+   On Windows TRUENAME does not resolve the junction; `dir /AL` names its
+   target (WINDOWS-DIRECTORY-LINKS, #222)."
+  (if (uiop:os-windows-p)
+      (let ((target (cdr (assoc name (windows-directory-links *systems-root*)
+                                :test #'string-equal))))
+        (and target (or (uiop:truename* target) target)))
+      (let ((real (ignore-errors (truename (system-name-directory name))))
+            (root (ignore-errors (truename *systems-root*))))
+        (when (and real root
+                   (not (uiop:pathname-equal
+                         real (merge-pathnames (format nil "~a/" name) root))))
+          real))))
 
 (defun remove-directory-link (name)
   "Remove the link systems/NAME itself, never what it points at."
   (let ((link (concatenate 'string (uiop:native-namestring *systems-root*) name)))
-    #+windows
-    (uiop:run-program (list "cmd" "/c" "rmdir" link) :error-output t)
-    #-windows
-    (uiop:run-program (list "rm" link) :error-output t)))
+    (run-link-command (if (uiop:os-windows-p)
+                          (list "cmd" "/c" "rmdir" link)
+                          (list "rm" link)))))
 
 (defun claim-system-directory (name)
   "Make systems/NAME a directory of package NAME's own before installing into

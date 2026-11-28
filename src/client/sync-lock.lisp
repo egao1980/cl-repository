@@ -11,20 +11,24 @@
                 #:install-result-path #:install-result-name #:install-result-version
                 #:install-result-index-digest #:install-result-source-digest
                 #:install-result-overlay-digest #:install-result-overlay-digests
-                #:install-result-registry-url)
+                #:install-result-registry-url #:provides-link-target)
   (:import-from :cl-repository-client/lockfile
                 #:lockfile-entry #:lockfile-path
                 #:lockfile-entry-system #:lockfile-entry-version
                 #:lockfile-entry-index-digest #:lockfile-entry-registry)
   (:import-from :cl-repository-client/protected-systems #:implementation-system-p)
   (:import-from :cl-repository-client/asdf-integration #:registry-search)
+  (:import-from :cl-repository-client/dep-satisfy #:asd-form-version)
+  (:import-from :cl-oci/digest #:format-digest #:compute-digest)
+  (:import-from :cl-oci-client/pull #:pull-manifest-raw)
   (:import-from :cl-repository-client/config-store #:stored-entry)
   (:import-from :cl-repository-client/digest-cache
                 #:*installed-digests* #:load-digest-cache #:record-installed-digest)
   (:import-from :cl-repository-client/source-policy #:system-denied-p #:registry-allowed-p)
   (:import-from :cl-repository-client/quickload #:*registries*)
   (:import-from :cl-repository-client/commands
-                #:verify-lockfile-entry-digest #:*default-namespace*)
+                #:verify-lockfile-entry-digest #:*default-namespace* #:lockfile-digest-mismatch
+                #:lockfile-digest-mismatch-actual)
   (:export #:lockfile-not-current
            #:lockfile-not-current-path
            #:lockfile-not-current-reason
@@ -36,7 +40,16 @@
            #:lockfile-reproduction-gap
            #:install-lockfile-entries
            #:lockfile-entry-unavailable
-           #:lockfile-entry-unavailable-system))
+           #:lockfile-entry-unavailable-system
+           #:closure-line-conflicts
+           #:line-conflict-package
+           #:describe-line-conflict
+           #:lockfile-line-gap
+           #:mixed-package-lines
+           #:mixed-package-lines-conflicts
+           #:mutable-tag-p
+           #:lockfile-tag-moved
+           #:lockfile-tag-moved-system))
 (in-package :cl-repository-client/sync-lock)
 
 ;;; cl-repo.lock as the record of a project's dependency closure: the
@@ -259,6 +272,103 @@
     (when lost
       (format nil "it records no registry or digest for ~{~a~^, ~}, not installed here" lost))))
 
+;;; Package lines (#222). An image packed from a multi-system checkout
+;;; carries every .asd of that checkout: sql-backend-postgres:0.1.0 holds
+;;; sql-protocol.asd and sql-backend-sqlite3.asd 0.1.0. A lock that pins it
+;;; keeps it while the closure moves on: a new dependency pulls sql-protocol
+;;; 0.2.0, which loads from its own package (#199), next to a backend built
+;;; against 0.1.0. Nothing fails until the code meets, or, where the install
+;;; tree resolved the bundled copy instead, never: sql-orm's Windows job
+;;; loaded sql-backend-sqlite3 0.1.0 without its driver. Such a carrier is
+;;; a stale line; the sync resolves it again (as a lock entry below a floor
+;;; gives way, #196).
+
+(defun line-conflict-package (conflict)
+  "The stale carrier CONFLICT (CLOSURE-LINE-CONFLICTS) names: the package to resolve again."
+  (getf conflict :package))
+
+(defun describe-line-conflict (conflict)
+  "CONFLICT (CLOSURE-LINE-CONFLICTS) as a phrase."
+  (destructuring-bind (&key package version system carried loaded from from-version own
+                       &allow-other-keys)
+      conflict
+    (if own
+        (format nil "~a loads from ~a ~a (~a), not from its own package ~a ~a"
+                system package version (or loaded "no :version") system own)
+        (format nil "~a ~a carries ~a ~a, which loads at ~a from ~a ~a"
+                package version system carried loaded from from-version))))
+
+(defun install-asd-names (package version)
+  "Lowercased names of the top-level .asd files of the install of PACKAGE VERSION."
+  (let ((dir (system-install-path package (princ-to-string version))))
+    (mapcar (lambda (file) (string-downcase (pathname-name file)))
+            (directory (merge-pathnames "*.asd" dir)))))
+
+(defun closure-line-conflicts (names &key locked)
+  "Where the dependency closure NAMES mixes package lines, plists that say so:
+   - (:package P :version V :system S :carried CV :loaded LV :from Q
+     :from-version QV): the closure loads P from its install P V, which also
+     carries S.asd at :version CV, while S loads at LV from the install Q QV;
+   - (:package P :version V :system S :loaded LV :own OV): S loads from the
+     install P V although LOCKED (alist package → version, as
+     *LOCKED-VERSIONS*) holds S's own package at OV, installed here.
+   P is the stale line either way. Only literal, differing :version strings
+   count: a package that provides S at S's own version (cffi-grovel and
+   cffi) mixes nothing. A system loaded outside the install tree (the
+   project, CL_SOURCE_REGISTRY, the client's trees) shadows on purpose."
+  (let* ((packages (closure-packages names))
+         (carried (mapcar (lambda (p) (cons p (install-asd-names (car p) (cdr p)))) packages))
+         (conflicts '()))
+    (dolist (system (remove-duplicates (mapcar #'asdf:primary-system-name names)
+                                       :test #'string=))
+      (unless (implementation-system-p system)
+        (let ((file (registry-search system)))
+          (multiple-value-bind (from from-version) (installed-package file)
+            (when from
+              (let ((loaded (asd-form-version file system))
+                    (own (cdr (assoc system locked :test #'string-equal))))
+                (when (and (string/= from system) own
+                           (not (provides-link-target system))
+                           (uiop:directory-exists-p
+                            (system-install-path system (princ-to-string own))))
+                  (push (list :package from :version from-version :system system
+                              :loaded loaded :own (princ-to-string own))
+                        conflicts))
+                (loop for ((package . version) . asds) in carried
+                      when (and (string/= package from)
+                                (member system asds :test #'string=))
+                        do (let ((other (asd-form-version
+                                         (merge-pathnames (format nil "~a.asd" system)
+                                                          (system-install-path package version))
+                                         system)))
+                             (when (and other loaded (string/= other loaded))
+                               (push (list :package package :version version :system system
+                                           :carried other :loaded loaded
+                                           :from from :from-version from-version)
+                                     conflicts))))))))))
+    (nreverse conflicts)))
+
+(defun lockfile-line-gap (names &key locked)
+  "NIL when the closure NAMES mixes no package lines (CLOSURE-LINE-CONFLICTS).
+   Otherwise where it does, a phrase."
+  (let ((conflicts (closure-line-conflicts names :locked locked)))
+    (when conflicts
+      (format nil "it mixes package lines: ~{~a~^; ~}"
+              (mapcar #'describe-line-conflict conflicts)))))
+
+(define-condition mixed-package-lines (error)
+  ((conflicts :initarg :conflicts :reader mixed-package-lines-conflicts
+              :documentation "CLOSURE-LINE-CONFLICTS plists."))
+  (:documentation
+   "The dependency closure still mixes package lines after the stale lines
+    were resolved again (#222): the newest published carrier still bundles
+    another version of a system, or a system loads from another package
+    than its own installed one. The lock would record a set no fresh image
+    loads consistently.")
+  (:report (lambda (c s)
+             (format s "cl-repo: the dependency closure mixes package lines: ~{~a~^; ~}"
+                     (mapcar #'describe-line-conflict (mixed-package-lines-conflicts c))))))
+
 ;;; Installing a lock
 
 (defun entry-source (entry)
@@ -280,12 +390,63 @@
    (system-install-path (lockfile-entry-system entry)
                         (princ-to-string (lockfile-entry-version entry)))))
 
+(defun mutable-tag-p (version)
+  "True when VERSION is a tag that moves by design: latest, which a package
+   whose .asd has no :version is published and installed as (fiasco). A
+   release tag (1.0.2) that names another digest was published again, which
+   LOCKFILE-DIGEST-MISMATCH reports."
+  (string-equal (princ-to-string version) "latest"))
+
+(define-condition lockfile-tag-moved (error)
+  ((system :initarg :system :reader lockfile-tag-moved-system)
+   (version :initarg :version :reader lockfile-tag-moved-version)
+   (expected :initarg :expected :reader lockfile-tag-moved-expected)
+   (actual :initarg :actual :reader lockfile-tag-moved-actual))
+  (:documentation
+   "A cl-repo.lock entry at a mutable tag (MUTABLE-TAG-P) records a digest
+    the tag no longer names, and the registry no longer serves that digest:
+    the lock cannot be installed as written. A sync resolves again; --locked
+    reports the lock not current (#222: http2's lock pinned fiasco latest).")
+  (:report (lambda (c s)
+             (format s "~a ~a was published again (~a); the locked ~a is gone"
+                     (lockfile-tag-moved-system c) (lockfile-tag-moved-version c)
+                     (lockfile-tag-moved-actual c) (lockfile-tag-moved-expected c)))))
+
+(defun locked-digest-reference (entry registry repository moved)
+  "The digest ENTRY records, to pull ENTRY by now that its mutable tag names
+   another one (MOVED, the LOCKFILE-DIGEST-MISMATCH): the locked manifest
+   when the registry still serves it and its content hashes to that digest,
+   so the install is still the locked one. A digest the registry no longer
+   has signals LOCKFILE-TAG-MOVED; content that hashes to another digest,
+   LOCKFILE-DIGEST-MISMATCH."
+  (let* ((digest (lockfile-entry-index-digest entry))
+         (body (handler-case (pull-manifest-raw registry repository digest)
+                 (not-found-error ()
+                   (error 'lockfile-tag-moved
+                          :system (lockfile-entry-system entry)
+                          :version (lockfile-entry-version entry)
+                          :expected digest
+                          :actual (lockfile-digest-mismatch-actual
+                                   moved)))))
+         (actual (format-digest (compute-digest body))))
+    (unless (string= actual digest)
+      (error 'lockfile-digest-mismatch
+             :system (lockfile-entry-system entry) :version (lockfile-entry-version entry)
+             :expected digest :actual actual))
+    (msg "~&; cl-repo: ~a ~a now names ~a; installing the locked ~a~%"
+         (lockfile-entry-system entry) (lockfile-entry-version entry)
+         (lockfile-digest-mismatch-actual moved) digest)
+    digest))
+
 (defun entry-reference (entry registry repository version)
   "The reference to pull ENTRY by: VERSION, its tag, once the registry has
    shown that the tag still names the digest ENTRY records
    (LOCKFILE-DIGEST-MISMATCH otherwise). When the registry has no such tag and
    ENTRY records a digest, the digest itself: a package whose .asd has no
-   :version is installed as \"latest\", which need not be a tag (#163)."
+   :version is installed as \"latest\", which need not be a tag (#163).
+   A mutable tag (latest) that moved is no mismatch: the locked digest is
+   pulled while the registry serves it (LOCKED-DIGEST-REFERENCE), and
+   LOCKFILE-TAG-MOVED says when it does not (#222)."
   (let ((digest (or (lockfile-entry-index-digest entry) "")))
     (block found
       (handler-bind ((not-found-error
@@ -294,7 +455,12 @@
                         (when (plusp (length digest))
                           (msg "~&; cl-repo: no tag ~a for ~a; pulling ~a~%"
                                version (lockfile-entry-system entry) digest)
-                          (return-from found digest)))))
+                          (return-from found digest))))
+                     (lockfile-digest-mismatch
+                      (lambda (e)
+                        (when (and (mutable-tag-p version) (plusp (length digest)))
+                          (return-from found
+                            (locked-digest-reference entry registry repository e))))))
         (verify-lockfile-entry-digest entry registry repository version)
         version))))
 

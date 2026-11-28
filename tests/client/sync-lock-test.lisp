@@ -2,7 +2,8 @@
   (:use :cl :rove)
   (:import-from :cl-repository-client/project #:cmd-sync #:cmd-test)
   (:import-from :cl-repository-client/sync-lock
-                #:lockfile-not-current #:lockfile-stale-reason #:closure-packages)
+                #:lockfile-not-current #:lockfile-stale-reason #:closure-packages
+                #:closure-line-conflicts #:lockfile-tag-moved)
   (:import-from :cl-repository-client/commands #:lockfile-digest-mismatch)
   (:import-from :cl-repository-client/lockfile
                 #:lockfile-entry #:read-lockfile #:write-lockfile
@@ -45,6 +46,11 @@
 (defun repository-name (repository)
   (subseq repository (1+ (position #\/ repository :from-end t))))
 
+(defvar *bundles* '()
+  "((package version) (system version) ...): the other .asd files the fake
+   image of PACKAGE VERSION carries, as an image packed from a multi-system
+   checkout does (sql-backend-postgres:0.1.0 carries sql-protocol.asd, #222).")
+
 (defun fake-install (url repository reference &key type)
   (declare (ignore type))
   (let* ((name (repository-name repository))
@@ -55,6 +61,10 @@
                        :direction :output :if-exists :supersede)
       (format o "(defsystem ~s :version ~s :depends-on ~s)~%"
               name reference (spec-deps name reference)))
+    (loop for (system version) in (cdr (assoc (list name reference) *bundles* :test #'equal))
+          do (with-open-file (o (merge-pathnames (format nil "~a.asd" system) dir)
+                                :direction :output :if-exists :supersede)
+               (format o "(defsystem ~s :version ~s)~%" system version)))
     (make-install-result :path dir :name name :version reference
                          :index-digest (fake-digest name reference) :registry-url url)))
 
@@ -680,3 +690,136 @@
       (ok (equal '("cl-repo-lk-a" "cl-repo-lk-b" "cl-repo-lk-c") (mapcar #'first (lock-of dir)))
           (format nil "and locked (lock: ~s)" (lock-of dir))))
     (ok (quiet-p (sync dir)) "the next sync installs from the lock")))
+
+;;; #222: a stale lock mixes package lines
+
+(defparameter *lines-spec-1*
+  '(("cl-repo-ml-pg" ("1.0" "cl-repo-ml-proto"))
+    ("cl-repo-ml-proto" ("1.0"))))
+
+(defparameter *lines-spec-2*
+  '(("cl-repo-ml-pg" ("1.0" "cl-repo-ml-proto") ("2.0" (:version "cl-repo-ml-proto" "2.0")))
+    ("cl-repo-ml-proto" ("1.0") ("2.0"))
+    ("cl-repo-ml-duck" ("1.0" (:version "cl-repo-ml-proto" "2.0")))))
+
+(defmacro with-line-registry ((dir) &body body)
+  "The fake registry with *LINES-SPEC-1*: the project needs cl-repo-ml-pg,
+   whose image 1.0 carries cl-repo-ml-proto.asd 1.0 (sql-backend-postgres
+   0.1.0 and sql-protocol). The project is not synced yet."
+  `(let ((*spec* *lines-spec-1*)
+         (*fake-systems* '("cl-repo-ml-pg" "cl-repo-ml-proto" "cl-repo-ml-duck"))
+         (*bundles* '((("cl-repo-ml-pg" "1.0") ("cl-repo-ml-proto" "1.0")))))
+     (with-fake-registry (,dir)
+       (write-asd ,dir '("cl-repo-ml-pg"))
+       ,@body)))
+
+(defun lock-versions (dir)
+  (mapcar (lambda (entry) (cons (first entry) (second entry))) (lock-of dir)))
+
+(deftest issue-222-a-stale-lock-does-not-keep-an-old-multi-system-line
+  "cl-repository#222 (sql-orm): the lock pinned sql-backend-postgres 0.1.0,
+   whose image carries sql-protocol.asd 0.1.0. The project then added
+   sql-backend-duckdb, which needs sql-protocol 0.2.0. The sync installed
+   sql-protocol 0.2.0 and kept the locked backend 0.1.0: two package lines in
+   one image, and on Windows the bundled sql-backend-sqlite3 0.1.0 loaded
+   without its driver. The carrier is resolved again now."
+  (with-line-registry (dir)
+    (sync dir)
+    (ok (equal "1.0" (cdr (assoc "cl-repo-ml-pg" (lock-versions dir) :test #'string=)))
+        (format nil "precondition, the old lock: ~s" (lock-versions dir)))
+    (setf *spec* *lines-spec-2*)
+    (sleep 1.1)
+    (write-asd dir '("cl-repo-ml-pg" "cl-repo-ml-duck"))
+    (sync dir)
+    (ok (equal '(("cl-repo-ml-duck" . "1.0") ("cl-repo-ml-pg" . "2.0") ("cl-repo-ml-proto" . "2.0"))
+               (lock-versions dir))
+        (format nil "one line per package: ~s" (lock-versions dir)))
+    (ok (null (closure-line-conflicts '("cl-repo-ml-pg" "cl-repo-ml-proto" "cl-repo-ml-duck")))
+        "what a fresh image loads mixes nothing")))
+
+(deftest issue-222-a-current-lock-that-mixes-lines-is-not-current
+  "The lock the macOS job of sql-orm wrote: the old carrier at 1.0 next to
+   the own package of what it carries at 2.0. No .asd is newer and every
+   package is locked, but the set is mixed: --locked refuses it, a sync
+   resolves the carrier again."
+  (with-line-registry (dir)
+    (sync dir)
+    (setf *spec* *lines-spec-2*)
+    (sleep 1.1)
+    (write-asd dir '("cl-repo-ml-pg" "cl-repo-ml-duck"))
+    (sync dir)
+    (write-lockfile (list (make-instance 'lockfile-entry
+                                         :system "cl-repo-ml-duck" :version "1.0"
+                                         :index-digest "sha256:cl-repo-ml-duck-1.0"
+                                         :registry "https://fake.test")
+                          (make-instance 'lockfile-entry
+                                         :system "cl-repo-ml-pg" :version "1.0"
+                                         :index-digest "sha256:cl-repo-ml-pg-1.0"
+                                         :registry "https://fake.test")
+                          (make-instance 'lockfile-entry
+                                         :system "cl-repo-ml-proto" :version "2.0"
+                                         :index-digest "sha256:cl-repo-ml-proto-2.0"
+                                         :registry "https://fake.test"))
+                    (merge-pathnames "cl-repo.lock" dir))
+    (ok (null (lockfile-stale-reason dir)) "precondition: nothing is newer than the lock")
+    (let ((e (handler-case (progn (sync dir :locked t) nil)
+               (lockfile-not-current (e) e))))
+      (ok e "--locked: not current")
+      (ok (and e (search "mixes package lines" (princ-to-string e)))
+          (format nil "and says why: ~a" e)))
+    (sync dir)
+    (ok (equal '(("cl-repo-ml-duck" . "1.0") ("cl-repo-ml-pg" . "2.0") ("cl-repo-ml-proto" . "2.0"))
+               (lock-versions dir))
+        (format nil "resolved to one line: ~s" (lock-versions dir)))))
+
+;;; #222: a lock pinning a mutable tag (http2 locked fiasco latest)
+
+(deftest issue-222-a-moved-latest-tag-installs-the-locked-digest
+  (let* ((body (babel:string-to-octets "{\"schemaVersion\":2}"))
+         (locked (cl-oci/digest:format-digest (cl-oci/digest:compute-digest body)))
+         (served t)
+         (entry (make-instance 'lockfile-entry :system "cl-repo-ml-fiasco" :version "latest"
+                                               :index-digest locked :registry "https://fake.test")))
+    (with-stubs ((cl-repository-client/commands:verify-lockfile-entry-digest
+                  (lambda (entry registry repository version)
+                    (declare (ignore registry repository))
+                    (error 'lockfile-digest-mismatch
+                           :system (lockfile-entry-system entry) :version version
+                           :expected (lockfile-entry-index-digest entry)
+                           :actual "sha256:republished")))
+                 (cl-oci-client/pull:pull-manifest-raw
+                  (lambda (registry repository reference)
+                    (declare (ignore registry repository))
+                    (if (and served (string= reference locked))
+                        (values body 200 (make-hash-table :test 'equal))
+                        (error 'cl-oci-client/conditions:not-found-error :status 404)))))
+      (ok (equal locked (cl-repository-client/sync-lock::entry-reference
+                         entry nil "ns/cl-repo-ml-fiasco" "latest"))
+          "latest moved, the registry still serves the locked digest: that is pulled")
+      (setf served nil)
+      (ok (signals (cl-repository-client/sync-lock::entry-reference
+                    entry nil "ns/cl-repo-ml-fiasco" "latest")
+                   'lockfile-tag-moved)
+          "the locked digest is gone: LOCKFILE-TAG-MOVED")
+      (setf served t)
+      (ok (signals (cl-repository-client/sync-lock::entry-reference
+                    (make-instance 'lockfile-entry :system "cl-repo-ml-fiasco" :version "1.0"
+                                                   :index-digest locked :registry "https://fake.test")
+                    nil "ns/cl-repo-ml-fiasco" "1.0")
+                   'lockfile-digest-mismatch)
+          "a release tag published again is still a mismatch"))))
+
+(deftest issue-222-a-lock-whose-latest-tag-moved-away-is-resolved-again
+  (with-fake-registry (dir)
+    (sync dir)
+    (with-stubs ((cl-repository-client/sync-lock:install-lockfile-entries
+                  (lambda (entries)
+                    (declare (ignore entries))
+                    (error 'lockfile-tag-moved :system "cl-repo-lk-c" :version "latest"
+                                               :expected "sha256:old" :actual "sha256:new"))))
+      (let ((e (handler-case (progn (sync dir :locked t) nil)
+                 (lockfile-not-current (e) e))))
+        (ok e "--locked: the lock is not current")
+        (ok (and e (search "published again" (princ-to-string e))) (format nil "~a" e)))
+      (ok (resolved-p (sync dir)) "a sync resolves instead of failing")
+      (ok (equal *closure-lock* (lock-of dir)) "and rewrites the lock"))))
