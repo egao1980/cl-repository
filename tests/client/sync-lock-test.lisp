@@ -937,7 +937,15 @@
                       (let ((headers (make-hash-table :test 'equal)))
                         (setf (gethash "docker-content-digest" headers)
                               (fake-digest (repository-name repository) reference))
-                        (values 200 headers)))))
+                        (values 200 headers))))
+                   ;; the config store kept what latest named when it was read: the anchor
+                   ;; (0.27.50 still locked cl+ssl with it)
+                   (cl-repository-client/config-store:stored-entry
+                    (lambda (registry-url repository tag)
+                      (declare (ignore registry-url))
+                      (and (string= (repository-name repository) "cl-repo-lk-b")
+                           (string= tag "latest")
+                           (list :digest "sha256:the-anchor" :config "{}")))))
         (sync dir))
       (let ((entry (assoc "cl-repo-lk-b" (lock-of dir) :test #'string=)))
         (ok (equal '("cl-repo-lk-b" "latest" "sha256:cl-repo-lk-b-c0ffee1" "https://fake.test")
