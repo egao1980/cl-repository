@@ -2,7 +2,7 @@
   (:use :cl :rove)
   (:import-from :cl-repository-client/digest-cache
                 #:*installed-digests* #:digest-already-installed-p
-                #:record-installed-digest))
+                #:record-installed-digest #:load-digest-cache))
 (in-package :cl-repository-client/tests/digest-cache-test)
 
 (defmacro with-scratch-cache (() &body body)
@@ -39,3 +39,15 @@
       (ok (not (equal (namestring real)
                       (namestring (cl-repository-client/digest-cache::cache-file-path))))
           "the cache is saved under the scratch root, not the user's"))))
+
+(deftest issue-231-cache-file-reads-on-any-lisp
+  "SBCL's NAMESTRING is a base-string, which WRITE :READABLY T printed as
+   #A((n) BASE-CHAR . \"...\"): only SBCL read the cache back."
+  (with-scratch-cache ()
+    (record-installed-digest "sha256:abc" (pathname "/tmp/x/"))
+    (let ((text (uiop:read-file-string (cl-repository-client/digest-cache::cache-file-path))))
+      (ng (search "#A" text) "no SBCL-only array syntax")
+      (ok (search "\"/tmp/x/\"" text) "the path is a plain string")
+      (clrhash cl-repository-client/digest-cache:*installed-digests*)
+      (load-digest-cache)
+      (ok (equal "/tmp/x/" (digest-already-installed-p "sha256:abc")) "it reads back"))))

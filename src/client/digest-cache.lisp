@@ -34,13 +34,22 @@
             (setf (gethash (car pair) *installed-digests*) (cdr pair)))))
     (error () nil)))
 
+(defun %portable-string (x)
+  "X as a (simple-array character (*)) when it is a string: SBCL's NAMESTRING
+   returns a base-string, which WRITE :READABLY T prints as #A((n) BASE-CHAR
+   . \"...\"). Only SBCL reads that back; ECL, CCL and ABCL started with an
+   empty cache (#231)."
+  (if (stringp x) (coerce x '(simple-array character (*))) x))
+
 (defun save-digest-cache ()
-  "Persist digest cache to disk."
+  "Persist digest cache to disk, as plain strings any Lisp reads (#231)."
   (let ((path (cache-file-path)))
     (ensure-directories-exist path)
     (handler-case
         (with-atomic-output-file (s path)
           (let ((entries nil))
-            (maphash (lambda (k v) (push (cons k v) entries)) *installed-digests*)
+            (maphash (lambda (k v)
+                       (push (cons (%portable-string k) (%portable-string v)) entries))
+                     *installed-digests*)
             (write entries :stream s :readably t)))
       (error () nil))))
