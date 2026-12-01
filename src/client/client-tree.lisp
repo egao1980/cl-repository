@@ -18,6 +18,7 @@
 (defpackage :cl-repository-client/client-tree
   (:use :cl)
   (:import-from :cl-repository-client/version-utils #:version<)
+  (:import-from :cl-oci-client/pin #:install-search-after-pin)
   (:export #:release-directory-name
            #:newest-release-directories
            #:client-tree-copies
@@ -110,9 +111,7 @@
    initializes the source registry and before it loads the client. Returns
    the mapping."
   (setf *client-tree-copies* (client-tree-copies tree :keep keep))
-  (setf asdf:*system-definition-search-functions*
-        (cons 'client-tree-search
-              (remove 'client-tree-search asdf:*system-definition-search-functions*)))
+  (install-search-after-pin 'client-tree-search)
   *client-tree-copies*)
 
 (defun uninstall-client-tree-search ()

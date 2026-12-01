@@ -28,7 +28,8 @@
            #:shadowed-loaded-version
            #:shadowed-newer-version
            #:shadowed-newer-file
-           #:pinned-system-lacks-secondary))
+           #:pinned-system-lacks-secondary
+           #:install-search-after-pin))
 (in-package :cl-oci-client/pin)
 
 (defvar *pinned* nil
@@ -148,6 +149,19 @@
       file)))
 
 (pushnew 'pinned-system-search asdf:*system-definition-search-functions*)
+
+(defun install-search-after-pin (fn)
+  "Put the search function FN first among ASDF's search functions, but after
+   PINNED-SYSTEM-SEARCH when that is there: a pinned system resolves to the
+   .asd it was loaded from before any other mapping is asked (#233). Before,
+   REFRESH-OWN-COPIES put OWN-COPY-SEARCH in front of the pin, and a pinned
+   primary that *OWN-COPIES* mapped elsewhere was reloaded from that file."
+  (let* ((others (remove fn asdf:*system-definition-search-functions*))
+         (pin (member 'pinned-system-search others)))
+    (setf asdf:*system-definition-search-functions*
+          (if pin
+              (append (ldiff others (rest pin)) (list fn) (rest pin))
+              (cons fn others)))))
 
 (defun pinned-system-p (name)
   "True while NAME is pinned: loaded in this image and outside the checkout."
