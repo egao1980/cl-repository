@@ -163,8 +163,10 @@ jobs:
       && (github.event_name != 'pull_request'
           || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
-    permissions:
-      actions: read
+    # No permissions: block. A reusable workflow may not ask for more than its
+    # caller grants, and callers that set none made every run a
+    # startup_failure with "actions: read" here. The job list of a public
+    # repository's run is readable without it; anonymous as the fallback.
     outputs:
       starved: ${{ steps.check.outputs.starved }}
     steps:
@@ -172,8 +174,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          n=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100" \
-            --jq '[.jobs[] | select((.name | test("\\(macos")) and .conclusion == "cancelled" and ((.runner_name // "") == ""))] | length')
+          url="repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100"
+          jobs=$(gh api "$url" 2>/dev/null || curl -fsS -H "Accept: application/vnd.github+json" "https://api.github.com/$url" || echo '{"jobs":[]}')
+          n=$(printf '%s' "$jobs" | jq '[.jobs[] | select((.name | test("\\(macos")) and .conclusion == "cancelled" and ((.runner_name // "") == ""))] | length')
           echo "macOS legs with no runner: $n"
           echo "starved=$([ "$n" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
