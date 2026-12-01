@@ -11,7 +11,7 @@
                 #:install-result-path #:install-result-name #:install-result-version
                 #:install-result-index-digest #:install-result-source-digest
                 #:install-result-overlay-digest #:install-result-overlay-digests
-                #:install-result-registry-url #:provides-link-target)
+                #:install-result-registry-url #:provides-link-target #:installed-index-digest)
   (:import-from :cl-repository-client/lockfile
                 #:lockfile-entry #:lockfile-path #:read-lockfile-inputs
                 #:lockfile-entry-system #:lockfile-entry-version
@@ -433,8 +433,19 @@
     than its own installed one. The lock would record a set no fresh image
     loads consistently.")
   (:report (lambda (c s)
-             (format s "cl-repo: the dependency closure mixes package lines: ~{~a~^; ~}"
-                     (mapcar #'describe-line-conflict (mixed-package-lines-conflicts c))))))
+             (let ((conflicts (mixed-package-lines-conflicts c)))
+               (format s "cl-repo: the dependency closure mixes package lines: ~{~a~^; ~}~
+                          ~@[~%Installed trees of the stale lines (a tree from a tag pushed ~
+                          again keeps files the new image dropped; remove it to pull it ~
+                          again, #226): ~{~a~^, ~}~]"
+                       (mapcar #'describe-line-conflict conflicts)
+                       (remove-duplicates
+                        (mapcar (lambda (k)
+                                  (uiop:native-namestring
+                                   (system-install-path (getf k :package)
+                                                        (princ-to-string (getf k :version)))))
+                                conflicts)
+                        :test #'string=))))))
 
 ;;; Installing a lock
 
@@ -453,9 +464,16 @@
             (getf (rest chosen) :type :cl-repo))))
 
 (defun lock-entry-installed-p (entry)
-  (uiop:directory-exists-p
-   (system-install-path (lockfile-entry-system entry)
-                        (princ-to-string (lockfile-entry-version entry)))))
+  "True when ENTRY's version is in the install tree, from the digest ENTRY
+   records when the directory says which it holds: a tag pushed again names
+   another digest, and the old tree is not the locked install (#226). A
+   directory a client before 0.27.56 installed records none and counts."
+  (let ((dir (system-install-path (lockfile-entry-system entry)
+                                  (princ-to-string (lockfile-entry-version entry))))
+        (locked (or (lockfile-entry-index-digest entry) "")))
+    (and (uiop:directory-exists-p dir)
+         (let ((have (installed-index-digest dir)))
+           (or (zerop (length locked)) (null have) (equal have locked))))))
 
 (defun mutable-tag-p (version)
   "True when VERSION is a tag that moves by design: latest, which a package
