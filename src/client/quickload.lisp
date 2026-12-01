@@ -27,7 +27,7 @@
                 #:build-install-plan #:find-missing-deps #:dependency-resolution-error
                 #:list-tags/retry #:system-lookup-error #:report-lookup-failure-p
                 #:fetch-available-versions #:fetch-versions-batch #:with-resolution-cache
-                #:*resolution-cache* #:make-resolution-cache)
+                #:*resolution-cache* #:make-resolution-cache #:choosable-tags)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version #:version<)
   (:import-from :cl-repository-client/dep-satisfy
                 #:asdf-dep-spec #:system-direct-dep-specs #:system-satisfied-p #:note-minimum
@@ -186,7 +186,7 @@
       (t
        (let ((tags (list-tags/retry reg repo)))
          (if tags
-             (let* ((version-tags (remove "latest" tags :test #'string=))
+             (let* ((version-tags (choosable-tags reg repo tags))
                     (ok (if minimum
                             (remove-if (lambda (tag) (tag-older-than-p tag minimum)) version-tags)
                             version-tags)))

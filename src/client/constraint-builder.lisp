@@ -11,7 +11,9 @@
                 #:registry-transport-error #:registry-unreachable #:credentials-rejected)
   (:import-from :cl-oci-client/http #:ensure-http-backend)
   (:import-from :cl-oci/image-index #:image-index #:image-index-manifests)
-  (:import-from :cl-oci/manifest #:manifest #:manifest-config)
+  (:import-from :cl-oci/manifest #:manifest #:manifest-config #:manifest-artifact-type
+                #:manifest-annotations)
+  (:import-from :cl-oci/annotations #:+ann-version+)
   (:import-from :cl-oci/descriptor #:descriptor-digest)
   (:import-from :cl-oci/digest #:format-digest #:compute-digest)
   (:import-from :cl-oci/config #:cl-system-config #:config-system-name #:config-version
@@ -28,8 +30,10 @@
   (:import-from :cl-repository-client/protected-systems #:implementation-system-p)
   (:import-from :cl-repository-client/dep-satisfy #:system-satisfied-p)
   (:import-from :cl-repository-client/config-store #:stored-entry #:store-entry)
-  (:import-from :cl-oci/media-types #:+oci-image-manifest-v1+)
+  (:import-from :cl-oci/media-types #:+oci-image-manifest-v1+ #:+cl-system-name-anchor-v1+)
   (:export #:build-install-plan
+           #:anchor-version
+           #:choosable-tags
            #:fetch-available-versions
            #:fetch-versions-batch
            #:list-tags/retry
@@ -217,19 +221,49 @@
         (prog1 (not (gethash url reported))
           (setf (gethash url reported) t)))))
 
+(defun anchor-version (registry repo)
+  "The version the system-name anchor at REPO:latest names, or NIL when there
+   is no anchor there. A request that got no response propagates."
+  (handler-case
+      (let ((obj (pull-manifest registry repo "latest")))
+        (when (and (typep obj 'manifest)
+                   (equal (manifest-artifact-type obj) +cl-system-name-anchor-v1+))
+          (let ((ann (manifest-annotations obj)))
+            (and ann (values (gethash +ann-version+ ann))))))
+    (registry-transport-error (e) (error e))
+    (error () nil)))
+
+(defun choosable-tags (registry repo tags)
+  "The version tags in TAGS (REPO's tag listing) to choose the newest from.
+   When none reads as a version, as with packages published at commit tags
+   (cl+ssl), version order is alphabetical and says nothing about which
+   commit is newer. Then the one the latest anchor names is the only choice
+   when it is among them (#230). A pinned commit is still asked for by its
+   exact tag."
+  (let ((version-tags (remove "latest" tags :test #'string=)))
+    (or (and version-tags
+             (member "latest" tags :test #'string=)
+             (notany #'uiop:parse-version version-tags)
+             (let ((named (anchor-version registry repo)))
+               (and named
+                    (member named version-tags :test #'string=)
+                    (list named))))
+        version-tags)))
+
 (defun registry-versions (name registries)
   "Version tags of NAME in REGISTRIES (already filtered by source policy).
    A registry whose lookup fails is skipped; when none has NAME and one
    failed, signals SYSTEM-LOOKUP-ERROR rather than answering \"no versions\".
-   An unreachable registry is logged once (REPORT-LOOKUP-FAILURE-P)."
+   An unreachable registry is logged once (REPORT-LOOKUP-FAILURE-P).
+   Commit tags give way to the one the anchor names (CHOOSABLE-TAGS, #230)."
   (let ((versions nil)
         (failures nil))
     (dolist (entry registries)
       (let ((url (first entry)))
         (handler-case
-            (dolist (tag (list-tags/retry (pull-registry url)
-                                          (registry-repository entry name)))
-              (unless (string= tag "latest")
+            (let* ((registry (pull-registry url))
+                   (repo (registry-repository entry name)))
+              (dolist (tag (choosable-tags registry repo (list-tags/retry registry repo)))
                 (pushnew tag versions :test #'string=)))
           (error (e)
             (when (report-lookup-failure-p url e)
