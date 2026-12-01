@@ -41,6 +41,7 @@
            #:systems-root
            #:system-install-path
            #:installed-package
+           #:installed-index-digest
            #:install-truename
            #:parse-directory-links
            #:directory-link-failed
@@ -82,6 +83,41 @@
   (check-path-component name "system name")
   (check-path-component version "version")
   (merge-pathnames (format nil "~a/~a/" name version) *systems-root*))
+
+;;; #226: an install directory records the index digest it was installed
+;;; from. A tag pushed again (xml-protocol:0.1.0) names another digest; the
+;;; old tree, with an .asd the new image no longer carries, then no longer
+;;; counts as the locked install.
+
+(defparameter +installed-digest-file+ ".cl-repo-digest")
+
+(defun installed-index-digest (dir)
+  "The index digest the install directory DIR was installed from, or NIL when
+   DIR records none (installed by a client before 0.27.56)."
+  (let ((file (merge-pathnames +installed-digest-file+ (uiop:ensure-directory-pathname dir))))
+    (when (probe-file file)
+      (let ((text (string-trim '(#\Space #\Tab #\Newline #\Return)
+                               (uiop:read-file-string file))))
+        (and (plusp (length text)) text)))))
+
+(defun record-installed-index-digest (dir digest)
+  (with-open-file (out (merge-pathnames +installed-digest-file+ (uiop:ensure-directory-pathname dir))
+                       :direction :output :if-exists :supersede :external-format :utf-8)
+    (write-string digest out)))
+
+(defun clear-stale-install (dir index-digest)
+  "Empty the install directory DIR when it records another index digest than
+   INDEX-DIGEST: extraction only overwrites, so files the new image dropped
+   (xml-backend-native.asd) stayed and loaded (#226). Only a directory under
+   the systems root is touched."
+  (let ((have (and index-digest (uiop:directory-exists-p dir) (installed-index-digest dir))))
+    (when (and have (not (equal have index-digest))
+               (uiop:subpathp (uiop:ensure-directory-pathname dir)
+                              (uiop:ensure-directory-pathname (systems-root))))
+      (msg "~&; cl-repo: ~a holds ~a, not ~a; installing it again~%" dir have index-digest)
+      (uiop:delete-directory-tree (uiop:ensure-directory-pathname dir)
+                                  :validate (lambda (p) (uiop:subpathp p (systems-root)))
+                                  :if-does-not-exist :ignore))))
 
 (defun installed-package (file)
   "(values package version) of the install directory systems/PACKAGE/VERSION/
@@ -191,9 +227,14 @@
         (let ((result (if (eq type :ocicl)
                           (install-from-ocicl-manifest reg repository obj reference registry-url)
                           (etypecase obj
-                            (image-index (install-from-index reg repository obj registry-url :tag reference))
-                            (manifest (install-from-manifest reg repository obj registry-url :tag reference))))))
+                            (image-index (install-from-index reg repository obj registry-url
+                                                             :tag reference :index-digest index-digest))
+                            (manifest (install-from-manifest reg repository obj registry-url
+                                                             :tag reference :index-digest index-digest))))))
           (setf (install-result-index-digest result) index-digest)
+          (when (and index-digest (install-result-path result)
+                     (uiop:directory-exists-p (install-result-path result)))
+            (record-installed-index-digest (install-result-path result) index-digest))
           result)))))
 
 (defun compute-strip-prefix (name version)
@@ -214,7 +255,7 @@
          tag)
         (t "latest")))
 
-(defun install-from-index (registry repository index registry-url &key tag)
+(defun install-from-index (registry repository index registry-url &key tag index-digest)
   "Install from an image index - resolve platform and pull appropriate manifests.
    *REQUESTED-OVERLAY* names an opt-in overlay (cuda) placed on top of the automatic stack."
   (multiple-value-bind (universal-desc overlay-descs)
@@ -244,6 +285,7 @@
       ;; A provides link systems/NAME -> systems/OTHER/ would put this install
       ;; in OTHER's directory (#124, #128).
       (claim-system-directory name)
+      (clear-stale-install install-dir index-digest)
       (ensure-directories-exist (merge-pathnames "x" install-dir))
       ;; Extract universal layers (strip OCICL-compatible prefix)
       (when universal-manifest
@@ -291,7 +333,7 @@
                            :overlay-digests overlay-digests
                            :registry-url registry-url))))
 
-(defun install-from-manifest (registry repository manifest registry-url &key tag)
+(defun install-from-manifest (registry repository manifest registry-url &key tag index-digest)
   "Install from a single manifest (no index)."
   (when (and (null (manifest-layers manifest))
              (let ((at (manifest-artifact-type manifest)))
@@ -306,6 +348,7 @@
          (strip-prefix (compute-strip-prefix name (cl-oci/config:config-version config)))
          (install-dir (system-install-path name version)))
     (claim-system-directory name)
+    (clear-stale-install install-dir index-digest)
     (ensure-directories-exist (merge-pathnames "x" install-dir))
     (dolist (layer-desc (manifest-layers manifest))
       (let ((blob (pull-verified-blob registry repository layer-desc)))

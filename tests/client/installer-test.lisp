@@ -347,3 +347,64 @@
     (ok (not (cl-repository-client/version-utils:version< "latest" "latest")))
     (ok (equal "e9de2ca" (cl-repository-client/version-utils:select-preferred-version
                           '("latest" "e9de2ca"))))))
+
+;;; --- #226: an install directory records its index digest ---
+
+(defun %touch (path text)
+  (ensure-directories-exist path)
+  (with-open-file (o path :direction :output :if-exists :supersede) (write-string text o)))
+
+(deftest issue-226-install-directory-digest
+  (with-temp-systems-root (root)
+    (let ((dir (system-install-path "xml-protocol" "0.1.0")))
+      (ensure-directories-exist dir)
+      (ok (null (cl-repository-client/installer:installed-index-digest dir)) "an old tree records none")
+      (cl-repository-client/installer::record-installed-index-digest dir "sha256:old")
+      (ok (equal "sha256:old" (cl-repository-client/installer:installed-index-digest dir)))
+      (ok (not (member ".cl-repo-digest" (cl-repository-client/integrity::collect-files dir)
+                       :test #'string=))
+          "verify does not count it as a file of the system"))))
+
+(deftest issue-226-stale-install-is-cleared
+  (with-temp-systems-root (root)
+    (let ((dir (system-install-path "xml-protocol" "0.1.0")))
+      (%touch (merge-pathnames "xml-backend-native.asd" dir) "")
+      (cl-repository-client/installer::record-installed-index-digest dir "sha256:old")
+      (cl-repository-client/installer::clear-stale-install dir "sha256:old")
+      (ok (probe-file (merge-pathnames "xml-backend-native.asd" dir)) "the same digest stays")
+      (cl-repository-client/installer::clear-stale-install dir "sha256:new")
+      (ng (probe-file (merge-pathnames "xml-backend-native.asd" dir))
+          "a tag pushed again: the old tree's files are gone before extraction")))
+  (with-temp-systems-root (root)
+    (let ((dir (system-install-path "xml-protocol" "0.1.0")))
+      (%touch (merge-pathnames "xml-protocol.asd" dir) "")
+      (cl-repository-client/installer::clear-stale-install dir "sha256:new")
+      (ok (probe-file (merge-pathnames "xml-protocol.asd" dir))
+          "a tree that records no digest is left as it is"))))
+
+(deftest issue-226-lock-entry-wants-its-digest
+  (with-temp-systems-root (root)
+    (let ((dir (system-install-path "xml-protocol" "0.1.0")))
+      (ensure-directories-exist dir)
+      (flet ((installed-p (digest)
+               (cl-repository-client/sync-lock::lock-entry-installed-p
+                (make-instance 'cl-repository-client/lockfile:lockfile-entry
+                               :system "xml-protocol" :version "0.1.0"
+                               :index-digest digest :registry "https://fake.test"))))
+        (ok (installed-p "sha256:new") "no record: counts, as before")
+        (cl-repository-client/installer::record-installed-index-digest dir "sha256:old")
+        (ng (installed-p "sha256:new") "the tree holds another digest")
+        (ok (installed-p "sha256:old"))
+        (ok (installed-p "") "a lock entry with no digest takes any tree")))))
+
+(deftest issue-226-mixed-lines-error-names-the-tree
+  (with-temp-systems-root (root)
+    (let ((text (princ-to-string
+                 (make-condition 'cl-repository-client/sync-lock::mixed-package-lines
+                                 :conflicts (list (list :package "xml-protocol" :version "0.1.0"
+                                                        :system "xml-backend-native" :carried "0.1.0"
+                                                        :loaded "0.1.1" :from "xml-backend-native"
+                                                        :from-version "0.1.1"))))))
+      (ok (search "xml-protocol 0.1.0 carries xml-backend-native 0.1.0" text))
+      (ok (search (uiop:native-namestring (system-install-path "xml-protocol" "0.1.0")) text)
+          "the stale tree is named"))))

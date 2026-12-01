@@ -32,14 +32,16 @@
 (defun collect-files (directory)
   "Recursively collect all regular files under DIRECTORY.
    Returns list of relative pathname strings, sorted alphabetically.
-   Excludes the manifest file itself."
+   Excludes the manifest file itself and the installed-digest record
+   (.cl-repo-digest, #226): both are the client's, not the system's."
   (let ((root (uiop:ensure-directory-pathname (truename directory)))
         (files nil))
     (labels ((walk (dir)
                (dolist (entry (directory (merge-pathnames uiop:*wild-file-for-directory* dir)))
                  (unless (uiop:directory-pathname-p entry)
                    (let ((rel (enough-namestring entry root)))
-                     (unless (string= rel *manifest-filename*)
+                     (unless (member rel (list *manifest-filename* ".cl-repo-digest")
+                                     :test #'string=)
                        (push rel files)))))
                (dolist (subdir (uiop:subdirectories dir))
                  (walk subdir))))
