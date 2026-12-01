@@ -2,6 +2,7 @@
   (:use :cl)
   (:import-from :cl-repository-client/installer #:systems-root #:install-truename)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version)
+  (:import-from :cl-oci-client/pin #:install-search-after-pin)
   (:import-from :cl-repository-client/client-tree
                 #:client-tree-copies #:uninstall-client-tree-search)
   (:export #:configure-asdf-source-registry
@@ -179,7 +180,7 @@
 (defun refresh-own-copies (&optional (root (systems-root)) (locked *locked-versions*)
                                      (client-tree (default-client-tree)))
   "Recompute *OWN-COPIES* for the current source registry and put
-   OWN-COPY-SEARCH first among ASDF's search functions. Call after every
+   OWN-COPY-SEARCH first among ASDF's search functions (after the pin, #233). Call after every
    INITIALIZE-SOURCE-REGISTRY. *OWN-COPIES* maps the install tree under ROOT
    (OWN-INSTALL-COPIES) and the client tree CLIENT-TREE (CLIENT-TREE-COPIES,
    newest release; cl-repository#207). The launcher's own client tree
@@ -192,9 +193,7 @@
                      (not (uiop:pathname-equal (uiop:ensure-directory-pathname client-tree)
                                                (uiop:ensure-directory-pathname root)))
                      (client-tree-copies client-tree :keep (running-client-directories)))))
-  (setf asdf:*system-definition-search-functions*
-        (cons 'own-copy-search
-              (remove 'own-copy-search asdf:*system-definition-search-functions*)))
+  (install-search-after-pin 'own-copy-search)
   *own-copies*)
 
 (defun own-copies-form ()

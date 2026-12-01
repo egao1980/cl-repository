@@ -145,3 +145,42 @@
             (ok (null (client-tree-copies dest :keep (list client)))
                 "a project checkout still shadows the client tree"))
         (uiop:delete-directory-tree project :validate t :if-does-not-exist :ignore)))))
+
+(deftest issue-233-own-copies-do-not-redirect-a-pinned-primary
+  "REFRESH-OWN-COPIES put OWN-COPY-SEARCH in front of PINNED-SYSTEM-SEARCH:
+   a pinned primary that *OWN-COPIES* mapped elsewhere resolved to that file."
+  (let* ((asdf:*system-definition-search-functions* asdf:*system-definition-search-functions*)
+         (cl-oci-client/pin::*pinned* nil)
+         (dir (uiop:ensure-directory-pathname
+               (format nil "~a/cl-repo-233-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
+         (other (merge-pathnames "rove.asd" dir))
+         (pinned (asdf:system-source-file (asdf:registered-system "rove"))))
+    (ensure-directories-exist dir)
+    (with-open-file (o other :direction :output :if-exists :supersede) (write-line "" o))
+    (unwind-protect
+         (cl-oci-client/pin:with-loaded-systems-pinned (:warn-shadowing nil)
+           (cl-repository-client/asdf-integration:refresh-own-copies
+            (merge-pathnames "none/" dir) nil nil)
+           (let ((cl-repository-client/asdf-integration::*own-copies*
+                   (list (cons "rove" (namestring other)))))
+             (ok (uiop:pathname-equal
+                  pinned
+                  (some (lambda (f) (let ((x (funcall f "rove"))) (and (pathnamep x) x)))
+                        asdf:*system-definition-search-functions*))
+                 "the pinned rove.asd answers, not the own copy")
+             (ok (< (position 'cl-oci-client/pin::pinned-system-search
+                              asdf:*system-definition-search-functions*)
+                    (position 'cl-repository-client/asdf-integration::own-copy-search
+                              asdf:*system-definition-search-functions*))
+                 "the pin comes first")))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest install-search-after-pin-places-the-function
+  (let ((asdf:*system-definition-search-functions* (list 'a 'cl-oci-client/pin::pinned-system-search 'b 'f)))
+    (cl-oci-client/pin:install-search-after-pin 'f)
+    (ok (equal (list 'a 'cl-oci-client/pin::pinned-system-search 'f 'b)
+               asdf:*system-definition-search-functions*)
+        "right after the pin, once"))
+  (let ((asdf:*system-definition-search-functions* (list 'a 'b)))
+    (cl-oci-client/pin:install-search-after-pin 'f)
+    (ok (equal '(f a b) asdf:*system-definition-search-functions*) "first without a pin")))
