@@ -149,3 +149,97 @@ jobs:
           key: ${{ steps.dep-cache.outputs.key }}
           fasl: ${{ steps.dep-cache.outputs.fasl }}
           cache-hit: ${{ steps.dep-cache.outputs.cache-hit }}
+
+  # cl-repository#242: a hosted macOS leg is sometimes cancelled after
+  # 15 minutes without ever getting a runner. When that happened, the same
+  # steps run again on the caller repository's self-hosted Mac: repo variable
+  # SELF_HOSTED_MACOS=true, set by lisp-workspace
+  # scripts/install-gha-runner-macos.sh with the runner. Never for a pull
+  # request from a fork, whose code would run on that Mac.
+  macos-starved:
+    needs: test
+    if: >-
+      always() && vars.SELF_HOSTED_MACOS == 'true' && contains(inputs.os-json, 'macos')
+      && (github.event_name != 'pull_request'
+          || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      starved: ${{ steps.check.outputs.starved }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100" \
+            --jq '[.jobs[] | select((.name | test("\\(macos")) and .conclusion == "cancelled" and ((.runner_name // "") == ""))] | length')
+          echo "macOS legs with no runner: $n"
+          echo "starved=$([ "$n" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  test-macos-self-hosted:
+    needs: macos-starved
+    if: always() && needs.macos-starved.outputs.starved == 'true'
+    runs-on: [self-hosted, macOS, ARM64, cl-fallback]
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+      packages: read
+    env:
+      SBCL_VERSION: ${{ inputs.sbcl-version }}
+      ROSWELL_VERSION: ${{ inputs.roswell-version }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      CL_REPO_REGISTRY_TOKEN: ${{ secrets.registry-token }}
+    steps:
+      # Windows git defaults to core.autocrlf=true: a checked-out .lisp gets
+      # CRLF, and a FORMAT tilde-newline becomes tilde-Return, which SBCL
+      # rejects at compile time (cl-repository#178). Set before checkout, on
+      # every OS, so the tree matches the committed blobs. Without git (a
+      # custom image) checkout falls back to a GitHub archive, already LF.
+      - name: Check out with LF line endings
+        shell: bash
+        run: |
+          command -v git >/dev/null 2>&1 || exit 0
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v5
+
+      # uses: cannot interpolate inputs/github — GH parse-time restriction.
+      - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
+        with:
+          version: ${{ inputs.client-version }}
+          sbcl-version: ${{ env.SBCL_VERSION }}
+          roswell-version: ${{ env.ROSWELL_VERSION }}
+
+      - uses: egao1980/cl-repository/.github/actions/dep-cache@main
+        id: dep-cache
+        with:
+          impl: sbcl
+          enabled: ${{ inputs.dep-cache }}
+
+      - id: install
+        uses: egao1980/cl-repository/.github/actions/ci@main
+        with:
+          phase: install
+          system: ${{ inputs.system }}
+          sbcl-dynamic-space-mb: ${{ inputs.sbcl-dynamic-space-mb }}
+          with: ${{ inputs.extra-with }}
+
+      - uses: egao1980/cl-repository/.github/actions/ci@main
+        with:
+          phase: test
+          system: ${{ inputs.system }}
+          sbcl-dynamic-space-mb: ${{ inputs.sbcl-dynamic-space-mb }}
+
+      - uses: egao1980/cl-repository/.github/actions/dep-cache@main
+        if: always() && steps.install.outcome == 'success'
+        with:
+          mode: save
+          impl: sbcl
+          enabled: ${{ inputs.dep-cache }}
+          key: ${{ steps.dep-cache.outputs.key }}
+          fasl: ${{ steps.dep-cache.outputs.fasl }}
+          cache-hit: ${{ steps.dep-cache.outputs.cache-hit }}
