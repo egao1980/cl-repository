@@ -4,7 +4,8 @@ ql babel
 ql dexador
 ql quri
 ql salza2
-ql chipz
+# chipz: the egao1980 fork, 0.8.1 (sharplispers/chipz#3); compression-backend-chipz 0.3.1 requires it
+github egao1980/chipz
 ql flexi-streams
 ql cl-ppcre
 ql cl-base64

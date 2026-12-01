@@ -894,6 +894,64 @@
        (ok e)
        (ok (search "sync await timed out" (princ-to-string e)))))))
 
+;;; #230: cl+ssl is published at two commit tags and a system-name anchor at
+;;; latest. Commit tags have no version order: alphabetically e9de2ca (older)
+;;; beat d7a92f9, the one the anchor names.
+
+(defun %tags-json (&rest tags)
+  (format nil "{\"name\":\"ns/fakesys\",\"tags\":[~{\"~a\"~^,~}]}" tags))
+
+(defun %anchor-json (version)
+  (format nil "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"artifactType\":\"application/vnd.common-lisp.system-name.v1\",\"config\":{\"mediaType\":\"application/vnd.oci.empty.v1+json\",\"digest\":\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"size\":2},\"layers\":[],\"annotations\":{\"org.opencontainers.image.version\":\"~a\",\"dev.common-lisp.alias-for\":\"fakesys\"}}"
+          version))
+
+(defparameter *older-commit* "e9de2ca650137bc92d1ac32224165354b3bd820d")
+(defparameter *newer-commit* "d7a92f9ed0cbae10f07b1b9a9c3c5cc179798748")
+
+(defun %registry-versions (name)
+  (cl-repository-client/constraint-builder::registry-versions
+   name '(("https://r.test" :namespace "ns"))))
+
+(deftest issue-230-commit-tags-follow-the-anchor
+  "Only commit tags and an anchor: the anchor's commit is the one chosen, by
+   the install lookup and by the solver's version list."
+  (%with-scripted-registry
+   (list (cons "/tags/list"
+               (lambda () (%respond 200 (%tags-json *older-commit* *newer-commit* "latest"))))
+         (cons "/manifests/latest"
+               (lambda () (%respond 200 (%anchor-json *newer-commit*)))))
+   (lambda (backend)
+     (declare (ignore backend))
+     (ok (equal *newer-commit*
+                (nth-value 1 (find-system-in-registry "https://r.test" "ns" "fakesys")))
+         "the install lookup takes the anchor's commit")
+     (ok (equal (list *newer-commit*) (%registry-versions "fakesys"))
+         "the solver sees only the anchor's commit"))))
+
+(deftest issue-230-commit-tags-without-an-anchor
+  "Commit tags and no anchor to ask: every tag stays a choice, as before."
+  (%with-scripted-registry
+   (list (cons "/tags/list"
+               (lambda () (%respond 200 (%tags-json *older-commit* *newer-commit*)))))
+   (lambda (backend)
+     (declare (ignore backend))
+     (ok (equal (list *older-commit* *newer-commit*) (%registry-versions "fakesys"))))))
+
+(deftest issue-230-version-tags-do-not-ask-the-anchor
+  "Version tags keep their order; the anchor is not pulled."
+  (let ((asked nil))
+    (%with-scripted-registry
+     (list (cons "/tags/list"
+                 (lambda () (%respond 200 (%tags-json "1.0.0" "1.2.0" "latest"))))
+           (cons "/manifests/latest"
+                 (lambda () (setf asked t) (%respond 200 (%anchor-json "1.0.0")))))
+     (lambda (backend)
+       (declare (ignore backend))
+       (ok (equal "1.2.0"
+                  (nth-value 1 (find-system-in-registry "https://r.test" "ns" "fakesys"))))
+       (ok (equal '("1.0.0" "1.2.0") (%registry-versions "fakesys")))
+       (ng asked "no anchor request")))))
+
 (deftest test-a-404-still-means-not-found
   "The registry answers 404 for the tag listing and the anchor: NAME is not
    there. ENSURE-SYSTEM-INSTALLED returns NIL without signalling."
