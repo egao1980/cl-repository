@@ -26,6 +26,7 @@
                 #:*installed-digests* #:load-digest-cache #:record-installed-digest)
   (:import-from :cl-repository-client/source-policy #:system-denied-p #:registry-allowed-p)
   (:import-from :cl-repository-client/quickload #:*registries*)
+  (:import-from :cl-repository-client/constraint-builder #:list-tags/retry #:choosable-tags)
   (:import-from :cl-repository-client/commands
                 #:verify-lockfile-entry-digest #:*default-namespace* #:lockfile-digest-mismatch
                 #:lockfile-digest-mismatch-actual)
@@ -213,7 +214,10 @@
    (CREDENTIALS-REJECTED) signal: they are not an absent tag.
    At latest a registry may hold a system-name anchor, which has no layers:
    locked, its digest could not be installed (cl+ssl, #216). The anchor's
-   digest is never the answer: the release it names is."
+   digest is never the answer: the release it names is.
+   With no anchor and no latest tag, an old install at latest came from the
+   package's only release tag (cl-utilities, #236): that tag's digest is the
+   answer. Several commit tags have no order, so then there is none."
   (dolist (entry (package-registries package) nil)
     (handler-case
         (let* ((registry (pull-registry (first entry)))
@@ -222,9 +226,14 @@
           (when (mutable-tag-p version)
             (multiple-value-bind (alias-repository target)
                 (cl-repository-client/quickload::find-via-anchor registry repository)
-              (when target
-                (setf repository alias-repository
-                      reference target))))
+              (if target
+                  (setf repository alias-repository
+                        reference target)
+                  (let ((tags (list-tags/retry registry repository)))
+                    (unless (member version tags :test #'string-equal)
+                      (let ((choice (choosable-tags registry repository tags)))
+                        (when (and choice (null (rest choice)))
+                          (setf reference (first choice)))))))))
           (multiple-value-bind (status headers) (head-manifest registry repository reference)
             (let ((digest (and status (= status 200) headers
                                (gethash "docker-content-digest" headers))))
