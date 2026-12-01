@@ -957,3 +957,45 @@
           "the anchor's own digest is not")
       (ok (null (assoc "cl-repo-lk-b" (calls-installs *calls*) :test #'string=))
           "the latest install is not resolved again"))))
+
+(defun %stub-tags-and-heads (tags)
+  "Stubs for REMOTE-DIGEST: one fake registry with TAGS, no anchor, and a
+   HEAD that answers for every tag in TAGS with sha256:<tag>."
+  (list (cons 'cl-repository-client/sync-lock::package-registries
+              (lambda (p) (declare (ignore p)) '(("https://fake.test" :namespace "ns"))))
+        (cons 'cl-repository-client/registry-auth:pull-registry (lambda (u) u))
+        (cons 'cl-repository-client/quickload::find-via-anchor
+              (lambda (r repo) (declare (ignore r repo)) nil))
+        (cons 'cl-repository-client/constraint-builder:list-tags/retry
+              (lambda (r repo &rest k) (declare (ignore r repo k)) tags))
+        (cons 'cl-oci-client/pull:head-manifest
+              (lambda (r repo ref) (declare (ignore r repo))
+                (if (member ref tags :test #'string=)
+                    (let ((h (make-hash-table :test 'equal)))
+                      (setf (gethash "docker-content-digest" h) (format nil "sha256:~a" ref))
+                      (values 200 h))
+                    (values 404 nil))))))
+
+(defun %call-with-stubbed (stubs fn)
+  (let ((saved (mapcar (lambda (s) (cons (car s) (fdefinition (car s)))) stubs)))
+    (unwind-protect
+         (progn (dolist (s stubs) (setf (fdefinition (car s)) (cdr s)))
+                (funcall fn))
+      (dolist (s saved) (setf (fdefinition (car s)) (cdr s))))))
+
+(deftest issue-236-latest-without-tag-or-anchor-locks-the-only-tag
+  "An old client installed cl-utilities as latest. The registry has neither a
+   latest tag nor an anchor, only one commit tag: the lock gets its digest,
+   which a fresh machine pulls (ENTRY-REFERENCE falls back to the digest)."
+  (%call-with-stubbed
+   (%stub-tags-and-heads '("dce2d2f"))
+   (lambda ()
+     (multiple-value-bind (digest url)
+         (cl-repository-client/sync-lock::remote-digest "cl-utilities" "latest")
+       (ok (equal "sha256:dce2d2f" digest))
+       (ok (equal "https://fake.test" url)))))
+  (%call-with-stubbed
+   (%stub-tags-and-heads '("dce2d2f" "0a1b2c3"))
+   (lambda ()
+     (ok (null (cl-repository-client/sync-lock::remote-digest "cl-utilities" "latest"))
+         "several commit tags have no order: no digest"))))
