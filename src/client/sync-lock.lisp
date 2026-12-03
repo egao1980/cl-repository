@@ -184,11 +184,16 @@
   (format nil "~a/~a" (registry-namespace entry) (oci-package-name package)))
 
 (defun cached-digest (package version)
-  "The digest the digest cache recorded for the install of PACKAGE VERSION."
-  (let ((path (namestring (system-install-path package version))))
-    (loop for digest being the hash-keys of *installed-digests* using (hash-value where)
-          when (equal where path)
-            return digest)))
+  "The index digest the install of PACKAGE VERSION came from: what its
+   directory records (.cl-repo-digest, #226), else what the digest cache
+   recorded for it. A tag pushed again leaves the cache with an old digest
+   for the same directory too, and the lock took that one (#263)."
+  (let* ((dir (system-install-path package version))
+         (path (namestring dir)))
+    (or (and (uiop:directory-exists-p dir) (installed-index-digest dir))
+        (loop for digest being the hash-keys of *installed-digests* using (hash-value where)
+              when (equal where path)
+                return digest))))
 
 (defun local-digest (package version)
   "(values digest registry-url) of PACKAGE VERSION from what is on disk: the
