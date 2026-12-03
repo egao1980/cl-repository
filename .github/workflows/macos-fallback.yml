@@ -8,14 +8,12 @@
 # macOS leg GitHub gave up on. test-system.yml's macos-starved reads every
 # job of the run, so it must see that leg and start test-macos-self-hosted
 # on the self-hosted Mac (cl-fallback, started by the lisp-workspace JIT
-# dispatcher). Runs on pull requests that touch the fallback, and by hand.
+# dispatcher). The cancelled job makes the run's own conclusion "cancelled"
+# whatever happens, so this runs by hand only (gh workflow run
+# macos-fallback.yml) and the fallback-ran job is the result.
 name: macOS fallback
 
 on:
-  pull_request:
-    paths:
-      - .github/workflows/test-system.yml
-      - .github/workflows/macos-fallback.yml
   workflow_dispatch:
 
 jobs:
