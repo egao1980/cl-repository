@@ -1,0 +1,111 @@
+name: Route macOS jobs
+description: >-
+  Self-hosted first for macOS (cl-repository#253). Decides whether this run's
+  macOS legs go to the self-hosted Mac (label cl-fallback, started per job by
+  the lisp-workspace JIT dispatcher, scripts/gha-jit-dispatcher.sh) or to
+  GitHub-hosted macOS. Run it in a small Linux job and index its map output
+  with each leg's label in runs-on, falling back to the label itself
+  (test-system.yml's test job shows the expression).
+
+  Self-hosted only when all of these hold, hosted otherwise:
+  the repository is owned by egao1980 (or SELF_HOSTED_MACOS=true opts it in),
+  SELF_HOSTED_MACOS is not "false", the event does not run code from a fork
+  (pull_request* from another repository, any pull_request_target, a
+  workflow_run of a fork), and the dispatcher's heartbeat is fresh. A job on
+  cl-fallback with no dispatcher would wait 24 hours, so a heartbeat that is
+  stale, missing or unreadable means hosted.
+
+inputs:
+  mode:
+    description: >-
+      Pass vars.SELF_HOSTED_MACOS. "false": hosted only. "true": self-hosted
+      first even outside egao1980. Empty: self-hosted first for egao1980.
+    required: false
+    default: ""
+  labels:
+    description: >-
+      JSON array of runs-on labels to route (strings; others are left alone).
+      Only Apple-silicon macOS labels move: macos-latest, macos-14 and later,
+      their -xlarge sizes. macos-13 and the -intel / -large ones are x86_64.
+    required: false
+    default: '["macos-latest"]'
+  heartbeat-url:
+    description: Public JSON object whose "time" (epoch seconds) the dispatcher rewrites while it runs
+    required: false
+    default: https://gist.githubusercontent.com/egao1980/ef9f21f0876e01546273d816012d48b7/raw/heartbeat.json
+  max-age-minutes:
+    description: A heartbeat older than this means the Mac is away
+    required: false
+    default: "10"
+  self-hosted-labels:
+    description: JSON array of the self-hosted runner's labels
+    required: false
+    default: '["self-hosted","macOS","ARM64","cl-fallback"]'
+
+outputs:
+  self-hosted:
+    description: '"true" when the macOS legs go to the self-hosted Mac'
+    value: ${{ steps.route.outputs.self-hosted }}
+  map:
+    description: >-
+      JSON object from each routed label to its runs-on value (the
+      self-hosted labels); "{}" when hosted. Index it with the leg's label and
+      fall back to the label itself.
+    value: ${{ steps.route.outputs.map }}
+  reason:
+    description: Why the route was chosen
+    value: ${{ steps.route.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - id: route
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        LABELS: ${{ inputs.labels }}
+        URL: ${{ inputs.heartbeat-url }}
+        MAX_AGE_MIN: ${{ inputs.max-age-minutes }}
+        SELF_LABELS: ${{ inputs.self-hosted-labels }}
+        OWNER: ${{ github.repository_owner }}
+        REPO: ${{ github.repository }}
+        EVENT: ${{ github.event_name }}
+        PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        RUN_HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+      run: |
+        route() {
+          echo "self-hosted=$1" >> "$GITHUB_OUTPUT"
+          echo "reason=$2" >> "$GITHUB_OUTPUT"
+          if [ "$1" = true ]; then
+            map=$(jq -c --argjson to "$SELF_LABELS" \
+                    '[.[] | strings | select(test("^macos-(latest|1[4-9]|[2-9][0-9])(-xlarge)?$"))
+                     | {key: ., value: $to}] | from_entries' <<< "$LABELS")
+          else
+            map='{}'
+          fi
+          echo "map=$map" >> "$GITHUB_OUTPUT"
+          echo "macOS: $([ "$1" = true ] && echo self-hosted || echo hosted) ($2); runs-on map $map"
+          echo "::notice::macOS legs run $([ "$1" = true ] && echo on the self-hosted Mac || echo on GitHub-hosted macOS): $2"
+          exit 0
+        }
+        [ "$MODE" = false ] && route false "SELF_HOSTED_MACOS=false"
+        [ "$OWNER" = egao1980 ] || [ "$MODE" = true ] || route false "not an egao1980 repository"
+        case "$EVENT" in
+          pull_request_target)
+            route false "pull_request_target can run fork code" ;;
+          pull_request|pull_request_review|pull_request_review_comment)
+            [ "$PR_HEAD_REPO" = "$REPO" ] || route false "pull request from ${PR_HEAD_REPO:-a deleted fork}" ;;
+          workflow_run)
+            [ "$RUN_HEAD_REPO" = "$REPO" ] || route false "workflow_run of ${RUN_HEAD_REPO:-another repository}" ;;
+        esac
+        # The query string skips the CDN copy (up to 5 minutes old).
+        if ! beat=$(curl -fsS --max-time 15 --retry 2 "$URL?t=$(date +%s%N)"); then
+          route false "dispatcher heartbeat unreadable"
+        fi
+        time=$(jq -r '.time // empty' <<< "$beat" 2>/dev/null || true)
+        case "$time" in ''|*[!0-9]*) route false "dispatcher heartbeat malformed" ;; esac
+        age=$(( $(date +%s) - time ))
+        if [ "$age" -gt $(( MAX_AGE_MIN * 60 )) ]; then
+          route false "dispatcher heartbeat ${age}s old (limit ${MAX_AGE_MIN} min)"
+        fi
+        route true "dispatcher heartbeat ${age}s old"

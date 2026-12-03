@@ -1,4 +1,4 @@
 self-hosted-runner:
-  # the self-hosted Mac (lisp-workspace scripts/install-gha-runner-macos.sh), cl-repository#242
+  # the self-hosted Mac (lisp-workspace scripts/gha-jit-dispatcher.sh), macOS first: #242, #253
   labels:
     - cl-fallback

@@ -4,24 +4,30 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The macOS fallback (cl-repository#242) dispatches this workflow again with
-  # macos-runner: self-hosted, which runs only the macOS legs, on the
-  # self-hosted runner (scripts/install-gha-runner-macos.sh).
   workflow_dispatch:
-    inputs:
-      macos-runner:
-        description: "self-hosted: run only the macOS legs, on the self-hosted Mac"
-        required: false
-        type: string
-        default: ""
 
 env:
   SBCL_VERSION: 2.6.7
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
+  # macOS legs: the self-hosted Mac first, hosted macOS when it is away, a
+  # fork's pull request, or SELF_HOSTED_MACOS=false (cl-repository#253). This
+  # checkout's action, so a change to the rules is tested before callers get it.
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      map: ${{ steps.mac.outputs.map }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/actions/macos-runner
+      - id: mac
+        uses: ./.github/actions/macos-runner
+        with:
+          mode: ${{ vars.SELF_HOSTED_MACOS }}
+
   docs-localization:
-    if: inputs.macos-runner != 'self-hosted'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -33,7 +39,6 @@ jobs:
           bash scripts/check-doc-translations.sh
 
   test:
-    if: inputs.macos-runner != 'self-hosted'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -67,7 +72,6 @@ jobs:
             -e '(asdf:test-system "${{ matrix.system }}")' -q
 
   integration:
-    if: inputs.macos-runner != 'self-hosted'
     runs-on: ubuntu-latest
     services:
       registry:
@@ -97,7 +101,6 @@ jobs:
             -e '(asdf:test-system "cl-repository-integration-tests")' -q
 
   ocicl-compat:
-    if: inputs.macos-runner != 'self-hosted'
     runs-on: ubuntu-latest
 
     steps:
@@ -131,8 +134,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.macos-runner == 'self-hosted' && '[["self-hosted","macOS","ARM64","cl-fallback"]]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.map)[matrix.os] || matrix.os }}
     permissions:
       contents: read
       packages: read
@@ -163,8 +167,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.macos-runner == 'self-hosted' && '[["self-hosted","macOS","ARM64","cl-fallback"]]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.map)[matrix.os] || matrix.os }}
     permissions:
       contents: read
       packages: read
@@ -300,8 +305,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.macos-runner == 'self-hosted' && '[["self-hosted","macOS","ARM64","cl-fallback"]]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.map)[matrix.os] || matrix.os }}
     permissions:
       contents: read
       packages: read
@@ -388,7 +394,6 @@ jobs:
   # this checkout's ci action, so a PR proves the client loads on ABCL
   # (cffi-abcl + JSS + JNA from CLASSPATH) before consumers pick it up.
   ci-action-abcl:
-    if: inputs.macos-runner != 'self-hosted'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -456,35 +461,3 @@ jobs:
         with:
           phase: test
           working-directory: ci-abcl-demo
-
-  # cl-repository#242: hosted macOS jobs are sometimes cancelled after
-  # 15 minutes without ever getting a runner. When that happened to a macOS
-  # leg above, run the macOS legs again on the self-hosted Mac (on for
-  # egao1980 repositories unless repo variable SELF_HOSTED_MACOS=false;
-  # elsewhere SELF_HOSTED_MACOS=true opts in, as in test-system.yml).
-  # Never for a pull request from a fork: its code would run on that Mac.
-  macos-fallback:
-    needs: [setup-client-action, checkout-client-async, setup-lisp-action]
-    if: >-
-      always() && inputs.macos-runner != 'self-hosted'
-      && (vars.SELF_HOSTED_MACOS == 'true'
-          || (vars.SELF_HOSTED_MACOS != 'false' && github.repository_owner == 'egao1980'))
-      && (github.event_name != 'pull_request'
-          || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - name: Dispatch the macOS legs on the self-hosted runner if hosted macOS got none
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.head_ref || github.ref_name }}
-        run: |
-          starved=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100" \
-            --jq '[.jobs[] | select((.name | test("macos-latest")) and ((.runner_name // "") == "") and ((.steps // []) | length) == 0
-                                and (.conclusion == "cancelled" or .conclusion == "failure"))] | length')
-          echo "macOS legs with no runner: $starved"
-          if [ "$starved" -gt 0 ]; then
-            gh workflow run test.yml -R "${{ github.repository }}" --ref "$REF" -f macos-runner=self-hosted
-            echo "::notice::hosted macOS got no runner; macOS legs dispatched to the self-hosted Mac on $REF"
-          fi
