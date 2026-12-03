@@ -23,7 +23,18 @@ jobs:
     runs-on: ubuntu-latest
     concurrency: macos-sim-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - run: sleep 90
+      # Keep the group until starved has been cancelled (at most 10 minutes).
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url="repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100"
+          for _ in $(seq 60); do
+            c=$(gh api "$url" --jq '.jobs[] | select(.name == "starved (macos-sim)") | .conclusion // ""')
+            echo "starved: ${c:-not done}"
+            [ -n "$c" ] && exit 0
+            sleep 10
+          done
+          echo "::error::starved was never cancelled"; exit 1
 
   starved:
     name: starved (macos-sim)
