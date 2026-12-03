@@ -160,6 +160,24 @@ Ubuntu-джобы в `test-system.yml` / `publish-source.yml` идут в
 Это `jobs.<id>.container`, не Docker container action.
 macOS / Windows job container не поддерживают — ставят тулчейн на VM (с кэшем). Образ пересобирается после каждого релиза клиента с этой версией внутри и тегом `client-<version>` (теги и локальная сборка — [docker/ci-base](docker/ci-base/README.md)).
 
+macOS-задачи репозиториев egao1980 сначала идут на self-hosted Mac и на hosted macOS только когда его нет (#253). Небольшая Linux-задача `route` читает heartbeat Mac и отображает `macos-latest` на self-hosted метки (`[self-hosted, macOS, ARM64, cl-fallback]`) или оставляет как есть. Pull request из форка всегда получает hosted macOS. Переменная репозитория `SELF_HOSTED_MACOS=false` — только hosted; `SELF_HOSTED_MACOS=true` включает это для репозитория другого владельца. Workflow со своими macOS-задачами используют то же правило через [`.github/actions/macos-runner`](.github/actions/macos-runner/action.yml):
+
+```yaml
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      map: ${{ steps.mac.outputs.map }}
+    steps:
+      - id: mac
+        uses: egao1980/cl-repository/.github/actions/macos-runner@main
+        with:
+          mode: ${{ vars.SELF_HOSTED_MACOS }}
+  build:
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.map)[matrix.os] || matrix.os }}
+```
+
 Другие реализации (ECL / CCL / ABCL) — через `test-system-impl.yml`: те же
 фазы install/test на VM, реализацию ставит и кэширует Roswell. ECL по умолчанию
 `26.5.5` (пин cl-stack-mobile):

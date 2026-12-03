@@ -187,6 +187,31 @@ rebuilt after every client release, with that version baked in and tagged `clien
 See [docker/ci-base](docker/ci-base/README.md) for its tags and local builds.
 macOS / Windows cannot use a job container; they install on the VM (cached).
 
+macOS legs of egao1980 repositories run on a self-hosted Mac first and on
+hosted macOS only when it is away (#253). A small Linux `route` job reads the
+Mac's heartbeat and maps `macos-latest` to the self-hosted labels
+(`[self-hosted, macOS, ARM64, cl-fallback]`) or leaves it alone. A fork's
+pull request always gets hosted macOS. The repo variable
+`SELF_HOSTED_MACOS=false` means hosted only; `SELF_HOSTED_MACOS=true` opts a
+repository of another owner in. Workflows with their own macOS jobs use the
+same rule through [`.github/actions/macos-runner`](.github/actions/macos-runner/action.yml):
+
+```yaml
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      map: ${{ steps.mac.outputs.map }}
+    steps:
+      - id: mac
+        uses: egao1980/cl-repository/.github/actions/macos-runner@main
+        with:
+          mode: ${{ vars.SELF_HOSTED_MACOS }}
+  build:
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.map)[matrix.os] || matrix.os }}
+```
+
 Other implementations (ECL / CCL / ABCL) use `test-system-impl.yml` — same
 install/test phases on the VM, impl installed and cached by Roswell. ECL
 defaults to `26.5.5` (the cl-stack-mobile pin):

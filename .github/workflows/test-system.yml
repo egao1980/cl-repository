@@ -72,24 +72,34 @@ on:
         required: false
 
 jobs:
+  # macOS is self-hosted first (cl-repository#253): an egao1980 repository's
+  # macOS legs run on the self-hosted Mac (label cl-fallback; the lisp-workspace
+  # JIT dispatcher, scripts/gha-jit-dispatcher.sh, starts a runner per queued
+  # job) while its heartbeat is fresh, and on hosted macOS otherwise. Forks'
+  # pull requests always go hosted. Repo variable SELF_HOSTED_MACOS=false:
+  # hosted only; SELF_HOSTED_MACOS=true opts a repository of another owner in.
+  # Rules: .github/actions/macos-runner.
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      map: ${{ steps.mac.outputs.map || '{}' }}
+    steps:
+      - id: mac
+        if: contains(inputs.os-json, 'macos')
+        uses: egao1980/cl-repository/.github/actions/macos-runner@main
+        with:
+          mode: ${{ vars.SELF_HOSTED_MACOS }}
+          labels: ${{ inputs.os-json }}
+
   test:
+    needs: route
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(inputs.os-json) }}
-    runs-on: ${{ matrix.os }}
-    # A macOS leg that never gets a hosted runner is cancelled by GitHub
-    # ("not acquired ... after multiple attempts"). Where the self-hosted
-    # fallback below is on, that cancellation does not fail the run:
-    # macos-starved fails it instead when a macOS leg that did get a runner
-    # failed, and test-macos-self-hosted decides the starved case.
-    # Keep this condition in step with macos-starved's.
-    continue-on-error: >-
-      ${{ contains(toJSON(matrix.os), 'macos')
-          && (vars.SELF_HOSTED_MACOS == 'true'
-              || (vars.SELF_HOSTED_MACOS != 'false' && github.repository_owner == 'egao1980'))
-          && (github.event_name != 'pull_request'
-              || github.event.pull_request.head.repo.full_name == github.repository) }}
+    # A routed macOS label maps to the self-hosted labels; anything else
+    # (an array of labels included) runs where it says.
+    runs-on: ${{ (startsWith(matrix.os, 'macos') && fromJSON(needs.route.outputs.map)[matrix.os]) || matrix.os }}
     # Image string or null. Do not mention `secrets` here — reusable-workflow
     # parse rejects it. Do not mention `matrix` in jobs.<id>.if either.
     # The runner pulls this image without credentials, so ci-base stays public.
@@ -109,131 +119,6 @@ jobs:
       ROSWELL_VERSION: ${{ inputs.roswell-version }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # empty when the caller passes no registry-token: cl-repo ignores it
-      CL_REPO_REGISTRY_TOKEN: ${{ secrets.registry-token }}
-    steps:
-      # Windows git defaults to core.autocrlf=true: a checked-out .lisp gets
-      # CRLF, and a FORMAT tilde-newline becomes tilde-Return, which SBCL
-      # rejects at compile time (cl-repository#178). Set before checkout, on
-      # every OS, so the tree matches the committed blobs. Without git (a
-      # custom image) checkout falls back to a GitHub archive, already LF.
-      - name: Check out with LF line endings
-        shell: bash
-        run: |
-          command -v git >/dev/null 2>&1 || exit 0
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-
-      - uses: actions/checkout@v5
-
-      # uses: cannot interpolate inputs/github — GH parse-time restriction.
-      - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
-        with:
-          version: ${{ inputs.client-version }}
-          sbcl-version: ${{ env.SBCL_VERSION }}
-          roswell-version: ${{ env.ROSWELL_VERSION }}
-
-      - uses: egao1980/cl-repository/.github/actions/dep-cache@main
-        id: dep-cache
-        with:
-          impl: sbcl
-          enabled: ${{ inputs.dep-cache }}
-
-      - id: install
-        uses: egao1980/cl-repository/.github/actions/ci@main
-        with:
-          phase: install
-          system: ${{ inputs.system }}
-          sbcl-dynamic-space-mb: ${{ inputs.sbcl-dynamic-space-mb }}
-          with: ${{ inputs.extra-with }}
-
-      - uses: egao1980/cl-repository/.github/actions/ci@main
-        with:
-          phase: test
-          system: ${{ inputs.system }}
-          sbcl-dynamic-space-mb: ${{ inputs.sbcl-dynamic-space-mb }}
-
-      - uses: egao1980/cl-repository/.github/actions/dep-cache@main
-        if: always() && steps.install.outcome == 'success'
-        with:
-          mode: save
-          impl: sbcl
-          enabled: ${{ inputs.dep-cache }}
-          key: ${{ steps.dep-cache.outputs.key }}
-          fasl: ${{ steps.dep-cache.outputs.fasl }}
-          cache-hit: ${{ steps.dep-cache.outputs.cache-hit }}
-
-  # cl-repository#242, #247: a hosted macOS leg is sometimes cancelled after
-  # about 15 minutes without ever getting a runner. When that happened, the
-  # same steps run again on a self-hosted Mac (label cl-fallback; the
-  # lisp-workspace JIT dispatcher, scripts/gha-jit-dispatcher.sh, starts a
-  # runner for each queued fallback job of an egao1980 repository).
-  #
-  # On by default for repositories owned by egao1980 (a user account has no
-  # org-level variables, and new repositories never had the variable set:
-  # #247). Elsewhere set the repo variable SELF_HOSTED_MACOS=true to opt in;
-  # SELF_HOSTED_MACOS=false opts out. Never for a pull request from a fork,
-  # whose code would run on that Mac.
-  macos-starved:
-    needs: test
-    if: >-
-      always() && contains(inputs.os-json, 'macos')
-      && (vars.SELF_HOSTED_MACOS == 'true'
-          || (vars.SELF_HOSTED_MACOS != 'false' && github.repository_owner == 'egao1980'))
-      && (github.event_name != 'pull_request'
-          || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
-    # No permissions: block. A reusable workflow may not ask for more than its
-    # caller grants, and callers that set none made every run a
-    # startup_failure with "actions: read" here. The job list of a public
-    # repository's run is readable without it; anonymous as the fallback.
-    outputs:
-      starved: ${{ steps.check.outputs.starved }}
-    steps:
-      # starved: a macOS leg ended with no runner and no steps (never
-      # started). broken: a macOS leg that did run did not succeed; its own
-      # failure is masked by continue-on-error, so this job fails instead.
-      # Without the job list the answer is unknown: fail rather than pass.
-      - id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          url="repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100"
-          if ! jobs=$(gh api "$url" 2>/dev/null || curl -fsS -H "Accept: application/vnd.github+json" "https://api.github.com/$url"); then
-            echo "::error::cannot list this run's jobs; macOS result unknown"
-            exit 1
-          fi
-          legs=$(printf '%s' "$jobs" | jq -c '[.jobs[] | select(.name | test("\\(macos"; "i"))
-                                                  | {name, conclusion, runner: (.runner_name // ""), steps: (.steps // [] | length)}]')
-          echo "macOS legs: $legs"
-          starved=$(printf '%s' "$legs" | jq '[.[] | select(.runner == "" and .steps == 0
-                                                  and (.conclusion == "cancelled" or .conclusion == "failure"))] | length')
-          broken=$(printf '%s' "$legs" | jq '[.[] | select((.runner != "" or .steps > 0)
-                                                  and .conclusion != "success" and .conclusion != "skipped")] | length')
-          echo "macOS legs with no runner: $starved; failed on a runner: $broken"
-          echo "starved=$([ "$starved" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          if [ "$starved" -gt 0 ]; then
-            echo "::notice::hosted macOS got no runner; the self-hosted Mac takes the macOS leg"
-          fi
-          if [ "$broken" -gt 0 ]; then
-            echo "::error::a hosted macOS leg failed"
-            exit 1
-          fi
-
-  test-macos-self-hosted:
-    needs: macos-starved
-    # !cancelled(): not after the whole run was cancelled.
-    if: ${{ !cancelled() && needs.macos-starved.outputs.starved == 'true' }}
-    runs-on: [self-hosted, macOS, ARM64, cl-fallback]
-    defaults:
-      run:
-        shell: bash
-    permissions:
-      contents: read
-      packages: read
-    env:
-      SBCL_VERSION: ${{ inputs.sbcl-version }}
-      ROSWELL_VERSION: ${{ inputs.roswell-version }}
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       CL_REPO_REGISTRY_TOKEN: ${{ secrets.registry-token }}
     steps:
       # Windows git defaults to core.autocrlf=true: a checked-out .lisp gets

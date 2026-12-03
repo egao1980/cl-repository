@@ -160,6 +160,24 @@ jobs:
 これは `jobs.<id>.container` であり Docker コンテナアクションではありません。
 macOS / Windows は job container 非対応なので VM 上でインストールします（キャッシュあり）。 クライアントのリリースごとにそのバージョンで再ビルドされ、`client-<version>` タグが付く（タグとローカルビルドは [docker/ci-base](docker/ci-base/README.md)）。
 
+egao1980 のリポジトリの macOS ジョブはまず self-hosted Mac で実行し、それが使えないときだけ hosted macOS を使います（#253）。小さな Linux ジョブ `route` が Mac の heartbeat を読み、`macos-latest` を self-hosted ラベル（`[self-hosted, macOS, ARM64, cl-fallback]`）に置き換えるか、そのままにします。フォークからの pull request は常に hosted macOS です。リポジトリ変数 `SELF_HOSTED_MACOS=false` なら hosted のみ、`SELF_HOSTED_MACOS=true` なら他のオーナーのリポジトリでも有効になります。独自の macOS ジョブを持つ workflow は [`.github/actions/macos-runner`](.github/actions/macos-runner/action.yml) で同じ規則を使います:
+
+```yaml
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      map: ${{ steps.mac.outputs.map }}
+    steps:
+      - id: mac
+        uses: egao1980/cl-repository/.github/actions/macos-runner@main
+        with:
+          mode: ${{ vars.SELF_HOSTED_MACOS }}
+  build:
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.map)[matrix.os] || matrix.os }}
+```
+
 他の処理系（ECL / CCL / ABCL）は `test-system-impl.yml` を使います。同じ
 install/test フェーズを VM 上で実行し、処理系は Roswell がインストール・キャッシュします。
 ECL の既定は `26.5.5`（cl-stack-mobile のピン）です:
