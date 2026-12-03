@@ -184,3 +184,38 @@
   (let ((asdf:*system-definition-search-functions* (list 'a 'b)))
     (cl-oci-client/pin:install-search-after-pin 'f)
     (ok (equal '(f a b) asdf:*system-definition-search-functions*) "first without a pin")))
+
+#+sbcl
+(deftest issue-250-the-launcher-loads-client-tree-before-the-client
+  "roswell/cl-repo.ros loads version-utils.lisp and client-tree.lisp as source
+   in an image without the client, then calls INSTALL-CLIENT-TREE-SEARCH.
+   Since #233 client-tree.lisp named CL-OCI-CLIENT/PIN, which does not exist
+   there: the load failed and the launcher stopped preferring the newest
+   release of each dependency."
+  (let* ((dest (%tmp))
+         (script (merge-pathnames "launcher.lisp" dest)))
+    (unwind-protect
+         (progn
+           (%write-asd (merge-pathnames "cl-repo-250-a-0.2.28/" dest) "cl-repo-250-a" "0.2.28")
+           (%write-asd (merge-pathnames "cl-repo-250-a-0.2.32/" dest) "cl-repo-250-a" "0.2.32")
+           (with-open-file (o script :direction :output :if-exists :supersede)
+             (with-standard-io-syntax
+               (let ((*print-readably* nil))
+                 (format o "(require :asdf)~%")
+                 (dolist (file '("src/client/version-utils.lisp" "src/client/client-tree.lisp"))
+                   (format o "(load ~s)~%"
+                           (uiop:native-namestring
+                            (asdf:system-relative-pathname "cl-repository-client" file))))
+                 (format o "(asdf:initialize-source-registry '(:source-registry (:tree ~s) :ignore-inherited-configuration))~%"
+                         (uiop:native-namestring dest))
+                 (format o "(funcall (find-symbol \"INSTALL-CLIENT-TREE-SEARCH\" \"CL-REPOSITORY-CLIENT/CLIENT-TREE\") ~s)~%"
+                         (uiop:native-namestring dest))
+                 (format o "(format t \"version ~~a~~%\" (asdf:component-version (asdf:find-system \"cl-repo-250-a\")))~%"))))
+           (let ((out (uiop:run-program
+                       (list (uiop:native-namestring sb-ext:*runtime-pathname*)
+                             "--core" (uiop:native-namestring sb-ext:*core-pathname*)
+                             "--script" (uiop:native-namestring script))
+                       :output :string :error-output :output :ignore-error-status t)))
+             (ok (not (search "does not designate any package" out)) out)
+             (ok (search "version 0.2.32" out) "the newest release wins in the launcher image")))
+      (uiop:delete-directory-tree dest :validate t :if-does-not-exist :ignore))))
