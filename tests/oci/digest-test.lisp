@@ -58,5 +58,12 @@
   ;; ironclad module loaded here means cl-oci pulled in all of ironclad.
   (ok (asdf:component-loaded-p "ironclad/digest/sha256"))
   (ok (asdf:component-loaded-p "ironclad/digest/sha512"))
+  (ok (asdf:component-loaded-p "ironclad/digest/md5"))
   (ng (asdf:component-loaded-p "ironclad/cipher/aes"))
   (ng (asdf:component-loaded-p "ironclad")))
+
+(deftest compute-digest-md5
+  ;; #258: the QL exporter checks each archive against releases.txt's MD5
+  (let ((d (compute-digest "hello" :algorithm "md5")))
+    (ok (string= (digest-algorithm d) "md5"))
+    (ok (string= (digest-hex d) "5d41402abc4b2a76b9719d911017c592"))))

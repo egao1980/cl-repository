@@ -22,16 +22,17 @@
             (unless (symbol-call :rove :run c)
               (error "Tests failed: ~A" (component-name c)))))
 
-;; cl-oci computes SHA-256 and SHA-512 digests (the two OCI registers) and
+;; cl-oci computes SHA-256 and SHA-512 digests (the two OCI registers), and
+;; MD5 for the QL exporter (releases.txt gives each archive's MD5; #258), and
 ;; nothing else from ironclad. Loading all of ironclad compiles 100+ files of
 ;; ciphers, MACs and public-key code on a cold cache (#248). This system
-;; groups the two digest subsystems; each pulls in ironclad/core, which
+;; groups those digest subsystems; each pulls in ironclad/core, which
 ;; defines the IRONCLAD package, DIGEST-FILE and BYTE-ARRAY-TO-HEX-STRING.
 ;; The IRONCLAD package maps to it, so cl-oci/digest brings it in however
 ;; cl-oci/digest itself is reached.
 (defsystem "cl-oci/digest-algorithms"
-  :description "The ironclad digests cl-oci computes: SHA-256 and SHA-512"
-  :depends-on ("ironclad/digest/sha256" "ironclad/digest/sha512"))
+  :description "The ironclad digests cl-oci computes: SHA-256, SHA-512 and MD5"
+  :depends-on ("ironclad/digest/sha256" "ironclad/digest/sha512" "ironclad/digest/md5"))
 
 (register-system-packages "yason" '(:yason))
 (register-system-packages "cl-oci/digest-algorithms" '(:ironclad))
