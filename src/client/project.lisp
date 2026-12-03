@@ -29,7 +29,7 @@
   (:import-from :cl-repository-client/installer #:systems-root #:*requested-overlay*
                 #:system-install-path #:extract-layer)
   (:import-from :cl-repository-client/qlot-integration
-                #:read-qlfile #:read-qlfile-lock
+                #:read-qlfile #:read-qlfile-lock #:locked-qlfile-entries
                 #:qlot-entry-kind #:qlot-entry-name #:qlot-entry-ref #:qlot-entry-snapshot)
   (:import-from :cl-repository-client/platform-resolver
                 #:choose-overlay-plists #:detect-local-platform #:overlay-key)
@@ -507,15 +507,25 @@
        (cmd-sync :directory path :overlay *requested-overlay*)))
     (t (error "cl-repo: unsupported qlfile entry ~a" (qlot-entry-kind entry)))))
 
-(defun sync-qlfile (directory)
-  "Install the entries of DIRECTORY's qlfile (its qlfile.lock when there is
-   one). → T when there is a qlfile."
+(defun qlfile-entries (directory)
+  "The entries DIRECTORY's qlfile installs, at the versions its qlfile.lock
+   pins when there is one (LOCKED-QLFILE-ENTRIES: what the qlfile no longer
+   names is dropped from the lock). NIL without a qlfile."
   (let* ((dir (uiop:ensure-directory-pathname directory))
          (qlfile (merge-pathnames "qlfile" dir))
          (lock (merge-pathnames "qlfile.lock" dir)))
-    (unless (probe-file qlfile)
+    (when (probe-file qlfile)
+      (if (probe-file lock)
+          (locked-qlfile-entries (read-qlfile qlfile) (read-qlfile-lock lock))
+          (read-qlfile qlfile)))))
+
+(defun sync-qlfile (directory)
+  "Install the entries of DIRECTORY's qlfile (QLFILE-ENTRIES: pinned by its
+   qlfile.lock). → T when there is a qlfile."
+  (let ((dir (uiop:ensure-directory-pathname directory)))
+    (unless (probe-file (merge-pathnames "qlfile" dir))
       (return-from sync-qlfile nil))
-    (let ((entries (if (probe-file lock) (read-qlfile-lock lock) (read-qlfile qlfile)))
+    (let ((entries (qlfile-entries dir))
           (dist-url *default-ql-dist*))
       (dolist (entry entries)
         (if (eq (qlot-entry-kind entry) :dist)
@@ -525,18 +535,14 @@
       t)))
 
 (defun qlfile-system-names (directory)
-  "The systems DIRECTORY's qlfile (or qlfile.lock) installs by name: its ql,
+  "The systems DIRECTORY's qlfile installs by name (QLFILE-ENTRIES): its ql,
    http, github and git entries. NIL without a qlfile."
-  (let* ((dir (uiop:ensure-directory-pathname directory))
-         (qlfile (merge-pathnames "qlfile" dir))
-         (lock (merge-pathnames "qlfile.lock" dir)))
-    (when (probe-file qlfile)
-      (loop for entry in (if (probe-file lock) (read-qlfile-lock lock) (read-qlfile qlfile))
-            for name = (case (qlot-entry-kind entry)
-                         ((:ql :http) (qlot-entry-name entry))
-                         ((:github :git) (repo-system-name (qlot-entry-name entry))))
-            when (stringp name)
-              collect (string-downcase name)))))
+  (loop for entry in (qlfile-entries directory)
+        for name = (case (qlot-entry-kind entry)
+                     ((:ql :http) (qlot-entry-name entry))
+                     ((:github :git) (repo-system-name (qlot-entry-name entry))))
+        when (stringp name)
+          collect (string-downcase name)))
 
 (defun overlay-request (overlay)
   "NIL for the automatic stack. A name selects that opt-in overlay."
