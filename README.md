@@ -37,6 +37,8 @@ If you're familiar with qlot, cl-repo shares the same per-project dependency phi
 
 **Offline.** Retries are for a registry that answers. A request that gets no response is retried (after 1, 2 and 4 s) only when its registry has answered before in this run. A registry that has not gets one attempt; when that fails, cl-repo treats it as unreachable: its other requests fail at once for 60 s (condition `registry-unreachable`, a `registry-transport-error`), and the log names it once. Connecting takes at most 10 s (`CL_REPO_CONNECT_TIMEOUT=<seconds>`, `0` leaves it to the request's whole timeout), so a black-holed network fails in that time too. With the network down, a sync whose dependencies are installed keeps the installed versions after one failed request. One that needs a package that is not installed fails at once and names the package and the unreachable registry. A sync from a current `cl-repo.lock` whose entries are installed sends no request at all.
 
+**Busy registry.** A registry that answers 408, 429, 500, 502, 503 or 504, and a PUT or POST that gets no response, are sent again up to 4 times (`CL_REPO_REGISTRY_RETRIES=<n>`, `0` for none). The waits double from 1 s up to 30 s with some randomness, or follow the registry's `Retry-After` (at most 120 s). This covers publishes too: a blob goes to its digest and a manifest to its tag or digest, so sending one again is safe. Authentication and other 4xx answers are not retried. When the retries run out, the error names the request, its URL and the status (condition `registry-transient-error`, a `registry-error`, with a `retry` restart).
+
 ## Systems
 
 | System | Description |

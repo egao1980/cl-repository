@@ -21,7 +21,12 @@
            #:credentials-rejected-username
            #:registry-unreachable
            #:registry-unreachable-host
-           #:registry-unreachable-sent-p))
+           #:registry-unreachable-sent-p
+           #:registry-transient-error
+           #:registry-transient-error-method
+           #:registry-transient-error-attempt
+           #:registry-transient-error-retry-after
+           #:registry-transient-error-cause))
 (in-package :cl-oci-client/conditions)
 
 (defun error-body-text (body)
@@ -150,3 +155,30 @@
                      (registry-transport-error-url c)
                      (registry-unreachable-sent-p c)
                      (registry-transport-error-cause c)))))
+
+(define-condition registry-transient-error (registry-error)
+  ((method :initarg :method :reader registry-transient-error-method :initform nil)
+   (attempt :initarg :attempt :reader registry-transient-error-attempt :initform 1)
+   (retry-after :initarg :retry-after :reader registry-transient-error-retry-after
+                :initform nil)
+   (cause :initarg :cause :reader registry-transient-error-cause :initform nil))
+  (:documentation
+   "A registry request that may succeed if sent again: the registry answered
+    408, 429, 500, 502, 503 or 504 (STATUS), or a request that is not a GET or
+    HEAD got no response (STATUS NIL, CAUSE the REGISTRY-TRANSPORT-ERROR).
+    ATTEMPT counts the sends so far; RETRY-AFTER is the seconds the registry
+    asked for (Retry-After), or NIL. REGISTRY-REQUEST signals it with a RETRY
+    restart, and by default takes it *REGISTRY-RETRIES* times
+    (CL_REPO_REGISTRY_RETRIES) after a backoff. Sending again is safe: blobs
+    go to their digest and manifests to their tag or digest
+    (cl-repository#246). A REGISTRY-ERROR: handlers of that see it once the
+    retries are spent.")
+  (:report (lambda (c s)
+             (format s "Registry request ~@[~a ~]~a failed~@[ (HTTP ~a)~]~
+                        ~[~;~:;~:* after ~d attempts~]~@[: ~a~]"
+                     (registry-transient-error-method c)
+                     (registry-error-url c)
+                     (registry-error-status c)
+                     (registry-transient-error-attempt c)
+                     (or (registry-transient-error-cause c)
+                         (error-body-summary (registry-error-body c)))))))
