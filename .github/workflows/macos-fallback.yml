@@ -1,0 +1,39 @@
+# Self-test of test-system.yml's macOS fallback (cl-repository#242, #247).
+# The only leg asks for macos-12, a retired hosted image that never gets a
+# runner, so it is starved by construction: macos-starved must see that and
+# test-macos-self-hosted must run the system on the self-hosted Mac
+# (cl-fallback, started by the lisp-workspace JIT dispatcher). Runs on pull
+# requests that touch the fallback, and by hand.
+name: macOS fallback
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/test-system.yml
+      - .github/workflows/macos-fallback.yml
+  workflow_dispatch:
+
+jobs:
+  starve:
+    uses: ./.github/workflows/test-system.yml
+    with:
+      system: cl-oci
+      os-json: '["macos-12"]'
+    permissions:
+      contents: read
+      packages: read
+
+  # The run must end green only because the fallback took over.
+  fallback-ran:
+    needs: starve
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jobs=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100")
+          printf '%s' "$jobs" | jq -r '.jobs[] | "\(.name)\t\(.conclusion)\t\(.runner_name // "-")"'
+          ok=$(printf '%s' "$jobs" | jq '[.jobs[] | select((.name | endswith("test-macos-self-hosted")) and .conclusion == "success")] | length')
+          [ "$ok" -eq 1 ] || { echo "::error::the self-hosted fallback did not run and pass"; exit 1; }
+          [ "${{ needs.starve.result }}" = success ] || { echo "::error::starve: ${{ needs.starve.result }}"; exit 1; }

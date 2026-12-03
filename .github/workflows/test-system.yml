@@ -78,6 +78,18 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.os-json) }}
     runs-on: ${{ matrix.os }}
+    # A macOS leg that never gets a hosted runner is cancelled by GitHub
+    # ("not acquired ... after multiple attempts"). Where the self-hosted
+    # fallback below is on, that cancellation does not fail the run:
+    # macos-starved fails it instead when a macOS leg that did get a runner
+    # failed, and test-macos-self-hosted decides the starved case.
+    # Keep this condition in step with macos-starved's.
+    continue-on-error: >-
+      ${{ contains(toJSON(matrix.os), 'macos')
+          && (vars.SELF_HOSTED_MACOS == 'true'
+              || (vars.SELF_HOSTED_MACOS != 'false' && github.repository_owner == 'egao1980'))
+          && (github.event_name != 'pull_request'
+              || github.event.pull_request.head.repo.full_name == github.repository) }}
     # Image string or null. Do not mention `secrets` here — reusable-workflow
     # parse rejects it. Do not mention `matrix` in jobs.<id>.if either.
     # The runner pulls this image without credentials, so ci-base stays public.
@@ -150,16 +162,23 @@ jobs:
           fasl: ${{ steps.dep-cache.outputs.fasl }}
           cache-hit: ${{ steps.dep-cache.outputs.cache-hit }}
 
-  # cl-repository#242: a hosted macOS leg is sometimes cancelled after
-  # 15 minutes without ever getting a runner. When that happened, the same
-  # steps run again on the caller repository's self-hosted Mac: repo variable
-  # SELF_HOSTED_MACOS=true, set by lisp-workspace
-  # scripts/install-gha-runner-macos.sh with the runner. Never for a pull
-  # request from a fork, whose code would run on that Mac.
+  # cl-repository#242, #247: a hosted macOS leg is sometimes cancelled after
+  # about 15 minutes without ever getting a runner. When that happened, the
+  # same steps run again on a self-hosted Mac (label cl-fallback; the
+  # lisp-workspace JIT dispatcher, scripts/gha-jit-dispatcher.sh, starts a
+  # runner for each queued fallback job of an egao1980 repository).
+  #
+  # On by default for repositories owned by egao1980 (a user account has no
+  # org-level variables, and new repositories never had the variable set:
+  # #247). Elsewhere set the repo variable SELF_HOSTED_MACOS=true to opt in;
+  # SELF_HOSTED_MACOS=false opts out. Never for a pull request from a fork,
+  # whose code would run on that Mac.
   macos-starved:
     needs: test
     if: >-
-      always() && vars.SELF_HOSTED_MACOS == 'true' && contains(inputs.os-json, 'macos')
+      always() && contains(inputs.os-json, 'macos')
+      && (vars.SELF_HOSTED_MACOS == 'true'
+          || (vars.SELF_HOSTED_MACOS != 'false' && github.repository_owner == 'egao1980'))
       && (github.event_name != 'pull_request'
           || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
@@ -170,19 +189,40 @@ jobs:
     outputs:
       starved: ${{ steps.check.outputs.starved }}
     steps:
+      # starved: a macOS leg ended with no runner and no steps (never
+      # started). broken: a macOS leg that did run did not succeed; its own
+      # failure is masked by continue-on-error, so this job fails instead.
+      # Without the job list the answer is unknown: fail rather than pass.
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           url="repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100"
-          jobs=$(gh api "$url" 2>/dev/null || curl -fsS -H "Accept: application/vnd.github+json" "https://api.github.com/$url" || echo '{"jobs":[]}')
-          n=$(printf '%s' "$jobs" | jq '[.jobs[] | select((.name | test("\\(macos")) and .conclusion == "cancelled" and ((.runner_name // "") == ""))] | length')
-          echo "macOS legs with no runner: $n"
-          echo "starved=$([ "$n" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          if ! jobs=$(gh api "$url" 2>/dev/null || curl -fsS -H "Accept: application/vnd.github+json" "https://api.github.com/$url"); then
+            echo "::error::cannot list this run's jobs; macOS result unknown"
+            exit 1
+          fi
+          legs=$(printf '%s' "$jobs" | jq -c '[.jobs[] | select(.name | test("\\(macos"; "i"))
+                                                  | {name, conclusion, runner: (.runner_name // ""), steps: (.steps // [] | length)}]')
+          echo "macOS legs: $legs"
+          starved=$(printf '%s' "$legs" | jq '[.[] | select(.runner == "" and .steps == 0
+                                                  and (.conclusion == "cancelled" or .conclusion == "failure"))] | length')
+          broken=$(printf '%s' "$legs" | jq '[.[] | select((.runner != "" or .steps > 0)
+                                                  and .conclusion != "success" and .conclusion != "skipped")] | length')
+          echo "macOS legs with no runner: $starved; failed on a runner: $broken"
+          echo "starved=$([ "$starved" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          if [ "$starved" -gt 0 ]; then
+            echo "::notice::hosted macOS got no runner; the self-hosted Mac takes the macOS leg"
+          fi
+          if [ "$broken" -gt 0 ]; then
+            echo "::error::a hosted macOS leg failed"
+            exit 1
+          fi
 
   test-macos-self-hosted:
     needs: macos-starved
-    if: always() && needs.macos-starved.outputs.starved == 'true'
+    # !cancelled(): not after the whole run was cancelled.
+    if: ${{ !cancelled() && needs.macos-starved.outputs.starved == 'true' }}
     runs-on: [self-hosted, macOS, ARM64, cl-fallback]
     defaults:
       run:
