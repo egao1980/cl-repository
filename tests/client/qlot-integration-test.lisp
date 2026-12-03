@@ -3,7 +3,8 @@
   (:import-from :cl-repository-client/qlot-integration
                 #:parse-qlot-line #:read-qlfile #:read-qlfile-lock #:build-qlot-sync-plan
                 #:qlot-entry-kind #:qlot-entry-name #:qlot-entry-ref #:qlot-entry-snapshot
-                #:read-qlfile-with-path #:read-qlfile-lock-with-path)
+                #:read-qlfile-with-path #:read-qlfile-lock-with-path
+                #:locked-qlfile-entries)
   (:import-from :cl-repository-client/commands #:cmd-sync-qlot)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version))
 (in-package :cl-repository-client/tests/qlot-integration-test)
@@ -173,3 +174,41 @@
 (deftest version-selection-prefers-numeric-order
   (ok (string= (select-preferred-version '("v1.0.0" "v1.2.0" "v1.10.0")) "v1.10.0"))
   (ok (string= (select-preferred-version '("20240101" "20231231" "20250202")) "20250202")))
+
+(deftest locked-qlfile-entries-follow-the-qlfile
+  ;; cl-repository's own qlfile.lock kept `archive` after the qlfile dropped
+  ;; it, and lacked entries the qlfile gained: a fresh sync wanted archive.
+  (let ((path (merge-pathnames (format nil "cl-repo-stale-lock-~a" (get-universal-time))
+                               (uiop:temporary-directory))))
+    (unwind-protect
+         (progn
+           (with-open-file (out path :direction :output :if-exists :supersede)
+             (format out "(\"quicklisp\" .~%")
+             (format out " (:class qlot/source/dist:source-dist~%")
+             (format out "  :initargs (:distribution \"https://beta.quicklisp.org/dist/quicklisp.txt\")~%")
+             (format out "  :version \"2026-01-01\"))~%")
+             (format out "(\"archive\" .~%")
+             (format out " (:class qlot/source/ql:source-ql~%")
+             (format out "  :initargs (:%version :latest)~%")
+             (format out "  :version \"ql-2016-03-18\"))~%")
+             (format out "(\"yason\" .~%")
+             (format out " (:class qlot/source/ql:source-ql~%")
+             (format out "  :initargs (:%version :latest)~%")
+             (format out "  :version \"ql-2026-01-01\"))~%")
+             (format out "(\"chipz\" .~%")
+             (format out " (:class qlot/source/github:source-github~%")
+             (format out "  :initargs (:repos \"egao1980/chipz\" :ref nil)~%")
+             (format out "  :version \"github-abc123\"))~%"))
+           (let* ((qlfile (list (parse-qlot-line "ql yason")
+                                (parse-qlot-line "github egao1980/chipz")
+                                (parse-qlot-line "github egao1980/mime-protocol")))
+                  (entries (locked-qlfile-entries qlfile (read-qlfile-lock path))))
+             (ok (equal (mapcar #'qlot-entry-kind entries) '(:dist :ql :github :github)))
+             (ok (equal (mapcar #'qlot-entry-name entries)
+                        '("https://beta.quicklisp.org/dist/quicklisp.txt" "yason"
+                          "egao1980/chipz" "egao1980/mime-protocol"))
+                 "archive, only in the lock, is dropped; mime-protocol, only in the qlfile, kept")
+             (ok (string= (qlot-entry-ref (third entries)) "abc123")
+                 "chipz keeps the commit the lock pinned")
+             (ok (null (qlot-entry-ref (fourth entries))))))
+      (when (probe-file path) (delete-file path)))))

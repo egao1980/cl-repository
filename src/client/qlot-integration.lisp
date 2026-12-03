@@ -12,6 +12,7 @@
            #:parse-qlot-line
            #:read-qlfile
            #:read-qlfile-lock
+           #:locked-qlfile-entries
            #:build-qlot-sync-plan
            #:qlot-installable-entry-p))
 (in-package :cl-repository-client/qlot-integration)
@@ -325,6 +326,27 @@ Supports qlot's sexp lock, line-oriented locks, and simple s-expression locks."
 (defun read-qlfile-lock (&optional path)
   "Read qlfile.lock and return parsed QLOT-ENTRY list."
   (nth-value 0 (read-qlfile-lock-with-path path)))
+
+;;; qlot writes qlfile.lock from the qlfile; an entry later dropped from the
+;;; qlfile stays in a lock nobody ran `qlot update` on (cl-repository's own
+;;; lock kept `archive` that way). The qlfile decides what is installed.
+(defun locked-qlfile-entries (qlfile-entries lock-entries)
+  "The entries a project with both a qlfile and a qlfile.lock installs.
+   LOCK-ENTRIES' dist entries come first: they name the dist the ql entries
+   come from. Then each of QLFILE-ENTRIES in order, as its lock entry (same
+   kind and name, so the version the lock pinned) when the lock has one.
+   A lock entry the qlfile no longer names is dropped; a qlfile entry the
+   lock lacks is installed unpinned."
+  (let ((locked (make-hash-table :test 'equal))
+        (dists (remove :dist lock-entries :key #'qlot-entry-kind :test-not #'eq)))
+    (dolist (entry lock-entries)
+      (unless (gethash (qlot-entry-key entry) locked)
+        (setf (gethash (qlot-entry-key entry) locked) entry)))
+    (append dists
+            (loop for entry in qlfile-entries
+                  for lock = (gethash (qlot-entry-key entry) locked)
+                  unless (and lock (member lock dists))
+                    collect (or lock entry)))))
 
 (defun qlot-kind-rank (kind)
   "Stable rank for deterministic sync planning."
