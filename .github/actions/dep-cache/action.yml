@@ -14,8 +14,9 @@ description: >-
   does not keep file mtimes, so fasls are only valid next to the sources
   they were compiled from.
 
-  The key changes every UTC day, and whenever any .asd, cl-repo.lock or
-  cl-repo.conf in the checkout changes. A job restores the newest cache
+  The key names the OS and architecture, the Lisp implementation and its
+  version, the client version, and changes every UTC day and whenever any
+  .asd, cl-repo.lock or cl-repo.conf in the checkout changes. A job restores the newest cache
   from the same day; on the first job of the day, or once the key misses,
   the install phase resolves against the registry again, so new dependency
   releases are picked up within a day (sooner when a project raises a
@@ -81,9 +82,15 @@ runs:
                      \( -name '*.asd' -o -name cl-repo.lock -o -name cl-repo.conf \) -type f -print0 \
                    | LC_ALL=C sort -z | xargs -0 cat 2>/dev/null || true; } \
                  | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16)"
+        # The Lisp's own type and version (sbcl-2.6.11), not only the impl
+        # label (sbcl, ecl-default): a new release of the Lisp starts a new
+        # cache line instead of dragging the old one's fasls along (#248).
+        lisp="$(ros -e '(format t "~a-~a" (lisp-implementation-type) (lisp-implementation-version))' -q 2>/dev/null \
+                | tr -d '\r' | tr -c 'A-Za-z0-9._-' '-' | cut -c1-48 || true)"
+        lisp="${lisp:-unknown}"
         # CL_CI_IMAGE_BUILD (ci-base job containers): a rebuilt image starts a new
         # cache line, so it never restores fasls of the image before (#217).
-        prefix="${RUNNER_OS}-${RUNNER_ARCH}-cl-deps-v1-${IMPL}-client-${CL_REPOSITORY_CLIENT_VERSION:-unknown}-image-${CL_CI_IMAGE_BUILD:-none}-${day}-"
+        prefix="${RUNNER_OS}-${RUNNER_ARCH}-cl-deps-v2-${IMPL}-${lisp}-client-${CL_REPOSITORY_CLIENT_VERSION:-unknown}-image-${CL_CI_IMAGE_BUILD:-none}-${day}-"
         {
           echo "prefix=${prefix}"
           echo "key=${prefix}${hash}"

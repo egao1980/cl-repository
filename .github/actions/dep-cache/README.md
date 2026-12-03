@@ -22,7 +22,7 @@ Caches what the `ci` install and test phases build: the cl-repo installed-system
     cache-hit: ${{ steps.dep-cache.outputs.cache-hit }}
 ```
 
-**Key:** `<os>-<arch>-cl-deps-v1-<impl>-client-<client version>-<UTC day>-<hash of *.asd, cl-repo.lock, cl-repo.conf>`. A job restores the newest cache from the same day. So new dependency releases reach CI within a day, or at once when the project raises a minimum version in its `.asd`.
+**Key:** `<os>-<arch>-cl-deps-v2-<impl>-<lisp type>-<lisp version>-client-<client version>-image-<ci-base build>-<UTC day>-<hash of *.asd, cl-repo.lock, cl-repo.conf>`. The Lisp type and version come from the Lisp itself (`SBCL-2.6.11`), so a new Lisp release starts a new cache line. A job restores the newest cache from the same day. So new dependency releases reach CI within a day, or at once when the project raises a minimum version in its `.asd`.
 
 **Save after the tests,** even when they fail. The dependency fasls are compiled in the test phase, and `actions/cache`'s own post step saves only green jobs.
 
