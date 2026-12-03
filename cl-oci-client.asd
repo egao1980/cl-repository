@@ -21,6 +21,7 @@
                (:file "transport-test")
                (:file "batch-test")
                (:file "auth-test")
+               (:file "retry-test")
                (:file "all"))
   :perform (test-op (o c)
             (unless (symbol-call :rove :run c)

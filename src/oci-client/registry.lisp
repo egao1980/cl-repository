@@ -12,7 +12,9 @@
                 #:http-exchange #:response-header-value #:http-exchange-batch
                 #:http-backend-kind #:batch-concurrency #:transport-failure-p
                 #:ensure-http-backend)
-  (:import-from :cl-oci-client/conditions #:registry-transport-error)
+  (:import-from :cl-oci-client/conditions #:registry-transport-error #:registry-unreachable
+                #:registry-transient-error #:registry-transient-error-attempt
+                #:registry-transient-error-retry-after)
   (:export #:registry
            #:signal-registry-error
            #:registry-url
@@ -21,6 +23,14 @@
            #:make-registry
            #:ping
            #:registry-request
+           #:retry
+           #:transient-status-p
+           #:registry-retries
+           #:retry-transient-registry-error
+           #:*registry-retries*
+           #:*registry-retry-base-delay*
+           #:*registry-retry-max-delay*
+           #:*registry-retry-after-max*
            #:registry-request-batch
            #:parse-reference
            #:blob-timeout
@@ -241,11 +251,103 @@
          (n (and v (plusp (length v)) (parse-integer v :junk-allowed t))))
     (if (and n (plusp n)) n *blob-timeout*)))
 
+;;; Transient failures (cl-repository#246)
+;;;
+;;; A registry answers 408, 429 or a 5xx now and then (GHCR's 503 page); a
+;;; PUT or POST that got no response was not retried by HTTP-EXCHANGE (only
+;;; GET and HEAD are). Sending such a request again is safe: a blob goes to
+;;; its digest, a manifest to its tag or digest. REGISTRY-REQUEST signals
+;;; REGISTRY-TRANSIENT-ERROR with a RETRY restart around each send, and its
+;;; default handler takes RETRY after a backoff while attempts remain.
+
+(defparameter *registry-retries* 4
+  "How many times REGISTRY-REQUEST sends a request again after a
+   REGISTRY-TRANSIENT-ERROR. CL_REPO_REGISTRY_RETRIES overrides it; 0 leaves
+   every transient error to the caller's handlers, with the RETRY restart.")
+
+(defparameter *registry-retry-base-delay* 1
+  "Seconds before the first retry; each next one waits twice as long, up to
+   *REGISTRY-RETRY-MAX-DELAY*, less up to half of it at random (jitter).")
+
+(defparameter *registry-retry-max-delay* 30
+  "Most seconds REGISTRY-REQUEST waits before a retry the registry gave no
+   Retry-After for.")
+
+(defparameter *registry-retry-after-max* 120
+  "Most seconds of a registry's Retry-After that REGISTRY-REQUEST honours.")
+
+(defparameter *transient-statuses* '(408 429 500 502 503 504)
+  "HTTP statuses that mean the same request may succeed later.")
+
+(defun transient-status-p (status)
+  (and (member status *transient-statuses*) t))
+
+(defun registry-retries ()
+  "*REGISTRY-RETRIES*, or CL_REPO_REGISTRY_RETRIES when that is an integer >= 0."
+  (let* ((v (uiop:getenv "CL_REPO_REGISTRY_RETRIES"))
+         (n (and v (plusp (length v)) (parse-integer v :junk-allowed t))))
+    (if (and n (>= n 0)) n *registry-retries*)))
+
+(defun retry-after-seconds (headers)
+  "The delay-seconds of a Retry-After header in HEADERS, or NIL (absent, or
+   an HTTP-date: the backoff applies then)."
+  (let* ((v (response-header-value headers "retry-after"))
+         (s (and (stringp v) (string-trim '(#\Space #\Tab) v)))
+         (n (and s (plusp (length s)) (every #'digit-char-p s) (parse-integer s))))
+    n))
+
+(defun registry-retry-delay (condition)
+  "Seconds to wait before sending again after CONDITION, a
+   REGISTRY-TRANSIENT-ERROR: its Retry-After (at most
+   *REGISTRY-RETRY-AFTER-MAX*), else exponential backoff with jitter."
+  (let ((after (registry-transient-error-retry-after condition)))
+    (if after
+        (min after *registry-retry-after-max*)
+        (let ((d (min *registry-retry-max-delay*
+                      (* *registry-retry-base-delay*
+                         (expt 2 (1- (registry-transient-error-attempt condition)))))))
+          (if (plusp d)
+              (+ (/ d 2) (random (/ d 2.0)))
+              0)))))
+
+(defun retry-transient-registry-error (condition)
+  "REGISTRY-REQUEST's default policy for CONDITION, a
+   REGISTRY-TRANSIENT-ERROR: wait REGISTRY-RETRY-DELAY and invoke RETRY while
+   fewer than REGISTRY-RETRIES retries were made; else decline, so the error
+   reaches the caller's handlers."
+  (let ((restart (find-restart 'retry condition)))
+    (when (and restart
+               (<= (registry-transient-error-attempt condition) (registry-retries)))
+      (sleep (registry-retry-delay condition))
+      (invoke-restart restart))))
+
 (defun registry-request (registry method path &key content content-type headers
                                   accept (handle-auth t) timeout)
   "Make an authenticated HTTP request to the registry.
    TIMEOUT overrides the HTTP client's default (see BLOB-TIMEOUT).
-   Returns (values body status response-headers)."
+   Returns (values body status response-headers).
+   A transient failure (TRANSIENT-STATUS-P, or no response to a request
+   other than GET or HEAD) signals REGISTRY-TRANSIENT-ERROR with a RETRY
+   restart that sends the request again; by default it is taken
+   REGISTRY-RETRIES times (RETRY-TRANSIENT-REGISTRY-ERROR)."
+  (let ((url (api-url registry path))
+        (attempt 0))
+    (handler-bind ((registry-transient-error #'retry-transient-registry-error))
+      (loop
+        (incf attempt)
+        (restart-case
+            (return (%registry-request-once registry method path attempt
+                                            :content content :content-type content-type
+                                            :headers headers :accept accept
+                                            :handle-auth handle-auth :timeout timeout))
+          (retry ()
+            :report (lambda (s) (format s "Send ~a ~a again." method url))
+            nil))))))
+
+(defun %registry-request-once (registry method path attempt
+                               &key content content-type headers accept handle-auth timeout)
+  "One send of REGISTRY-REQUEST (ATTEMPT counts them), and the send again
+   after a 401 challenge."
   (let* ((url (api-url registry path))
          (auth-hdrs (request-auth-headers registry path))
          (all-headers (append auth-hdrs
@@ -255,27 +357,39 @@
                                 (list (cons "Accept" accept)))
                               headers)))
     (multiple-value-bind (body status resp-headers)
-        (http-exchange method url
-                       :headers all-headers
-                       :content content
-                       :force-binary t
-                       :verify (%verify registry)
-                       ;; Blobs/manifests are opaque octets — don't CE-decode.
-                       :decompress nil
-                       :timeout timeout)
+        ;; GET and HEAD got HTTP-EXCHANGE's transport retries already; an
+        ;; unreachable registry is not retried (#179).
+        (handler-bind ((registry-transport-error
+                         (lambda (e)
+                           (unless (or (typep e 'registry-unreachable)
+                                       (member method '(:get :head)))
+                             (error 'registry-transient-error
+                                    :method method :url url :cause e :attempt attempt)))))
+          (http-exchange method url
+                         :headers all-headers
+                         :content content
+                         :force-binary t
+                         :verify (%verify registry)
+                         ;; Blobs/manifests are opaque octets — don't CE-decode.
+                         :decompress nil
+                         :timeout timeout))
       (cond
        ((<= 200 status 299)
         (values body status resp-headers))
        ((and handle-auth (= status 401))
         (handle-auth-challenge registry resp-headers path)
-        (registry-request registry method path
-                          :content content :content-type content-type
-                          :headers headers :accept accept :handle-auth nil
-                          :timeout timeout))
+        (%registry-request-once registry method path attempt
+                                :content content :content-type content-type
+                                :headers headers :accept accept :handle-auth nil
+                                :timeout timeout))
        ;; Basic credentials sent, and answered with 401 again
        ((and (= status 401) (registry-basic-auth-p registry)
              (credentials-p (registry-auth registry)))
         (basic-credentials-rejected registry path))
+       ((transient-status-p status)
+        (error 'registry-transient-error
+               :method method :url url :status status :body (error-body-text body)
+               :attempt attempt :retry-after (retry-after-seconds resp-headers)))
        (t (signal-registry-error status url body))))))
 
 (defun parse-reference (reference)
@@ -424,6 +538,9 @@
                             ((<= 200 (second r) 299) r)
                             ;; still challenged (no token came): the one-at-a-time path decides
                             ((eql 401 (second r))
+                             (%captured-request registry method path :accept accept :timeout timeout))
+                            ;; transient (503 ...): through REGISTRY-REQUEST, with its retries
+                            ((transient-status-p (second r))
                              (%captured-request registry method path :accept accept :timeout timeout))
                             (t (handler-case
                                    (signal-registry-error (second r) (api-url registry path) (first r))
