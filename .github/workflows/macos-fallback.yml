@@ -1,9 +1,14 @@
 # Self-test of test-system.yml's macOS fallback (cl-repository#242, #247).
-# The only leg asks for macos-12, a retired hosted image that never gets a
-# runner, so it is starved by construction: macos-starved must see that and
-# test-macos-self-hosted must run the system on the self-hosted Mac
-# (cl-fallback, started by the lisp-workspace JIT dispatcher). Runs on pull
-# requests that touch the fallback, and by hand.
+#
+# A leg that never gets a runner cannot be ordered from GitHub on demand (an
+# unknown or retired label waits 24 hours), so this run makes one: the job
+# "starved (macos-sim)" queues in a concurrency group that "hold" occupies,
+# and "bump" queues behind it, which cancels the pending job before any
+# runner took it: conclusion cancelled, no runner, no steps, like a hosted
+# macOS leg GitHub gave up on. test-system.yml's macos-starved reads every
+# job of the run, so it must see that leg and start test-macos-self-hosted
+# on the self-hosted Mac (cl-fallback, started by the lisp-workspace JIT
+# dispatcher). Runs on pull requests that touch the fallback, and by hand.
 name: macOS fallback
 
 on:
@@ -14,16 +19,43 @@ on:
   workflow_dispatch:
 
 jobs:
+  hold:
+    runs-on: ubuntu-latest
+    concurrency: macos-sim-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - run: sleep 90
+
+  starved:
+    name: starved (macos-sim)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    concurrency: macos-sim-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - run: echo "this job should have been cancelled while pending" && exit 1
+
+  delay:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sleep 30
+
+  bump:
+    needs: delay
+    runs-on: ubuntu-latest
+    concurrency: macos-sim-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - run: echo "queued behind hold; the pending starved job is cancelled"
+
   starve:
+    needs: [hold, starved, bump]
+    if: always()
     uses: ./.github/workflows/test-system.yml
     with:
       system: cl-oci
-      os-json: '["macos-12"]'
+      os-json: '["macos-latest"]'
     permissions:
       contents: read
       packages: read
 
-  # The run must end green only because the fallback took over.
   fallback-ran:
     needs: starve
     if: always()
@@ -33,7 +65,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           jobs=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100")
-          printf '%s' "$jobs" | jq -r '.jobs[] | "\(.name)\t\(.conclusion)\t\(.runner_name // "-")"'
+          printf '%s' "$jobs" | jq -r '.jobs[] | "\(.name)\t\(.conclusion)\t\(.runner_name // "-")\t\(.steps // [] | length) steps"'
+          sim=$(printf '%s' "$jobs" | jq -r '.jobs[] | select(.name == "starved (macos-sim)") | "\(.conclusion) \(.runner_name // "") \(.steps // [] | length)"')
+          [ "$sim" = "cancelled  0" ] || { echo "::error::the simulated leg was not starved: $sim"; exit 1; }
           ok=$(printf '%s' "$jobs" | jq '[.jobs[] | select((.name | endswith("test-macos-self-hosted")) and .conclusion == "success")] | length')
           [ "$ok" -eq 1 ] || { echo "::error::the self-hosted fallback did not run and pass"; exit 1; }
           [ "${{ needs.starve.result }}" = success ] || { echo "::error::starve: ${{ needs.starve.result }}"; exit 1; }
