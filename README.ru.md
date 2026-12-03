@@ -51,6 +51,16 @@ Quicklisp отлично подходит для старта с библиот�
 
 ## Быстрый старт
 
+Установите команду `cl-repo`. Нужны [Roswell](https://roswell.github.io/) с SBCL, [`oras`](https://oras.land/docs/installation) и python3:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install.sh | bash
+```
+
+Клиент ставится в `~/.cl-repository-client`, команда — в `~/.local/bin/cl-repo`. Для обновления запустите скрипт ещё раз. Обновление собирает новый клиент в каталоге рядом со старым, проверяет его через `cl-repo --version` и только потом переименовывает на место: `cl-repo` работает всё время обновления, а неудачное обновление оставляет старый клиент.
+
+В каталоге проекта:
+
 ```sh
 cl-repo sync
 cl-repo test

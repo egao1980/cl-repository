@@ -51,6 +51,16 @@ qlot を使っている場合、`cl-repo` も「プロジェクト単位で依�
 
 ## クイックスタート
 
+`cl-repo` コマンドをインストールする。[Roswell](https://roswell.github.io/)（SBCL 付き）、[`oras`](https://oras.land/docs/installation)、python3 が必要:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install.sh | bash
+```
+
+クライアントは `~/.cl-repository-client`、コマンドは `~/.local/bin/cl-repo` に入る。もう一度実行するとアップグレードする。アップグレードは新しいクライアントを古いものの隣のディレクトリに作り、`cl-repo --version` で確かめてから rename で置き換える。アップグレード中も `cl-repo` は動き、失敗したアップグレードは古いクライアントを残す。
+
+プロジェクトのディレクトリで:
+
 ```sh
 cl-repo sync
 cl-repo test
