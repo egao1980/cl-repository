@@ -14,11 +14,13 @@
 ;;;; INSTALL-CLIENT-TREE-SEARCH, so the client image itself loads the newest
 ;;;; releases. Once the client runs, REFRESH-OWN-COPIES folds the same mapping
 ;;;; into *OWN-COPIES*, which test and run images get too.
+;;;;
+;;;; So no other client package may be named here at read time: the launcher
+;;;; loads this file before any of them exists (cl-repository#250).
 
 (defpackage :cl-repository-client/client-tree
   (:use :cl)
   (:import-from :cl-repository-client/version-utils #:version<)
-  (:import-from :cl-oci-client/pin #:install-search-after-pin)
   (:export #:release-directory-name
            #:newest-release-directories
            #:client-tree-copies
@@ -95,6 +97,18 @@
                collect (cons name (namestring own)))
        #'string< :key #'car))))
 
+(defun %install-search-first (fn)
+  "Put the search function FN first among ASDF's search functions, after
+   the client's pin when the client is loaded (CL-OCI-CLIENT/PIN's
+   INSTALL-SEARCH-AFTER-PIN, #233). Looked up by name at call time: in the
+   launcher the pin is not loaded yet, and FN simply goes first (#250)."
+  (let* ((pin (find-package "CL-OCI-CLIENT/PIN"))
+         (after-pin (and pin (find-symbol "INSTALL-SEARCH-AFTER-PIN" pin))))
+    (if (and after-pin (fboundp after-pin))
+        (funcall after-pin fn)
+        (setf asdf:*system-definition-search-functions*
+              (cons fn (remove fn asdf:*system-definition-search-functions*))))))
+
 (defvar *client-tree-copies* '()
   "The mapping INSTALL-CLIENT-TREE-SEARCH installed (CLIENT-TREE-COPIES).")
 
@@ -111,7 +125,7 @@
    initializes the source registry and before it loads the client. Returns
    the mapping."
   (setf *client-tree-copies* (client-tree-copies tree :keep keep))
-  (install-search-after-pin 'client-tree-search)
+  (%install-search-first 'client-tree-search)
   *client-tree-copies*)
 
 (defun uninstall-client-tree-search ()
