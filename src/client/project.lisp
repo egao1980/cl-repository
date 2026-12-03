@@ -25,7 +25,8 @@
                 #:closure-line-conflicts #:line-conflict-package #:describe-line-conflict
                 #:lockfile-line-gap #:mixed-package-lines)
   (:import-from :cl-repository-client/asdf-integration
-                #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form)
+                #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form
+                #:quiet-deps-form)
   (:import-from :cl-repository-client/installer #:systems-root #:*requested-overlay*
                 #:system-install-path #:extract-layer)
   (:import-from :cl-repository-client/qlot-integration
@@ -1045,10 +1046,12 @@ install tree, since the project's .asd is read in this image."
         ((consp form) (cons (namestrings (car form)) (namestrings (cdr form))))
         (t form)))
 
-(defun test-image-forms (name extras pre-test-file)
+(defun test-image-forms (name extras pre-test-file &optional own-directories)
   "The --eval forms of the test image, as strings. Each is read only when the
    one before has run, so the ASDF package exists by the second. The fasl
-   lock (FASL-LOCK-FORM) is in place before anything compiles (#162).
+   lock (FASL-LOCK-FORM) is in place before anything compiles (#162), and so
+   is the quieting of the dependencies' compiles: files outside
+   OWN-DIRECTORIES print no notes or style-warnings (QUIET-DEPS-FORM, #248).
    Printed portably (WITH-PORTABLE-PRINT-SYNTAX, #190)."
   (with-portable-print-syntax
       (remove nil
@@ -1056,6 +1059,8 @@ install tree, since the project's .asd is read in this image."
                     (format nil "~S" (output-translations-form))
                     (let ((lock (fasl-lock-form)))
                       (when lock (format nil "~S" lock)))
+                    (let ((quiet (quiet-deps-form own-directories)))
+                      (when quiet (format nil "~S" quiet)))
                     (format nil "(asdf:initialize-source-registry '~S)"
                             (namestrings asdf/source-registry:*source-registry-parameter*))
                     (cl-repository-client/asdf-integration:own-copies-form)
@@ -1066,11 +1071,12 @@ install tree, since the project's .asd is read in this image."
                     (format nil "(asdf:load-system ~S)" name)
                     (format nil "(asdf:test-system ~S)" name)))))
 
-(defun run-test-image (command name extras pre-test-file)
+(defun run-test-image (command name extras pre-test-file &optional own-directories)
   (msg "~&; cl-repo: testing ~a in a fresh image~%" name)
   (let ((code (nth-value 2 (uiop:run-program
                             (append command
-                                    (loop for form in (test-image-forms name extras pre-test-file)
+                                    (loop for form in (test-image-forms name extras pre-test-file
+                                                                        own-directories)
                                           append (list "--eval" form)))
                             :ignore-error-status t
                             :output :interactive
@@ -1101,7 +1107,7 @@ install tree, since the project's .asd is read in this image."
               (cmd-sync :directory directory :system system :overlay overlay
                         :locked locked :lock lock)))
           (multiple-value-bind (name extras) (test-setup directory system :synced sync)
-            (run-test-image command name extras pre-test-file)))
+            (run-test-image command name extras pre-test-file checkout)))
         ;; Systems this image already runs (the client's cl+ssl, cl-stack-ssl, ...)
         ;; stay where they were loaded from: a second copy from the install tree
         ;; re-ran cl+ssl's reload.lisp, which unloads the live libcrypto, and SBCL
@@ -1116,6 +1122,8 @@ install tree, since the project's .asd is read in this image."
               (funcall pre-test))
             (when pre-test-file
               (load pre-test-file))
+            (let ((quiet (quiet-deps-form checkout)))
+              (when quiet (eval quiet)))
             (asdf:load-system name)
             (asdf:test-system name))))))
 

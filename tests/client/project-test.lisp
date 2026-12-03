@@ -1171,3 +1171,65 @@
                     (ok (eq got t)
                         (format nil "`cl-repo ros -Q …` has Quicklisp (got ~a)" got))))
               (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))))))
+
+(defun %write-file (file text)
+  (ensure-directories-exist file)
+  (with-open-file (out file :direction :output :if-exists :supersede)
+    (write-string text out)))
+
+(deftest dependencies-compile-without-notes-and-style-warnings
+  "cl-repository#248: in the image of `cl-repo test`, a dependency's compile
+   prints no compiler notes, no style-warnings and no \"; compiling file\"
+   lines; its real warnings still print (the load goes on past them here),
+   and so does everything the project's own files signal."
+  (let ((command (cl-repository-client/project::test-image-command)))
+    (if (null command)
+        (skip "needs an SBCL whose core is a separate file")
+        (let* ((root (uiop:ensure-directory-pathname
+                      (format nil "~a/cl-repo-248-~36r/" (uiop:temporary-directory)
+                              (random (expt 36 6) (make-random-state t)))))
+               (dep (merge-pathnames "dep/" root))
+               (own (merge-pathnames "own/" root))
+               (dep-asd (merge-pathnames "cl-repo-dep-248.asd" dep))
+               (own-asd (merge-pathnames "cl-repo-own-248.asd" own))
+               (work (with-standard-io-syntax
+                       (format nil "(progn (asdf:load-asd ~s) (asdf:load-asd ~s) (let ((uiop:*compile-file-failure-behaviour* :warn)) (asdf:load-system \"cl-repo-own-248\" :force t)) (format t \"~~&~~a~~%\" (concatenate 'string \"LOAD\" \"ED-248\")))"
+                               (uiop:native-namestring dep-asd)
+                               (uiop:native-namestring own-asd)))))
+          (%write-file dep-asd "(defsystem \"cl-repo-dep-248\" :components ((:file \"dep\")))")
+          (%write-file (merge-pathnames "dep.lisp" dep)
+                       "(defun dep-unused-248 (dep-arg-248) 1)
+(defun dep-note-248 (x) (declare (optimize speed)) (+ x 1))
+(defun dep-warn-248 () (let ((x 1)) (declare (fixnum x)) (setf x \"dep-string-248\") x))
+")
+          (%write-file own-asd "(defsystem \"cl-repo-own-248\" :depends-on (\"cl-repo-dep-248\") :components ((:file \"own\")))")
+          (%write-file (merge-pathnames "own.lisp" own)
+                       "(defun own-unused-248 (own-arg-248) 2)
+")
+          (unwind-protect
+               (let* ((argv (append command
+                                    (loop for form in (butlast (cl-repository-client/project::test-image-forms
+                                                                "cl-repo-own-248" nil nil (list own))
+                                                               2)
+                                          append (list "--eval" form))
+                                    (list "--eval" work "--eval" "(uiop:quit 0)")))
+                      (out (uiop:run-program argv :output :string :error-output :output
+                                                  :ignore-error-status t))
+                      (up (string-upcase out)))
+                 (ok (search "LOADED-248" up) "the project loaded")
+                 (ok (search "OWN-ARG-248" up) "the project's own style-warning prints")
+                 (ok (not (search "DEP-ARG-248" up)) "a dependency's style-warning does not")
+                 (ok (not (search "NOTE:" up)) "nor its compiler notes")
+                 (ok (notany (lambda (line)
+                               (and (search "COMPILING FILE" line) (search "DEP/DEP.LISP" line)))
+                             (uiop:split-string up :separator '(#\Newline)))
+                     "nor its \"; compiling file\" lines")
+                 (ok (some (lambda (line)
+                             (and (search "COMPILING FILE" line) (search "OWN/OWN.LISP" line)))
+                           (uiop:split-string up :separator '(#\Newline)))
+                     "the project's own file prints its \"; compiling file\" line")
+                 (ok (search "DEP-STRING-248" up) "its real warning prints"))
+            (uiop:delete-directory-tree (uiop:ensure-directory-pathname
+                                         (asdf:apply-output-translations root))
+                                        :validate t :if-does-not-exist :ignore)
+            (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))

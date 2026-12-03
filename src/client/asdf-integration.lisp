@@ -16,7 +16,8 @@
            #:*locked-versions*
            #:load-system-init-files
            #:output-translations-form
-           #:fasl-lock-form))
+           #:fasl-lock-form
+           #:quiet-deps-form))
 (in-package :cl-repository-client/asdf-integration)
 
 (defun registry-mentions-p (parameter directory)
@@ -69,6 +70,30 @@
     (when file
       `(unless (find-package "CL-REPO-FASL-LOCK")
          (load ,(namestring file) :verbose nil :print nil)))))
+
+(defun quiet-deps-source ()
+  "roswell/quiet-deps.lisp of the cl-repository-client this image runs, or
+   NIL."
+  (let ((system (asdf:registered-system "cl-repository-client")))
+    (and system
+         (asdf:system-source-directory system)
+         (probe-file (merge-pathnames "roswell/quiet-deps.lisp"
+                                      (asdf:system-source-directory system))))))
+
+(defun quiet-deps-form (own-directories)
+  "A form, readable before ASDF is loaded and run once it is, that loads
+   roswell/quiet-deps.lisp into the image and makes OWN-DIRECTORIES (the
+   project's) its own: the compiles of every other Lisp file then print no
+   compiler notes or style-warnings, real warnings still (#248). NIL when
+   this client has no such file."
+  (let ((file (quiet-deps-source)))
+    (when file
+      `(progn
+         (unless (find-package "CL-REPO-QUIET-DEPS")
+           (load ,(namestring file) :verbose nil :print nil))
+         (setf (symbol-value (find-symbol "*OWN-DIRECTORIES*" "CL-REPO-QUIET-DEPS"))
+               ',(mapcar (lambda (dir) (namestring (uiop:ensure-directory-pathname dir)))
+                         own-directories))))))
 
 (defvar *locked-versions* nil
   "Alist system → version from the project's cl-repo.lock (REGISTER-PROJECT
