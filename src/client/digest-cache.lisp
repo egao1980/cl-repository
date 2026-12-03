@@ -20,8 +20,14 @@
   (gethash digest *installed-digests*))
 
 (defun record-installed-digest (digest path)
-  "Record that DIGEST was installed at PATH."
-  (setf (gethash digest *installed-digests*) (namestring path))
+  "Record that DIGEST was installed at PATH. A directory holds one install:
+   a digest recorded for PATH before (the tag was pushed again) goes (#263)."
+  (let ((path (namestring path)))
+    (loop for old being the hash-keys of *installed-digests* using (hash-value where)
+          when (and (equal where path) (not (equal old digest)))
+            collect old into stale
+          finally (dolist (key stale) (remhash key *installed-digests*)))
+    (setf (gethash digest *installed-digests*) path))
   (save-digest-cache))
 
 (defun load-digest-cache ()

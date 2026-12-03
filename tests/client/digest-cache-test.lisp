@@ -51,3 +51,23 @@
       (clrhash cl-repository-client/digest-cache:*installed-digests*)
       (load-digest-cache)
       (ok (equal "/tmp/x/" (digest-already-installed-p "sha256:abc")) "it reads back"))))
+
+(deftest issue-263-a-reinstall-replaces-the-digest-of-its-directory
+  "A tag pushed again is installed into the same directory: the cache keeps
+   one digest per directory, the new one. Both stayed, and the lock took the
+   old (compression-protocol 0.5.1)."
+  (with-scratch-cache ()
+    (let ((dir (merge-pathnames "pkg/0.5.1/" (cl-repository-client/installer:systems-root))))
+      (record-installed-digest "sha256:old" dir)
+      (record-installed-digest "sha256:other" #P"/elsewhere/")
+      (record-installed-digest "sha256:new" dir)
+      (ok (null (digest-already-installed-p "sha256:old")) "the old digest goes")
+      (ok (equal (namestring dir) (digest-already-installed-p "sha256:new")))
+      (ok (digest-already-installed-p "sha256:other") "another directory's stays")
+      ;; a cache an older client wrote still has both: the directory's own
+      ;; record decides
+      (setf (gethash "sha256:old" *installed-digests*) (namestring dir))
+      (ensure-directories-exist dir)
+      (cl-repository-client/installer::record-installed-index-digest dir "sha256:new")
+      (ok (equal "sha256:new" (cl-repository-client/sync-lock::cached-digest "pkg" "0.5.1"))
+          "cached-digest takes .cl-repo-digest"))))
