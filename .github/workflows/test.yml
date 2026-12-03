@@ -459,13 +459,16 @@ jobs:
 
   # cl-repository#242: hosted macOS jobs are sometimes cancelled after
   # 15 minutes without ever getting a runner. When that happened to a macOS
-  # leg above, run the macOS legs again on the self-hosted Mac (repo variable
-  # SELF_HOSTED_MACOS=true, set by scripts/install-gha-runner-macos.sh).
+  # leg above, run the macOS legs again on the self-hosted Mac (on for
+  # egao1980 repositories unless repo variable SELF_HOSTED_MACOS=false;
+  # elsewhere SELF_HOSTED_MACOS=true opts in, as in test-system.yml).
   # Never for a pull request from a fork: its code would run on that Mac.
   macos-fallback:
     needs: [setup-client-action, checkout-client-async, setup-lisp-action]
     if: >-
-      always() && vars.SELF_HOSTED_MACOS == 'true' && inputs.macos-runner != 'self-hosted'
+      always() && inputs.macos-runner != 'self-hosted'
+      && (vars.SELF_HOSTED_MACOS == 'true'
+          || (vars.SELF_HOSTED_MACOS != 'false' && github.repository_owner == 'egao1980'))
       && (github.event_name != 'pull_request'
           || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
@@ -478,7 +481,8 @@ jobs:
           REF: ${{ github.head_ref || github.ref_name }}
         run: |
           starved=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100" \
-            --jq '[.jobs[] | select((.name | test("macos-latest")) and .conclusion == "cancelled" and ((.runner_name // "") == ""))] | length')
+            --jq '[.jobs[] | select((.name | test("macos-latest")) and ((.runner_name // "") == "") and ((.steps // []) | length) == 0
+                                and (.conclusion == "cancelled" or .conclusion == "failure"))] | length')
           echo "macOS legs with no runner: $starved"
           if [ "$starved" -gt 0 ]; then
             gh workflow run test.yml -R "${{ github.repository }}" --ref "$REF" -f macos-runner=self-hosted
