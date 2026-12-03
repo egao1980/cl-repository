@@ -27,16 +27,24 @@ jobs:
 
   starved:
     name: starved (macos-sim)
+    needs: settle
     runs-on: ubuntu-latest
     continue-on-error: true
     concurrency: macos-sim-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - run: echo "this job should have been cancelled while pending" && exit 1
 
-  delay:
+  # hold takes the group first, then starved queues, then bump.
+  settle:
     runs-on: ubuntu-latest
     steps:
-      - run: sleep 30
+      - run: sleep 15
+
+  delay:
+    needs: settle
+    runs-on: ubuntu-latest
+    steps:
+      - run: sleep 20
 
   bump:
     needs: delay
