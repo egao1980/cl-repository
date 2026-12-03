@@ -104,6 +104,7 @@ runs:
         fi
         time=$(jq -r '.time // empty' <<< "$beat" 2>/dev/null || true)
         case "$time" in ''|*[!0-9]*) route false "dispatcher heartbeat malformed" ;; esac
+        [ "$time" -eq 0 ] && route false "dispatcher stopped"
         age=$(( $(date +%s) - time ))
         if [ "$age" -gt $(( MAX_AGE_MIN * 60 )) ]; then
           route false "dispatcher heartbeat ${age}s old (limit ${MAX_AGE_MIN} min)"
