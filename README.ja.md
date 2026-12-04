@@ -71,7 +71,7 @@ cl-repo publish
 既定のレジストリは `https://ghcr.io` / `egao1980/cl-systems` です。
 `cl-repo test` は同じ SBCL の新しいイメージでテストを実行し、そこにはソースレジストリだけを渡す。クライアント自身のシステム（dexador、cl+ssl とその OpenSSL）はロードされない。`CL_REPO_TEST_IN_PROCESS=1` でクライアントのイメージ内で実行する。そこでは、プロジェクトの依存のコンパイルはコンパイラの note、style-warning、`; compiling file` の行を出さない。依存の本当の warning は出し、プロジェクト自身のファイルはすべて出す。`CL_REPO_VERBOSE=1` で依存の note も出す。
 
-テストイメージが成功とみなされるのは、終了コード 0 で終わり、`asdf:test-system` が戻った後に完了マーカーを書いた場合だけである。テストの途中で終了コード 0 で終わったイメージは「the test image exited before the test-op finished」で失敗する。`ci` アクションの test フェーズ（CCL、ECL、ABCL では同じプロセス内で実行）も同じことを確かめる。
+テストイメージが成功とみなされるのは、終了コード 0 で終わり、`asdf:test-system` が戻った後に完了マーカーを書いた場合だけである。テストの途中で終了コード 0 で終わったイメージは「the test image exited before the test-op finished」で失敗する。`ci` アクションの test フェーズ（CCL、ECL、ABCL では同じプロセス内で実行）も同じことを確かめる。テストが `cl-repo` 自身のプロセスで動くとき（`CL_REPO_TEST_IN_PROCESS=1`）も、`cl-repo` コマンドが `cl-repo test` に新しいマーカーファイルを渡し、マーカーが完了していないまま終了コード 0 で終わると失敗にする。
 cl-repo が起動するイメージ（クライアント、テストイメージ、`cl-repo run` の Lisp）はすべて 1 つの fasl ルート `$XDG_CACHE_HOME/common-lisp/cl-repo/<impl>/` にコンパイルする。SBCL では、そこでのコンパイルは fasl ごとの排他ロック（fasl の隣の `<fasl>.lock`）を、ロードは共有ロックを持つので、並行実行が互いの fasl をロード中に消すことはない。
 `cl-repo` コマンドは CI の `sbcl-dynamic-space-mb` と同じ 4096 MB のヒープで SBCL を起動する（macOS の SBCL の既定は 1 GB で、大きなテストスイートのコールドコンパイルで使い切ることがある）。テスト用イメージも同じサイズになる。`CL_REPO_DYNAMIC_SPACE_MB=<MB>` で別のサイズを指定し、空または `0` なら Roswell と SBCL に任せる。
 クライアントのビルドは stdout に何も書かない。stdout はコマンドの出力だけで、アップグレード後の最初の実行（クライアントをコンパイルする）でも `V=$(cl-repo --version)` はバージョンの行を受け取る。コンパイラの出力は表示しない。`CL_REPO_VERBOSE=1` で stderr に出し、ビルドが失敗したときはエラーの前に stderr に出す。cl-repo 自身の警告と、ロード中のライブラリの警告はこれまでどおり stderr に出る。

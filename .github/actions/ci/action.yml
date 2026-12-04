@@ -106,7 +106,9 @@ runs:
         fi
         # Phase test passes only with exit 0 and the marker run.lisp writes
         # after the suite returned: a Lisp that exits 0 midway (CCL, #276)
-        # leaves none.
+        # leaves none. run.lisp loads the client itself, not through the
+        # roswell/cl-repo launcher and its marker (#280), and this one also
+        # covers the post-test hook.
         marker=""
         if [[ "${CL_REPO_CI_PHASE}" == test ]]; then
           marker="${RUNNER_TEMP:-/tmp}/cl-repo-test-done.$$"

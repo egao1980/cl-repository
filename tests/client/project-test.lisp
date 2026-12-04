@@ -168,12 +168,12 @@
 
 ;;; A throwaway project in a temp directory whose test-op runs CHECK (a form
 ;;; read in the test image); cmd-test runs it in a fresh image.
-(defun %fresh-image-test (name check &key pre-test)
+(defun %fresh-image-test (name check &key pre-test (in-subprocess t))
   (let* ((dir (uiop:ensure-directory-pathname
                (merge-pathnames (format nil "~a-~D/" name (random 1000000 (make-random-state t)))
                                 (uiop:temporary-directory))))
          (hook (merge-pathnames "pre-test.lisp" dir))
-         (cl-repository-client/project:*test-in-subprocess* t))
+         (cl-repository-client/project:*test-in-subprocess* in-subprocess))
     (ensure-directories-exist dir)
     (unwind-protect
          (progn
@@ -185,10 +185,13 @@
            (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" dir)))
              (ensure-directories-exist cl-repository-client/installer::*systems-root*)
              (handler-case
-                 (progn (cl-repository-client/project:cmd-test
-                         :directory dir :system name :sync nil
-                         :pre-test-file (and pre-test hook))
-                        :passed)
+                 ;; In process, a test-op that throws to CL-USER::EARLY-EXIT
+                 ;; stands for one that ends the process midway.
+                 (catch 'cl-user::early-exit
+                   (cl-repository-client/project:cmd-test
+                    :directory dir :system name :sync nil
+                    :pre-test-file (and pre-test hook))
+                   :passed)
                (cl-repository-client/project:test-image-exited-early ()
                  :exited-early)
                (cl-repository-client/project:tests-failed (e)
@@ -238,6 +241,143 @@
            (cl-repository-client/project::completion-marker-form marker "tok-1")))
     (ok (cl-repository-client/project::completion-marker-written-p marker "tok-1"))
     (ok (not (cl-repository-client/project::completion-marker-written-p marker "tok-2")))))
+
+;;; The launcher's completion marker (#280): an empty file named in
+;;; CL_REPO_TEST_MARKER (here *TEST-MARKER*) that cmd-test claims.
+(defun %with-marker (contents fn)
+  "Call FN with *TEST-MARKER* bound to a temp file holding CONTENTS; return
+   FN's value and the file's contents afterwards, trimmed."
+  (uiop:with-temporary-file (:pathname marker :type "txt")
+    (with-open-file (s marker :direction :output :if-exists :supersede)
+      (write-string contents s))
+    (let ((value (let ((cl-repository-client/project::*test-marker* marker))
+                   (funcall fn))))
+      (values value (string-trim '(#\Space #\Return #\Newline)
+                                 (uiop:read-file-string marker))))))
+
+(deftest test-marker-claimed-and-finished
+  "CALL-WITH-TEST-MARKER claims an empty marker (\"started\") and writes
+   \"done\" only when its thunk returns; an exit midway leaves \"started\".
+   A nested call, or a marker another cl-repo test claimed, is left alone."
+  (multiple-value-bind (value state)
+      (%with-marker "" (lambda ()
+                         (cl-repository-client/project::call-with-test-marker
+                          (lambda () :ran))))
+    (ok (eq value :ran))
+    (ok (equal state "done")))
+  (multiple-value-bind (value state)
+      (%with-marker "" (lambda ()
+                         (catch 'early
+                           (cl-repository-client/project::call-with-test-marker
+                            (lambda () (throw 'early :thrown))))))
+    (ok (eq value :thrown))
+    (ok (equal state "started")))
+  (testing "a nested call does not finish the outer one's marker"
+    (ok (equal "started"
+               (nth-value 1 (%with-marker
+                             ""
+                             (lambda ()
+                               (catch 'early
+                                 (cl-repository-client/project::call-with-test-marker
+                                  (lambda ()
+                                    (cl-repository-client/project::call-with-test-marker
+                                     (lambda () :inner))
+                                    (throw 'early :thrown))))))))))
+  (testing "a marker another cl-repo test claimed is not touched"
+    (ok (equal "started"
+               (nth-value 1 (%with-marker
+                             "started"
+                             (lambda ()
+                               (cl-repository-client/project::call-with-test-marker
+                                (lambda () :ran)))))))))
+
+(deftest cmd-test-writes-the-marker-on-every-path
+  "cmd-test finishes the launcher's marker once the suite returned, in a
+   fresh image and in process; an in-process suite that ends midway leaves
+   it \"started\", which the launcher fails (#280)."
+  (testing "in process, suite returns"
+    (multiple-value-bind (outcome state)
+        (%with-marker "" (lambda () (%fresh-image-test "cl-repo-marker-ok" "t" :in-subprocess nil)))
+      (ok (eq outcome :passed))
+      (ok (equal state "done"))))
+  (testing "in process, suite ends midway"
+    (multiple-value-bind (outcome state)
+        (%with-marker "" (lambda ()
+                           (%fresh-image-test "cl-repo-marker-exit"
+                                              "(throw 'cl-user::early-exit :gone)"
+                                              :in-subprocess nil)))
+      (ok (eq outcome :gone))
+      (ok (equal state "started"))))
+  #+sbcl
+  (testing "fresh image, suite returns"
+    (multiple-value-bind (outcome state)
+        (%with-marker "" (lambda () (%fresh-image-test "cl-repo-marker-image" "t")))
+      (ok (eq outcome :passed))
+      (ok (equal state "done")))))
+
+(defun %launcher-run (mode &rest args)
+  "Run roswell/cl-repo with ARGS and a fake `ros` first on PATH that acts out
+   MODE on CL_REPO_TEST_MARKER: done (claims, then finishes), started (claims,
+   exits 0), none (exits 0 untouched), fail (exits 3). Returns the exit code,
+   stderr and whether the marker file is gone afterwards."
+  (let* ((dir (uiop:ensure-directory-pathname
+               (merge-pathnames (format nil "cl-repo-launcher-~D/" (random 1000000 (make-random-state t)))
+                                (uiop:temporary-directory))))
+         (ros (merge-pathnames "ros" dir))
+         (seen (merge-pathnames "marker-path" dir))
+         (launcher (asdf:system-relative-pathname "cl-repository-client" "roswell/cl-repo")))
+    (ensure-directories-exist dir)
+    (unwind-protect
+         (progn
+           (with-open-file (o ros :direction :output)
+             (format o "#!/bin/sh~%~
+                        printf '%s' \"${CL_REPO_TEST_MARKER:-}\" > '~a'~%~
+                        case \"$FAKE_ROS_MODE\" in~%~
+                          done) printf started > \"$CL_REPO_TEST_MARKER\"; printf done > \"$CL_REPO_TEST_MARKER\" ;;~%~
+                          started) printf started > \"$CL_REPO_TEST_MARKER\" ;;~%~
+                          fail) exit 3 ;;~%~
+                        esac~%~
+                        exit 0~%"
+                     (uiop:native-namestring seen)))
+           (uiop:run-program (list "chmod" "+x" (uiop:native-namestring ros)))
+           (multiple-value-bind (out err code)
+               (uiop:run-program
+                (append (list "env" (format nil "PATH=~a:~a" (uiop:native-namestring dir)
+                                            (uiop:getenv "PATH"))
+                              (format nil "FAKE_ROS_MODE=~a" mode)
+                              "sh" (uiop:native-namestring launcher))
+                        args)
+                :ignore-error-status t :output :string :error-output :string)
+             (declare (ignore out))
+             (let ((path (uiop:read-file-string seen)))
+               (values code err
+                       (or (zerop (length path)) (not (probe-file path)))
+                       (plusp (length path))))))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest launcher-fails-test-without-completion-marker
+  "roswell/cl-repo gives `cl-repo test` a fresh marker and fails an exit 0
+   that left it \"started\" (#280); other commands get no marker."
+  #-(or windows win32 mswindows)
+  (progn
+    (multiple-value-bind (code err gone marked) (%launcher-run "done" "test")
+      (ok (eql code 0))
+      (ok (zerop (length err)))
+      (ok marked "test got a marker")
+      (ok gone "the marker is removed"))
+    (multiple-value-bind (code err gone) (%launcher-run "started" "--system" "x" "test")
+      (ok (eql code 1))
+      (ok (search "the test image exited before the test-op finished" err))
+      (ok gone))
+    (ok (eql 0 (%launcher-run "none" "test")) "no claim: cl-repo test --help and the like")
+    (ok (eql 3 (%launcher-run "fail" "test")) "a failing exit code passes through")
+    (multiple-value-bind (code err gone marked) (%launcher-run "none" "sync")
+      (declare (ignore err gone))
+      (ok (eql code 0))
+      (ok (not marked) "sync gets no marker"))
+    (ok (not (nth-value 3 (%launcher-run "none" "run" "--" "prove" "test")))
+        "a test after -- is the command's"))
+  #+(or windows win32 mswindows) (skip "the launcher test needs /bin/sh"))
 
 (deftest checkout-shadows-installed-copy
   "PREPARE-TEST finds the project's systems in the checkout, not in an
