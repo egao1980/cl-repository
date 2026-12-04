@@ -390,6 +390,18 @@ jobs:
             --eval '(asdf:load-system "ci-run-demo")'
             --eval '(format t "~&ci-run-demo: alexandria ~a~%" (asdf:component-version (asdf:find-system "alexandria")))'
 
+      # cl-repository#272: the README `cl-repo run -- ros …` form. On Windows
+      # the client's run-program finds ros.exe only through a Windows-form PATH.
+      - name: ci phase run (ros)
+        uses: ./.github/actions/ci
+        with:
+          phase: run
+          working-directory: ci-run-demo
+          command: >-
+            ros -e '(asdf:load-system "ci-run-demo")'
+            -e '(format t "~&ci-run-demo via ros: alexandria ~a~%" (asdf:component-version (asdf:find-system "alexandria")))'
+            -q
+
       - name: ci phase run (failing command)
         id: run-fails
         continue-on-error: true
