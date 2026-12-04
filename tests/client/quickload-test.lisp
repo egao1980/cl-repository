@@ -952,6 +952,52 @@
        (ok (equal '("1.0.0" "1.2.0") (%registry-versions "fakesys")))
        (ng asked "no anchor request")))))
 
+;;; #269: ensure-systems "cl-plus-ssl" :version "latest". The tag "latest" of
+;;; a package published at commit tags is the anchor, which has no layers.
+
+(deftest issue-269-latest-follows-the-anchor
+  "An explicit \"latest\" is looked up as no version: the anchor's commit."
+  (%with-scripted-registry
+   (list (cons "/tags/list"
+               (lambda () (%respond 200 (%tags-json *older-commit* *newer-commit* "latest"))))
+         (cons "/manifests/latest"
+               (lambda () (%respond 200 (%anchor-json *newer-commit*)))))
+   (lambda (backend)
+     (declare (ignore backend))
+     (dolist (version '("latest" "LATEST" :latest))
+       (ok (equal *newer-commit*
+                  (nth-value 1 (find-system-in-registry "https://r.test" "ns" "fakesys"
+                                                        :version version)))
+           (format nil "~s takes the anchor's commit" version)))
+     (ok (equal *older-commit*
+                (nth-value 1 (find-system-in-registry "https://r.test" "ns" "fakesys"
+                                                      :version *older-commit*)))
+         "an exact commit tag is still taken as asked"))))
+
+(deftest issue-269-latest-of-a-package-published-at-latest
+  "A package with no :version is published at latest itself (fiasco): an
+   explicit \"latest\" still installs that tag."
+  (%with-scripted-registry
+   (list (cons "/tags/list" (lambda () (%respond 200 (%tags-json "latest")))))
+   (lambda (backend)
+     (declare (ignore backend))
+     (ok (equal "latest"
+                (nth-value 1 (find-system-in-registry "https://r.test" "ns" "fakesys"
+                                                      :version "latest")))))))
+
+(deftest issue-269-anchor-error-names-the-release
+  "Installing the anchor itself still fails, and the error names the release
+   the anchor points at."
+  (let* ((manifest (cl-oci/serialization:from-json
+                    'cl-oci/manifest:manifest (%anchor-json *newer-commit*)))
+         (text (handler-case
+                   (progn (cl-repository-client/installer::install-from-manifest
+                           nil "ns/fakesys" manifest "https://r.test")
+                          nil)
+                 (error (e) (princ-to-string e)))))
+    (ok text "the anchor is refused")
+    (ok (and text (search *newer-commit* text)) "the error names the anchor's release")))
+
 (deftest test-a-404-still-means-not-found
   "The registry answers 404 for the tag listing and the anchor: NAME is not
    there. ENSURE-SYSTEM-INSTALLED returns NIL without signalling."
