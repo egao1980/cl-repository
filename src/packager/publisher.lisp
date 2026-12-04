@@ -384,32 +384,52 @@
                       (gethash +cl-alias-for+ ann))))))
     (registry-error () nil)))
 
+(defun anchor-names-own-release-p (registry repo system-name current current-alias)
+  "True when the anchor of REPO (SYSTEM-NAME's repository), at version CURRENT
+   with alias-for CURRENT-ALIAS, names SYSTEM-NAME's own release: alias-for
+   is SYSTEM-NAME and REPO:CURRENT holds SYSTEM-NAME's image. An anchor
+   written before cl-repository#288 said alias-for blackboard-protocol,
+   version 0.3.0, and blackboard-protocol:0.3.0 was capability-protocol's
+   alias mount (#291)."
+  (and current current-alias
+       (string= (oci-package-name current-alias) (oci-package-name system-name))
+       (multiple-value-bind (state title) (existing-tag-title registry repo current)
+         (and (eq state :present) title
+              (string= (oci-package-name title) (oci-package-name system-name))))))
+
 (defun ensure-system-name-anchor (registry repo system-name canonical-name version)
   "Create/update system-name anchor at REPO:latest. Returns anchor digest.
-   When :latest already names a newer version, it is left alone and its digest
-   is returned (the provider referrer for VERSION still hangs off it).
-   A secondary's :latest that names its own package (alias-for = SYSTEM-NAME)
-   is not repointed at CANONICAL-NAME either (cl-repository#287)."
+   The anchor's alias-for is the OCI repository name of CANONICAL-NAME
+   (OCI-PACKAGE-NAME: http2/core → http2, cl+ssl → cl-plus-ssl), which the
+   client reads as a repository (#291).
+   An own publish (SYSTEM-NAME = CANONICAL-NAME) leaves :latest alone only
+   when it names a newer own release; an anchor naming another package's
+   newer version is repointed (#291). A provider's publish leaves :latest
+   alone when it names a newer version, or the secondary's own release
+   (cl-repository#287). The digest of a kept anchor is returned (the
+   provider referrer for VERSION still hangs off it)."
   (multiple-value-bind (current current-digest current-alias) (%current-anchor registry repo)
-    (when (and current current-digest (not (anchor-should-move-p current version)))
-      (msg "~&  Keeping ~a:latest at ~a (publishing older ~a)~%" repo current version)
-      (return-from ensure-system-name-anchor current-digest))
-    (when (and current-digest current-alias
-               (string/= system-name canonical-name)
-               (string= current-alias system-name))
-      (msg "~&  Keeping ~a:latest (it names ~a's own release)~%" repo system-name)
-      (return-from ensure-system-name-anchor current-digest)))
+    (let ((own-publish (string= system-name canonical-name)))
+      (when (and current current-digest (not (anchor-should-move-p current version))
+                 (or (not own-publish)
+                     (anchor-names-own-release-p registry repo system-name current current-alias)))
+        (msg "~&  Keeping ~a:latest at ~a (publishing older ~a)~%" repo current version)
+        (return-from ensure-system-name-anchor current-digest))
+      (when (and current-digest (not own-publish)
+                 (anchor-names-own-release-p registry repo system-name current current-alias))
+        (msg "~&  Keeping ~a:latest (it names ~a's own release)~%" repo system-name)
+        (return-from ensure-system-name-anchor current-digest))))
   (let* ((config-ht (make-hash-table :test 'equal))
          (_ (progn
               (setf (gethash "system-name" config-ht) system-name)
-              (setf (gethash "alias-for" config-ht) canonical-name)
+              (setf (gethash "alias-for" config-ht) (oci-package-name canonical-name))
               (setf (gethash "version" config-ht) version)))
          (config-json (with-output-to-string (s) (yason:encode config-ht s)))
          (config-octets (babel:string-to-octets config-json :encoding :utf-8))
          (ann (make-hash-table :test 'equal)))
     (declare (ignore _))
     (setf (gethash +cl-system-name+ ann) system-name)
-    (setf (gethash +cl-alias-for+ ann) canonical-name)
+    (setf (gethash +cl-alias-for+ ann) (oci-package-name canonical-name))
     (setf (gethash +ann-version+ ann) version)
     (multiple-value-bind (bm cfg-octets cfg-digest)
         (build-anchor-manifest +cl-system-name-anchor-v1+

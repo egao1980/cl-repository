@@ -9,9 +9,10 @@
   (:import-from :cl-oci-client/conditions #:registry-error #:auth-error #:not-found-error
                 #:credentials-rejected)
   (:import-from :cl-oci/image-index #:image-index #:image-index-manifests #:image-index-annotations)
+  (:import-from :cl-oci/manifest #:manifest #:manifest-artifact-type #:manifest-annotations)
   (:import-from :cl-oci/descriptor #:descriptor-annotations #:descriptor-artifact-type)
   (:import-from :cl-oci/annotations #:+ann-title+ #:+ann-version+ #:+ann-description+
-                #:+cl-system-name+ #:+cl-provides+)
+                #:+cl-system-name+ #:+cl-provides+ #:+cl-alias-for+)
   (:import-from :cl-oci/media-types #:+cl-system-name-anchor-v1+ #:+oci-image-manifest-v1+)
   (:import-from :cl-repository-client/installer #:install-system #:install-result-path #:systems-root
                 #:install-result-index-digest)
@@ -238,7 +239,27 @@
                (msg "  Manifests: ~d~%" (length (image-index-manifests obj)))
                (let ((ann (image-index-annotations obj)))
                  (when (plusp (hash-table-count ann))
-                   (maphash (lambda (k v) (msg "  ~a: ~a~%" k v)) ann))))))
+                   (maphash (lambda (k v) (msg "  ~a: ~a~%" k v)) ann))))
+              (manifest
+               (let* ((ann (manifest-annotations obj))
+                      (alias-for (and (hash-table-p ann) (gethash +cl-alias-for+ ann)))
+                      (version (and (hash-table-p ann) (gethash +ann-version+ ann))))
+                 (cond
+                   ;; a system-name anchor (#290): what it names, then that release
+                   ((and (equal (manifest-artifact-type obj) +cl-system-name-anchor-v1+)
+                         alias-for version)
+                    (msg "~&System-name anchor ~a:~a~%" full-repo tag)
+                    (msg "  ~a: ~a~%  ~a: ~a~%  ~a: ~a~%"
+                         +cl-system-name+ (gethash +cl-system-name+ ann "")
+                         +cl-alias-for+ alias-for +ann-version+ version)
+                    (cmd-info (format nil "~a:~a" (oci-package-name alias-for) version)
+                              :registry-url reg-url
+                              :namespace (subseq full-repo 0 (or (position #\/ full-repo :from-end t) 0))))
+                   (t
+                    (msg "~&Manifest for ~a:~a~@[ (~a)~]~%" full-repo tag
+                         (manifest-artifact-type obj))
+                    (when (and (hash-table-p ann) (plusp (hash-table-count ann)))
+                      (maphash (lambda (k v) (msg "  ~a: ~a~%" k v)) ann))))))))
         ;; refused credentials (#186) are not an absent package
         (credentials-rejected (e)
           (msg "~&Info failed: ~a~%" e))

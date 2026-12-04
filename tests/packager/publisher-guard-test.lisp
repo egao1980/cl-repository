@@ -171,3 +171,39 @@
   (ok (eq :push (alias-tag-decision :present "c" "a" "b" :force t)))
   (ok (eq :skip (alias-tag-decision :present nil "a" "b")))
   (ok (eq :skip (alias-tag-decision :unknown nil "a" "b"))))
+
+(defun stored-anchor-version (backend repo)
+  "The version annotation of REPO:latest, or NIL."
+  (let ((content (gethash (cons repo "latest") (stored-manifests backend))))
+    (when content
+      (let ((ann (gethash "annotations"
+                          (yason:parse (babel:octets-to-string content :encoding :utf-8)))))
+        (and ann (gethash "org.opencontainers.image.version" ann))))))
+
+(deftest an-own-publish-repoints-an-anchor-at-another-package
+  ;; #291: blackboard-protocol:latest named 0.3.0, capability-protocol's
+  ;; alias mount; blackboard's own publishes of 0.2.x kept it.
+  (call-with-registry
+   (lambda (reg backend)
+     (publish reg "cap" "0.3.0" "cap" "bb")
+     (ok (equal "cap" (stored-title backend "ns/bb" "0.3.0")) "precondition: the alias mount")
+     (ok (equal "cap" (stored-alias backend "ns/bb")) "precondition: bb:latest names cap")
+     (publish reg "bb" "0.2.3" "bb")
+     (ok (equal "bb" (stored-alias backend "ns/bb")) "bb's own publish takes its anchor")
+     (ok (equal "0.2.3" (stored-anchor-version backend "ns/bb")))
+     (publish reg "cap" "0.3.0" "cap" "bb")
+     (ok (equal "bb" (stored-alias backend "ns/bb")) "a provider's publish leaves it on bb"))))
+
+(deftest an-own-publish-keeps-a-newer-own-release
+  (call-with-registry
+   (lambda (reg backend)
+     (publish reg "bb" "0.3.0" "bb")
+     (publish reg "bb" "0.2.0" "bb")
+     (ok (equal "0.3.0" (stored-anchor-version backend "ns/bb"))))))
+
+(deftest the-anchor-names-a-repository
+  ;; #291: alias-for is read as a repository name.
+  (call-with-registry
+   (lambda (reg backend)
+     (publish reg "cl+ssl" "1.0.0" "cl+ssl")
+     (ok (equal "cl-plus-ssl" (stored-alias backend "ns/cl-plus-ssl"))))))

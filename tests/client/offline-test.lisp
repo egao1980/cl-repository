@@ -39,8 +39,9 @@
            (respond 200 "{\"name\":\"ns/x\",\"tags\":[\"1.0\",\"2.0\"]}"))
           (t (respond 404 "{\"errors\":[{\"code\":\"NAME_UNKNOWN\"}]}")))))
 
-(defun requests-to (backend host)
-  (count-if (lambda (url) (search host url)) (offline-requests backend)))
+(defun requests-to (backend host &optional path)
+  (count-if (lambda (url) (and (search host url) (or (null path) (search path url))))
+            (offline-requests backend)))
 
 (defun package-names (n)
   (loop for i from 1 to n collect (format nil "cl-repo-off-~d" i)))
@@ -136,8 +137,11 @@
          (ok (every (lambda (entry) (equal "2.0" (cdr entry))) outdated) "at 2.0")
          (ok (= 1 (requests-to backend "down.test"))
              (format nil "the dead registry: one request (~d)" (requests-to backend "down.test")))
-         (ok (= 10 (requests-to backend "up.test"))
-             (format nil "the live one: a tag listing a package (~d)" (requests-to backend "up.test")))
+         ;; and the newest tag's image, which tells an own release from an
+         ;; alias mount (#287); 404 here
+         (ok (= 10 (requests-to backend "up.test/v2/ns/cl-repo-off-" "/tags/list"))
+             (format nil "the live one: a tag listing a package (~d)"
+                     (requests-to backend "up.test/v2/ns/cl-repo-off-" "/tags/list")))
          (ok (= 1 (occurrences "lookup in https://down.test failed" log))
              (format nil "one log line for the dead registry:~%~a" log))
          (ok (< seconds 2) (format nil "no retry wait (~,1f s)" seconds)))))))

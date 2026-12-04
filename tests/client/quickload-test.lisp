@@ -1174,3 +1174,99 @@
                (ok (member "cl-repo-212-newer" mapped :test #'string=) "different .asd: kept")))
         (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
         (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore)))))
+
+;;; cl-repository#287: an alias mount (a provider's image pushed under a
+;;; provided name's tag) newer than the package's own newest release.
+;;; blackboard-protocol:0.3.0 holds capability-protocol 0.3.0, which also
+;;; ships blackboard-protocol.asd; blackboard's own newest release is 0.2.3.
+
+(defun %anchor-json-for (alias-for version)
+  (format nil "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"artifactType\":\"application/vnd.common-lisp.system-name.v1\",\"config\":{\"mediaType\":\"application/vnd.oci.empty.v1+json\",\"digest\":\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"size\":2},\"layers\":[],\"annotations\":{\"org.opencontainers.image.version\":\"~a\",\"dev.common-lisp.alias-for\":\"~a\"}}"
+          version alias-for))
+
+(defun %call-with-images (images fn)
+  "Call FN in a resolution cache that knows the image of each fakesys tag:
+   IMAGES is ((tag . system-name) ...)."
+  (let ((cl-repository-client/constraint-builder:*resolution-cache*
+          (cl-repository-client/constraint-builder:make-resolution-cache)))
+    (loop for (tag . name) in images
+          do (cl-repository-client/constraint-builder::cache-put
+              #'cl-repository-client/constraint-builder::resolution-cache-configs
+              (cons "fakesys" tag)
+              (make-instance 'cl-oci/config:cl-system-config :system-name name :version tag)))
+    (funcall fn)))
+
+(defun %pick ()
+  (nth-value 1 (find-system-in-registry "https://r.test" "ns" "fakesys")))
+
+(deftest issue-287-an-alias-mount-above-the-own-anchor-is-no-choice
+  (%with-scripted-registry
+   (list (cons "/tags/list" (lambda () (%respond 200 (%tags-json "0.2.2" "0.2.3" "0.3.0" "latest"))))
+         (cons "/manifests/latest" (lambda () (%respond 200 (%anchor-json-for "fakesys" "0.2.3")))))
+   (lambda (backend)
+     (declare (ignore backend))
+     (%call-with-images
+      '(("0.2.2" . "fakesys") ("0.2.3" . "fakesys") ("0.3.0" . "capsys"))
+      (lambda ()
+        (ok (equal "0.2.3" (%pick)) "a bare name installs the own release")
+        (ok (equal '("0.2.2" "0.2.3") (%registry-versions "fakesys"))
+            "the solver does not see the alias mount"))))))
+
+(deftest issue-287-without-an-anchor-the-newest-own-release-is-the-floor
+  (%with-scripted-registry
+   (list (cons "/tags/list" (lambda () (%respond 200 (%tags-json "0.1.0" "0.2.0" "0.3.0")))))
+   (lambda (backend)
+     (declare (ignore backend))
+     (%call-with-images
+      '(("0.1.0" . "fakesys") ("0.2.0" . "capsys") ("0.3.0" . "capsys"))
+      (lambda ()
+        (ok (equal "0.1.0" (%pick)))
+        (ok (equal '("0.1.0") (%registry-versions "fakesys"))))))))
+
+(deftest issue-287-an-anchor-naming-the-provider-keeps-its-mounts
+  "cl-oci-client: an own 0.1.0, then every release is cl-oci's combined image,
+   and the anchor names cl-oci. The newest mount stays the choice."
+  (%with-scripted-registry
+   (list (cons "/tags/list" (lambda () (%respond 200 (%tags-json "0.1.0" "0.6.6" "latest"))))
+         (cons "/manifests/latest" (lambda () (%respond 200 (%anchor-json-for "capsys" "0.6.6")))))
+   (lambda (backend)
+     (declare (ignore backend))
+     (%call-with-images
+      '(("0.1.0" . "fakesys") ("0.6.6" . "capsys"))
+      (lambda ()
+        (ok (equal "0.6.6" (%pick))))))))
+
+(deftest issue-287-a-package-with-no-own-release-takes-the-mounts
+  (%with-scripted-registry
+   (list (cons "/tags/list" (lambda () (%respond 200 (%tags-json "1.0.0" "2.0.0")))))
+   (lambda (backend)
+     (declare (ignore backend))
+     (%call-with-images
+      '(("1.0.0" . "capsys") ("2.0.0" . "capsys"))
+      (lambda ()
+        (ok (equal "2.0.0" (%pick))))))))
+
+(deftest issue-287-an-own-newest-release-asks-nothing-more
+  (let ((asked nil))
+    (%with-scripted-registry
+     (list (cons "/tags/list" (lambda () (%respond 200 (%tags-json "0.2.0" "0.3.0" "latest"))))
+           (cons "/manifests/latest"
+                 (lambda () (setf asked t) (%respond 200 (%anchor-json-for "fakesys" "0.3.0")))))
+     (lambda (backend)
+       (declare (ignore backend))
+       (%call-with-images
+        '(("0.2.0" . "capsys") ("0.3.0" . "fakesys"))
+        (lambda ()
+          (ok (equal "0.3.0" (%pick)))
+          (ng asked "no anchor request")))))))
+
+(deftest issue-291-an-anchor-naming-a-system-name-follows-its-repository
+  (%with-scripted-registry
+   (list (cons "/manifests/latest" (lambda () (%respond 200 (%anchor-json-for "http2/core" "2.1.10")))))
+   (lambda (backend)
+     (declare (ignore backend))
+     (multiple-value-bind (repo tag)
+         (cl-repository-client/quickload::find-via-anchor
+          (cl-repository-client/registry-auth:pull-registry "https://r.test") "ns/http2")
+       (ok (equal "ns/http2" repo))
+       (ok (equal "2.1.10" tag))))))

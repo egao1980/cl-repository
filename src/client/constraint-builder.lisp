@@ -13,7 +13,7 @@
   (:import-from :cl-oci/image-index #:image-index #:image-index-manifests)
   (:import-from :cl-oci/manifest #:manifest #:manifest-config #:manifest-artifact-type
                 #:manifest-annotations)
-  (:import-from :cl-oci/annotations #:+ann-version+)
+  (:import-from :cl-oci/annotations #:+ann-version+ #:+cl-alias-for+)
   (:import-from :cl-oci/descriptor #:descriptor-digest)
   (:import-from :cl-oci/digest #:format-digest #:compute-digest)
   (:import-from :cl-oci/config #:cl-system-config #:config-system-name #:config-version
@@ -223,15 +223,63 @@
 
 (defun anchor-version (registry repo)
   "The version the system-name anchor at REPO:latest names, or NIL when there
-   is no anchor there. A request that got no response propagates."
+   is no anchor there. Second value: the anchor's alias-for, the package it
+   names. A request that got no response propagates."
   (handler-case
       (let ((obj (pull-manifest registry repo "latest")))
         (when (and (typep obj 'manifest)
                    (equal (manifest-artifact-type obj) +cl-system-name-anchor-v1+))
           (let ((ann (manifest-annotations obj)))
-            (and ann (values (gethash +ann-version+ ann))))))
+            (and ann (values (gethash +ann-version+ ann)
+                             (gethash +cl-alias-for+ ann))))))
     (registry-transport-error (e) (error e))
     (error () nil)))
+
+(defun repository-leaf (repo)
+  (subseq repo (1+ (or (position #\/ repo :from-end t) -1))))
+
+(defun tag-image-name (registry repo tag)
+  "The package whose image REPO:TAG holds, OCI-PACKAGE-NAME of its config's
+   system name; NIL when that cannot be read. An alias mount (the tag a
+   provider's publish pushes into each provided name's repository) holds the
+   provider's image: blackboard-protocol:0.3.0 is capability-protocol."
+  (let ((key (cons (repository-leaf repo) tag)))
+    (multiple-value-bind (cached found)
+        (if *resolution-cache* (cache-get #'resolution-cache-configs key) (values nil nil))
+      (let ((config (if found
+                        cached
+                        (let ((config (handler-case
+                                          (fetch-config-at registry
+                                                           (cl-oci-client/registry:registry-url registry)
+                                                           repo tag)
+                                        (error () nil))))
+                          (when (and config *resolution-cache*)
+                            (cache-put #'resolution-cache-configs key config))
+                          config))))
+        (and (typep config 'cl-system-config)
+             (config-system-name config)
+             (oci-package-name (config-system-name config)))))))
+
+(defun own-release-floor (registry repo version-tags has-latest)
+  "When the newest of VERSION-TAGS (REPO's) is another package's image, the
+   newest own release of REPO's package: alias mounts newer than it are not
+   that package's releases. NIL when the newest is the package's own, or
+   cannot be told, or the package has no own release, or REPO's anchor names
+   another package (cl-oci-client:latest names cl-oci: its later tags are the
+   combined image it moved into). The anchor, when it names the package
+   itself, gives the floor; else the newest tag whose image is the package's."
+  (let* ((own (repository-leaf repo))
+         (sorted (sort (copy-list version-tags) (lambda (a b) (version< b a))))
+         (newest-name (tag-image-name registry repo (first sorted))))
+    (when (and newest-name (string/= newest-name own))
+      (multiple-value-bind (anchored alias-for)
+          (and has-latest (anchor-version registry repo))
+        (cond ((and anchored alias-for)
+               (and (string= (oci-package-name alias-for) own) anchored))
+              (t
+               (find-if (lambda (tag)
+                          (equal (tag-image-name registry repo tag) own))
+                        (rest sorted))))))))
 
 (defun choosable-tags (registry repo tags)
   "The version tags in TAGS (REPO's tag listing) to choose the newest from.
@@ -239,16 +287,31 @@
    (cl+ssl), version order is alphabetical and says nothing about which
    commit is newer. Then the one the latest anchor names is the only choice
    when it is among them (#230). A pinned commit is still asked for by its
-   exact tag."
-  (let ((version-tags (remove "latest" tags :test #'string=)))
+   exact tag.
+   A tag newer than the package's own newest release that holds another
+   package's image (an alias mount: blackboard-protocol:0.3.0 holds
+   capability-protocol 0.3.0, which also ships blackboard-protocol.asd) is no
+   choice: a bare name means the package's own release (OWN-RELEASE-FLOOR,
+   cl-repository#287). Only the newest tag's image is read when it is the
+   package's own."
+  (let ((version-tags (remove "latest" tags :test #'string=))
+        (has-latest (member "latest" tags :test #'string=)))
     (or (and version-tags
-             (member "latest" tags :test #'string=)
+             has-latest
              (notany #'uiop:parse-version version-tags)
              (let ((named (anchor-version registry repo)))
                (and named
                     (member named version-tags :test #'string=)
                     (list named))))
-        version-tags)))
+        (let ((floor (and (rest version-tags)
+                          (own-release-floor registry repo version-tags has-latest))))
+          (if floor
+              (remove-if (lambda (tag)
+                           (and (version< floor tag)
+                                (let ((name (tag-image-name registry repo tag)))
+                                  (and name (string/= name (repository-leaf repo))))))
+                         version-tags)
+              version-tags)))))
 
 (defun registry-versions (name registries)
   "Version tags of NAME in REGISTRIES (already filtered by source policy).
@@ -326,6 +389,34 @@
                   (cache-put #'resolution-cache-tags (cons url repo) nil)))))))
           ;; anything else: LIST-TAGS/RETRY asks again and reports it
 
+(defun prefetch-newest-configs (jobs)
+  "JOBS: ((name . registries) ...), their tag lists cached. Fetches in one
+   batch per registry the config of each package's newest version tag, which
+   CHOOSABLE-TAGS reads to tell an own release from an alias mount (#287)
+   and the solver needs first anyway. Packages with one version tag are
+   left out: there is nothing to choose."
+  (let ((groups '()))
+    (loop for (name . regs) in jobs
+          ;; the first registry that listed the package: a dead one listed nothing
+          for entry = (find-if (lambda (entry)
+                                 (cache-get #'resolution-cache-tags
+                                            (cons (first entry) (registry-repository entry name))))
+                               regs)
+          when entry
+            do (let ((tags (cache-get #'resolution-cache-tags
+                                      (cons (first entry) (registry-repository entry name)))))
+                 (let ((version-tags (remove "latest" tags :test #'string=)))
+                   (when (rest version-tags)
+                     (let ((group (assoc (first entry) groups :test #'equal)))
+                       (unless group
+                         (setf group (list (first entry) entry))
+                         (push group groups))
+                       (push (cons name (select-preferred-version version-tags))
+                             (cddr group)))))))
+    (loop for (nil entry . pairs) in groups
+          do (handler-case (fetch-configs-batch pairs (list entry))
+               (error () nil)))))
+
 (defun fetch-versions-batch (names registries)
   "Ensure the version lists of NAMES are cached."
   (let* ((todo (remove-duplicates
@@ -338,7 +429,8 @@
          (jobs (mapcar (lambda (name) (cons name (allowed-registries name registries)))
                        todo)))
     (when (eq *version-lister* 'registry-versions)
-      (prefetch-tag-lists jobs))
+      (prefetch-tag-lists jobs)
+      (prefetch-newest-configs jobs))
     (loop for (name . regs) in jobs
           do (cache-put #'resolution-cache-versions (oci-package-name name)
                         (and regs (funcall *version-lister* name regs))))))
