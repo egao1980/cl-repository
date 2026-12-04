@@ -130,17 +130,32 @@ cd my-project
 CL_REPOSITORY_DEST=$HOME/cl-repo-client ros -L ccl-bin +Q -l sync.lisp -q </dev/null
 ```
 
-CLI そのものも CCL で動く: `ros -L ccl-bin +Q -- $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo.ros sync`。ランチャー `roswell/cl-repo` と `install.sh` が書く `cl-repo` は常に Roswell の既定の Lisp を使う。`ros use ccl-bin` で、すべての `ros` コマンドの既定が CCL になる。
+CLI そのものも CCL で動く: `ros -L ccl-bin +Q -- $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo.ros sync`。ランチャー `roswell/cl-repo` と `install.sh` が書く `cl-repo` は常に Roswell の既定の Lisp を使う。`ros use ccl-bin` で、すべての `ros` コマンドの既定が CCL になる。0.27.76 から、CCL でエラーがデバッガに届くと `cl-repo.ros` は 1 で終了する。それまでは CCL のブレークループが閉じた stdin から EOF を読み、コマンドは 0 で終了していた（[#310](https://github.com/egao1980/cl-repository/issues/310)）。
 
 最初のロードではクライアントと依存を CCL でコンパイルするので数分かかる。ネイティブライブラリが読み込めないとき、クライアントは非同期 HTTP バックエンドが使えないと警告し、代わりに dexador を使う。
 
-**Apple Silicon。** そこでの Roswell の `ccl-bin` は Rosetta で動く x86_64 ビルドで、x86_64 のネイティブライブラリが必要である。0.27.75 より前の `setup-client.sh` は `uname -m`（arm64）でそれを選んだため、CCL はクライアントを読み込めなかった（`incompatible architecture`、[#301](https://github.com/egao1980/cl-repository/issues/301)）。0.27.75 で修正済み：スクリプトは Lisp に尋ねるので、CCL を指定してそのまま実行する。
+**Apple Silicon、CCL 1.14。** CCL 1.14（2026-10-28）は、ネイティブの darwin-arm64 と linux-arm64 ビルドを含む最初のリリースである。Roswell の `ccl-bin` がそれを入れるのは、次の Roswell リリースまでは Roswell HEAD（[roswell#625](https://github.com/roswell/roswell/pull/625)、26.10.119 より後）だけである。Roswell 26.10.119 以前は x86_64 ビルドを入れ、その `ros` は arm64 ビルドを起動できない（"ccl-bin/1.14 does not exist"）。`setup-client.sh` はこの CCL にプラットフォームを尋ね、darwin/arm64 の overlay を取得する。
+
+```sh
+brew install --HEAD roswell          # or build Roswell from git
+ros install ccl-bin/1.14             # 既定の Lisp にもなる（下記）
+ros -L ccl-bin/1.14 -e '(princ (lisp-implementation-version))' -q
+# Version 1.14 (v1.14) darwinarm64
+CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V CL_REPOSITORY_LISP=ccl-bin/1.14 bash setup-client.sh
+# Native overlays for darwin/arm64 (from the Lisp (ros -L ccl-bin/1.14))
+```
+
+`ros install` は入れた Lisp を Roswell の既定にもするので、`cl-repo` コマンドと素の `ros` はすべて CCL 1.14 を起動するようになる。`ros use sbcl-bin` で既定が SBCL に戻る。Roswell は既定を `~/.roswell/config` に保存し、同じユーザーで動く CI ランナーを含め、そのマシンのすべての Roswell がそれを読む。
+
+**CCL 1.14 arm64 でのバックエンド。** CCL 1.14 arm64 は http-backend-async 0.2.37 以降で非同期バックエンドを使う。arm64 の OpenSSL（cl-stack-ssl）と libuv（event-backend-libuv）の overlay は読み込め、`ensure-http-backend` は非同期バックエンドを返し、CCL 1.14 で HTTPS 経由の `cl-repo install cl-stack-zstd` と、それを使うプロジェクトの `cl-repo test` は通る。それより古い http-backend-async はコンパイルできない。CCL 1.14 の arm64 コンパイラは 30 個以上の値を閉じ込めるクロージャで失敗する（"vinsn immediate 260 (shift 0) out of range for operand class :SIMM9"、[http-backend-async#101](https://github.com/egao1980/http-backend-async/issues/101)。CCL は 1.14 の後でこれを修正し、0.2.37 にはそのようなクロージャがない）。古い http-backend-async では、0.27.76 からクライアントは非同期バックエンドが使えないと警告して dexador を使う（[#309](https://github.com/egao1980/cl-repository/issues/309)）。0.27.75 ではこのエラーでリクエストを送るすべてのコマンドが止まるので、`CL_REPO_HTTP_BACKEND=dexador` を設定する。
+
+**Apple Silicon、古い CCL（Rosetta）。** Roswell の 1.14 より前の `ccl-bin`、および Roswell 26.10.119 以前の `ccl-bin` は Rosetta で動く x86_64 ビルドで、x86_64 のネイティブライブラリが必要である。0.27.75 より前の `setup-client.sh` は `uname -m`（arm64）でそれを選んだため、CCL はクライアントを読み込めなかった（`incompatible architecture`、[#301](https://github.com/egao1980/cl-repository/issues/301)）。0.27.75 で修正済み：スクリプトは Lisp に尋ねるので、CCL を指定してそのまま実行する。
 
 ```sh
 CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V CL_REPOSITORY_LISP=ccl-bin bash setup-client.sh
 ```
 
-OpenSSL と libuv のパッケージにはまだ darwin/amd64 の overlay がないので、この CCL はシステムの OpenSSL と dexador バックエンドを使う。
+OpenSSL と libuv のパッケージにはまだ darwin/amd64 の overlay がないので、この CCL と Intel Mac の CCL はシステムの OpenSSL と dexador バックエンドを使う。
 
 ## コマンド
 
