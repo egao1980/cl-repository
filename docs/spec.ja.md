@@ -43,6 +43,14 @@ ASDF の二次システム（`ai-agent-protocol/mcp`）は GHCR のパス成分�
 
 S 式。エントリ（`:system`、`:version`、`:index-digest`、`:registry` など）のリストの後に 2 番目のフォーム `(:inputs (("name" "sha256:…") …))` が続く。プロジェクト直下の各 `.asd`、`qlfile`、`qlfile.lock`、`cl-repo.conf` の sha256（CRLF は LF として読む）である。これらの digest がファイルと一致する間だけ lock は最新である（閉包・ポリシー・系列・タグの検査も加わる）。ファイルの更新日時は使わない（#224）。古いクライアントは最初のフォームだけを読む。`:inputs` のない lock は他の検査が通れば最新で、sync（`--locked` でない）が記録を加える。
 
+## エイリアスのマウント
+
+複数のシステムを提供するパッケージは、各提供名のリポジトリに同じタグでマウントされる。packager はマウントの前にそのタグの中身を読み、別パッケージのイメージが入っていればその名前を警告付きで飛ばし、`:latest` アンカーも変えない（#287）。`CL_REPO_FORCE_ALIASES=1` でもマウントするが、提供名自身のリリースは上書きしない。名前だけの指定（`latest`）では、パッケージ自身の最新リリースより上で別のイメージを持つタグは選ばない。
+
+## ストア
+
+`~/.local/share/cl-repository/`（`XDG_DATA_HOME` があれば `$XDG_DATA_HOME/cl-repository/`）の下に `systems/`、`staging/`、`replaced/` がある。各インストールは index digest を `.cl-repo-digest` に記録する。古いツリーは `staging/` に展開した新しいツリーと 2 回の rename で差し替え、古いものは `replaced/NAME/VERSION-STAMP/` に移す。
+
 ## 注意
 
 厳密な仕様（media types、anchors/referrers、layer roles、JSON 例）は `docs/spec.md` を参照してください。

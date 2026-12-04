@@ -1,0 +1,148 @@
+# CI with cl-repo
+
+Language versions: English (`ci.md`), Russian (`ci.ru.md`), Japanese (`ci.ja.md`).
+
+GitHub Actions workflows and actions in this repository, for projects that install, test and publish with `cl-repo`. The client itself is described in [reference.md](reference.md).
+
+## Canned workflows
+
+Do **not** copy `ci-install.lisp` / `ci-test.lisp` / `publish-checkout.lisp`. Packaging and CI extras live in the `.asd` (`:depends-on` + `:properties (:cl-repo …)`). Hooks in `scripts/ci/` only when the canned path is not enough.
+
+```yaml
+jobs:
+  test:
+    uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+```
+
+| Workflow | Use |
+|---|---|
+| `test-system.yml` | `cl-repo sync`, then `cl-repo test`, on SBCL |
+| `test-system-impl.yml` | The same on ECL, CCL or ABCL |
+| `publish-source.yml` | Publish a source-only package |
+| `publish-native-package.yml` | Publish a package with native overlays ([ci-native-publish.md](ci-native-publish.md)) |
+
+Ubuntu jobs in `test-system.yml` / `publish-source.yml` run in
+`ghcr.io/egao1980/cl-repository/ci-base` (Roswell + SBCL + client already
+installed). That is `jobs.<id>.container` — not a Docker container action. The image is
+rebuilt after every client release, with that version baked in and tagged `client-<version>`.
+See [docker/ci-base](../docker/ci-base/README.md) for its tags and local builds.
+macOS / Windows cannot use a job container; they install on the VM (cached).
+
+## Other implementations
+
+Other implementations (ECL / CCL / ABCL) use `test-system-impl.yml` — same
+install/test phases on the VM, impl installed and cached by Roswell. ECL
+defaults to `26.5.5` (the cl-stack-mobile pin):
+
+```yaml
+jobs:
+  test-ecl:
+    uses: egao1980/cl-repository/.github/workflows/test-system-impl.yml@main
+    with:
+      lisp: ecl            # or ccl-bin / abcl-bin (JNA wired for CFFI)
+```
+
+## Composing your own job
+
+```yaml
+permissions:
+  contents: read
+  packages: read
+# Ubuntu only — omit container: on macos/windows.
+container: ghcr.io/egao1980/cl-repository/ci-base:latest
+defaults:
+  run: { shell: bash }
+steps:
+  - uses: actions/checkout@v5
+  - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
+  - uses: egao1980/cl-repository/.github/actions/ci@main
+    with: { phase: install }
+  - uses: egao1980/cl-repository/.github/actions/ci@main
+    with: { phase: test }
+```
+
+Details: [`.github/actions/ci`](../.github/actions/ci/). The test phase passes only when the suite wrote its completion marker (`CL_REPO_CI_TEST_MARKER`); on CCL, ECL and ABCL the suite runs in the client's process, and an exit 0 partway through still fails.
+
+`setup-lisp` puts the client on the runner and does not export `CL_SOURCE_REGISTRY`. On a bare VM it runs `setup-client` + `setup-roswell`, caching `~/.roswell` and `.cl-repository` (client key = resolved semver, never the `:latest` alias). `setup-client` resolves `ghcr.io/egao1980/cl-repository/cl-repository-client:latest` (system-name **anchor**) → annotated semver → `oras pull`. **Do not pin a git tag of this repo for the Lisp client** — pass `version` only to freeze the OCI artifact. Call `setup-lisp` in **every job** that needs the client (runner disks are not shared). The job then runs `cl-repo sync` and `cl-repo test`.
+
+### Publishing from a matrix
+
+```yaml
+jobs:
+  publish-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
+      - run: cl-repo publish
+
+  add-overlay:
+    needs: publish-source
+    strategy:
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            runner: ubuntu-latest
+            lib: lib/linux-amd64/libfoo.so
+          - os: darwin
+            arch: arm64
+            runner: macos-14
+            lib: lib/darwin-arm64/libfoo.dylib
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
+      - run: make native
+      - run: cl-repo add-overlay --os ${{ matrix.os }} --arch ${{ matrix.arch }}
+      - run: cl-repo publish --overlay
+```
+
+The client automatically selects the matching overlay at install time — pure-Lisp systems skip overlays entirely. For the parallel matrix → artifact → one publish pattern (grpc / cl-stack-ssl style), call `egao1980/cl-repository/.github/workflows/publish-native-package.yml@main`: the caller builds `native-<os>-<arch>` artifacts, and the reusable job stages Lisp sources, packages overlays, and pushes to `ghcr.io/<owner>/cl-systems/<package>:<version>`. See [ci-native-publish.md](ci-native-publish.md).
+
+## Private packages in CI
+
+In CI (`test-system.yml`, `test-system-impl.yml`, the `ci` action) the job's `GITHUB_TOKEN` (`permissions: packages: read`) pulls from `ghcr.io`. It reads public packages, and a private package once that package grants the calling repository access. On the package's page, open **Package settings → Manage Actions access → Add repository**, and choose role *Read*. When a package cannot grant access (another account owns it), store a personal access token with `read:packages` as a secret, and pass it as `registry-token`. The workflow maps it to `CL_REPO_REGISTRY_TOKEN`, which comes before `GITHUB_TOKEN`:
+
+```yaml
+jobs:
+  test:
+    uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+    secrets:
+      registry-token: ${{ secrets.PACKAGES_READ_TOKEN }}
+```
+
+In your own steps, set `CL_REPO_REGISTRY_TOKEN` in `env:`. The order of credential sources is in [reference.md](reference.md#private-packages).
+
+## macOS: self-hosted first
+
+macOS legs of egao1980 repositories run on a self-hosted Mac first and on
+hosted macOS only when it is away (#253). A small Linux `route` job reads the
+Mac's heartbeat and maps `macos-latest` to the self-hosted labels
+(`[self-hosted, macOS, ARM64, cl-fallback]`) or leaves it alone. The
+dispatcher on the Mac, which starts one runner per job, rewrites the heartbeat
+every 60 s while it can reach GitHub; a heartbeat older than 10 minutes (input `max-age-minutes`),
+missing or unreadable sends the legs to hosted macOS. A fork's
+pull request always gets hosted macOS. The repo variable
+`SELF_HOSTED_MACOS=false` means hosted only; `SELF_HOSTED_MACOS=true` opts a
+repository of another owner in. `test-system.yml` does this for you. Workflows
+with their own macOS jobs use the same rule through
+[`.github/actions/macos-runner`](../.github/actions/macos-runner/action.yml):
+
+```yaml
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      map: ${{ steps.mac.outputs.map }}
+    steps:
+      - id: mac
+        uses: egao1980/cl-repository/.github/actions/macos-runner@main
+        with:
+          mode: ${{ vars.SELF_HOSTED_MACOS }}
+  build:
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.map)[matrix.os] || matrix.os }}
+```
+
+The action's `labels` input lists the labels to route (default `["macos-latest"]`). Only Apple-silicon labels can move: `macos-latest`, `macos-14` and later, and their `-xlarge` sizes.
