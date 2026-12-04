@@ -1245,3 +1245,39 @@
         (ok (probe-file (merge-pathnames "cl-repo-rp-sib.asd" old)) "the car tree is as it was")
         (ok (null (uiop:subdirectories (cl-repository-client/installer:replaced-root)))
             "no tree was swapped")))))
+
+;;; Imports that share a checkout (cl-stack-systems#96) each ship it whole:
+;;; clack-handler-woo's image carries woo.asd and woo's sources, byte for
+;;; byte what woo's own image holds. ASDF finding woo there is one line.
+
+(deftest shared-checkout-installs-mix-no-lines
+  (let* ((root (uiop:ensure-directory-pathname
+                (format nil "~a/cl-repo-sc-~36r/" (uiop:temporary-directory)
+                        (random (expt 36 8) (make-random-state t)))))
+         (cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" root))
+         (cl-oci/runtime:*quiet* t))
+    (flet ((tree (package version &optional (source "(in-package :woo)"))
+             (let ((dir (system-install-path package version)))
+               (ensure-directories-exist dir)
+               (with-open-file (o (merge-pathnames "woo.asd" dir) :direction :output)
+                 (write-line "(defsystem \"woo\" :version \"0.12.0\")" o))
+               (with-open-file (o (ensure-directories-exist (merge-pathnames "src/woo.lisp" dir))
+                                  :direction :output :if-exists :supersede)
+                 (write-line source o))
+               (cl-repository-client/integrity:record-file-manifest dir)
+               dir)))
+      (unwind-protect
+           (let ((same #'cl-repository-client/sync-lock::same-install-files-p))
+             (tree "clack-handler-woo" "2ef0d22")
+             (tree "woo" "0.12.0")
+             (ok (funcall same "clack-handler-woo" "2ef0d22" "woo" "0.12.0")
+                 "the same checkout: one line")
+             (tree "woo" "0.13.0" "(in-package :woo) ; newer")
+             (ng (funcall same "clack-handler-woo" "2ef0d22" "woo" "0.13.0")
+                 "other sources: two lines")
+             (ensure-directories-exist (merge-pathnames "native/" (system-install-path "woo" "0.12.0")))
+             (ng (funcall same "clack-handler-woo" "2ef0d22" "woo" "0.12.0")
+                 "the own install has natives the bundle lacks")
+             (ng (funcall same "clack-handler-woo" "2ef0d22" "lev" "0.1.0")
+                 "no manifest to compare"))
+        (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))

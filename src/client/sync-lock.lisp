@@ -19,6 +19,7 @@
                 #:lockfile-entry-index-digest #:lockfile-entry-registry)
   (:import-from :cl-repository-client/protected-systems #:implementation-system-p)
   (:import-from :cl-repository-client/asdf-integration #:registry-search)
+  (:import-from :cl-repository-client/integrity #:load-manifest)
   (:import-from :cl-repository-client/dep-satisfy #:asd-form-version)
   (:import-from :cl-oci/digest #:format-digest #:compute-digest)
   (:import-from :cl-oci-client/pull #:pull-manifest-raw)
@@ -382,6 +383,21 @@
     (mapcar (lambda (file) (string-downcase (pathname-name file)))
             (directory (merge-pathnames "*.asd" dir)))))
 
+(defun same-install-files-p (package version other other-version)
+  "True when the installs PACKAGE VERSION and OTHER OTHER-VERSION hold the
+   same files, by their file manifests (.cl-repo-manifest.sexp), and OTHER's
+   has no native/ overlay. Imports that share a checkout ship it whole:
+   clack-handler-woo's image of fukamachi/woo at the commit woo 0.12.0 is
+   built from carries the same woo.asd and sources. ASDF finding woo there
+   loads what woo's own install holds; it mixes no lines. With no manifest
+   to compare, NIL."
+  (let* ((dir (system-install-path package (princ-to-string version)))
+         (other-dir (system-install-path other (princ-to-string other-version)))
+         (files (load-manifest dir)))
+    (and files
+         (not (probe-file (merge-pathnames "native/" other-dir)))
+         (equal files (load-manifest other-dir)))))
+
 (defun closure-line-conflicts (names &key locked)
   "Where the dependency closure NAMES mixes package lines, plists that say so:
    - (:package P :version V :system S :carried CV :loaded LV :from Q
@@ -390,7 +406,9 @@
    - (:package P :version V :system S :loaded LV :own OV): S loads from the
      install P V although LOCKED (alist package → version, as
      *LOCKED-VERSIONS*) holds S's own package at OV, installed here.
-   P is the stale line either way. Only literal, differing :version strings
+   P is the stale line either way. The second needs P V's install to hold
+   other files than S's own (SAME-INSTALL-FILES-P): the same checkout shipped
+   by both is one line. Only literal, differing :version strings
    count: a package that provides S at S's own version (cffi-grovel and
    cffi) mixes nothing. A system loaded outside the install tree (the
    project, CL_SOURCE_REGISTRY, the client's trees) shadows on purpose."
@@ -408,7 +426,9 @@
                 (when (and (string/= from system) own
                            (not (provides-link-target system))
                            (uiop:directory-exists-p
-                            (system-install-path system (princ-to-string own))))
+                            (system-install-path system (princ-to-string own)))
+                           (not (same-install-files-p from from-version
+                                                      system (princ-to-string own))))
                   (push (list :package from :version from-version :system system
                               :loaded loaded :own (princ-to-string own))
                         conflicts))

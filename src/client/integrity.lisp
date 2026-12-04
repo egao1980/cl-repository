@@ -5,6 +5,7 @@
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:read-sexp-file
                 #:remove-stale-temp-files)
   (:export #:record-file-manifest
+           #:load-manifest
            #:verify-installed-system
            #:verify-all-systems
            #:verification-result

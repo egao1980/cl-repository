@@ -218,10 +218,12 @@
                  (alias-for (gethash +cl-alias-for+ ann))
                  (version (gethash +ann-version+ ann)))
             (when (and alias-for version)
-              ;; The actual package is at the alias-for repo
+              ;; The actual package is at the alias-for repo. Older packagers
+              ;; wrote alias-for as a system name (http2/core, cl+ssl), which
+              ;; is no repository name (#291).
               (let ((alias-repo (format nil "~a/~a"
                                         (subseq repo 0 (position #\/ repo :from-end t))
-                                        alias-for)))
+                                        (oci-package-name alias-for))))
                 (values alias-repo version))))))
     (registry-transport-error (e) (error e))
     (error () nil)))
