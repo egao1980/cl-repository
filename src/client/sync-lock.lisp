@@ -384,19 +384,22 @@
             (directory (merge-pathnames "*.asd" dir)))))
 
 (defun same-install-files-p (package version other other-version)
-  "True when the installs PACKAGE VERSION and OTHER OTHER-VERSION hold the
-   same files, by their file manifests (.cl-repo-manifest.sexp), and OTHER's
-   has no native/ overlay. Imports that share a checkout ship it whole:
-   clack-handler-woo's image of fukamachi/woo at the commit woo 0.12.0 is
-   built from carries the same woo.asd and sources. ASDF finding woo there
-   loads what woo's own install holds; it mixes no lines. With no manifest
-   to compare, NIL."
+  "True when the install PACKAGE VERSION holds every file of the install
+   OTHER OTHER-VERSION, byte for byte by their file manifests
+   (.cl-repo-manifest.sexp), and OTHER's has no native/ overlay. Imports
+   that share a checkout ship it whole: dbi's image of fukamachi/cl-dbi
+   carries dbd-sqlite3.asd and its sources at the commit dbd-sqlite3's own
+   image is built from. The own install keeps only its own .asd files (the
+   others are not provided), so PACKAGE's may hold more. ASDF finding the
+   system there loads what its own install holds; it mixes no lines. With
+   no manifest to compare, NIL."
   (let* ((dir (system-install-path package (princ-to-string version)))
          (other-dir (system-install-path other (princ-to-string other-version)))
-         (files (load-manifest dir)))
-    (and files
+         (files (load-manifest dir))
+         (other-files (load-manifest other-dir)))
+    (and files other-files
          (not (probe-file (merge-pathnames "native/" other-dir)))
-         (equal files (load-manifest other-dir)))))
+         (every (lambda (entry) (member entry files :test #'equal)) other-files))))
 
 (defun closure-line-conflicts (names &key locked)
   "Where the dependency closure NAMES mixes package lines, plists that say so:
