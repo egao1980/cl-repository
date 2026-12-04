@@ -40,7 +40,9 @@
   "Whether CONDITION is one a dependency's compile does not print: a
    style-warning, or a compiler note (SBCL, ECL)."
   (or (typep condition 'style-warning)
-      (let ((note (or (find-symbol "COMPILER-NOTE" "SB-EXT")
+      ;; FIND-SYMBOL signals on a missing package: check each one first
+      ;; (CCL, ABCL and others have neither).
+      (let ((note (or (and (find-package "SB-EXT") (find-symbol "COMPILER-NOTE" "SB-EXT"))
                       (and (find-package "C") (find-symbol "COMPILER-NOTE" "C")))))
         (and note (find-class note nil) (typep condition note)))))
 

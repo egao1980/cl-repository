@@ -1027,7 +1027,8 @@ install tree, since the project's .asd is read in this image."
 
 (defun asdf-require-form ()
   "Load ASDF in the test image from this SBCL's contrib, as the client did."
-  (let* ((home-fn (find-symbol "SBCL-HOMEDIR-PATHNAME" "SB-INT"))
+  (let* ((home-fn (and (find-package "SB-INT")
+                      (find-symbol "SBCL-HOMEDIR-PATHNAME" "SB-INT")))
          (home (and home-fn (ignore-errors (funcall home-fn))))
          (fasl (and home (probe-file (merge-pathnames "contrib/asdf.fasl" home)))))
     (if fasl
