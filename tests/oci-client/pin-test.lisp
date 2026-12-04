@@ -286,3 +286,58 @@
              (ng (gethash "foreign" names) "not through a symlink in one")))
       (uiop:delete-directory-tree checkout :validate t :if-does-not-exist :ignore)
       (uiop:delete-directory-tree elsewhere :validate t :if-does-not-exist :ignore))))
+
+(defun %write-read-time-asd (dir version)
+  "pin-demo VERSION whose .asd has #. forms before the DEFSYSTEM and before and
+   after its :VERSION, like event-backend-libuv 0.2.4. Each one, if it ran,
+   would set CL-USER::*PIN-232-EVALUATED*."
+  (ensure-directories-exist dir)
+  (with-open-file (s (merge-pathnames "pin-demo.asd" dir) :direction :output :if-exists :supersede)
+    (format s "#.(progn (setf (symbol-value (intern \"*PIN-232-EVALUATED*\" :cl-user)) t) nil)~%~
+               (defsystem \"pin-demo\"~%  ~
+                 :author #.(progn (setf (symbol-value (intern \"*PIN-232-EVALUATED*\" :cl-user)) t) \"x\")~%  ~
+                 :version ~s~%  ~
+                 :components #.(progn (setf (symbol-value (intern \"*PIN-232-EVALUATED*\" :cl-user)) t)~%                       ~
+                                      '((:file \"pin-demo\"))))~%"
+            version)))
+
+(deftest issue-232-literal-version-reads-past-read-time-forms
+  "cl-repository#232: a #. form in the .asd (before the DEFSYSTEM, or before
+   or after :VERSION) reads as NIL; the reader goes on and finds :VERSION, and
+   no #. form is evaluated."
+  (let ((dir (%tmp-tree "rt-232"))
+        (flag (find-symbol "*PIN-232-EVALUATED*" :cl-user)))
+    (when flag (makunbound flag))
+    (unwind-protect
+         (progn
+           (%write-read-time-asd dir "2.0.0")
+           (ok (equal "2.0.0" (cl-oci-client/pin::asd-literal-version
+                               (merge-pathnames "pin-demo.asd" dir) "pin-demo")))
+           (let ((flag (find-symbol "*PIN-232-EVALUATED*" :cl-user)))
+             (ng (and flag (boundp flag)) "no #. form ran")))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest-unpinned issue-232-registry-copy-with-read-time-forms-still-warns
+  "The shadowing warning is given when the registry's newer .asd has #. forms."
+  (let ((live (%tmp-tree "rt-live")) (other (%tmp-tree "rt-other"))
+        (saved asdf:*source-registry-parameter*)
+        (seen '()))
+    (%write-system live "1.0.0")
+    (%write-read-time-asd other "2.0.0")
+    (unwind-protect
+         (progn
+           (asdf:initialize-source-registry `(:source-registry (:directory ,live) :ignore-inherited-configuration))
+           (%load "pin-demo")
+           (asdf:initialize-source-registry
+            `(:source-registry (:directory ,other) (:directory ,live) :ignore-inherited-configuration))
+           (handler-bind ((loaded-system-shadows-newer
+                            (lambda (w) (push w seen) (muffle-warning w))))
+             (with-loaded-systems-pinned ()
+               (ok (equal "1.0.0" (asdf:component-version (%find "pin-demo"))) "still pinned")))
+           (ok (= 1 (length seen)))
+           (ok (equal "2.0.0" (and seen (shadowed-newer-version (first seen))))))
+      (asdf:clear-system "pin-demo")
+      (when (find-package "PIN-DEMO") (delete-package "PIN-DEMO"))
+      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
+      (uiop:delete-directory-tree live :validate t :if-does-not-exist :ignore)
+      (uiop:delete-directory-tree other :validate t :if-does-not-exist :ignore))))
