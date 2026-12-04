@@ -189,6 +189,8 @@
                          :directory dir :system name :sync nil
                          :pre-test-file (and pre-test hook))
                         :passed)
+               (cl-repository-client/project:test-image-exited-early ()
+                 :exited-early)
                (cl-repository-client/project:tests-failed (e)
                  (cl-repository-client/project::tests-failed-exit-code e)))))
       (asdf:clear-system name)
@@ -213,6 +215,29 @@
   (let ((result (%fresh-image-test "cl-repo-fresh-fail" "(error \"boom\")")))
     (ok (and (integerp result) (plusp result))))
   #-sbcl (skip "the test image needs SBCL"))
+
+(deftest suite-exiting-0-midway-fails
+  "A test-op that ends the test image with exit code 0 before ASDF:TEST-SYSTEM
+   returns (CCL's kernel after a thread-0 hand-off, #276) leaves no completion
+   marker: cmd-test signals TEST-IMAGE-EXITED-EARLY, not a pass."
+  #+sbcl
+  (ok (eq :exited-early
+          (%fresh-image-test
+           "cl-repo-fresh-exit0"
+           "(progn (format t \"~&half the suite~%\")
+                   (sb-ext:exit :code 0 :abort t)
+                   (error \"unreachable\"))")))
+  #-sbcl (skip "the test image needs SBCL"))
+
+(deftest completion-marker-form-writes-token
+  "COMPLETION-MARKER-FORM, read and evaluated, writes the token that
+   COMPLETION-MARKER-WRITTEN-P looks for; another token does not match."
+  (uiop:with-temporary-file (:pathname marker :type "txt")
+    (ok (not (cl-repository-client/project::completion-marker-written-p marker "tok-1")))
+    (eval (read-from-string
+           (cl-repository-client/project::completion-marker-form marker "tok-1")))
+    (ok (cl-repository-client/project::completion-marker-written-p marker "tok-1"))
+    (ok (not (cl-repository-client/project::completion-marker-written-p marker "tok-2")))))
 
 (deftest checkout-shadows-installed-copy
   "PREPARE-TEST finds the project's systems in the checkout, not in an

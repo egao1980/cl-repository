@@ -60,6 +60,7 @@
            #:prepare-test
            #:*test-in-subprocess*
            #:tests-failed
+           #:test-image-exited-early
            #:cmd-run
            #:cmd-grovel
            #:*default-ql-dist*
@@ -1022,6 +1023,17 @@ install tree, since the project's .asd is read in this image."
              (format s "cl-repo: testing ~a failed (exit code ~d)"
                      (tests-failed-system c) (tests-failed-exit-code c)))))
 
+(define-condition test-image-exited-early (tests-failed)
+  ()
+  (:report (lambda (c s)
+             (format s "cl-repo: testing ~a failed: the test image exited before the test-op ~
+                        finished (exit code ~d, no completion marker)"
+                     (tests-failed-system c) (tests-failed-exit-code c))))
+  (:documentation "The test image exited 0 without writing the completion marker that
+   follows ASDF:TEST-SYSTEM (#276): something in the suite ended the process
+   midway (e.g. CCL's kernel exiting once a thread-0 hand-off removed the
+   toplevel), so the rest of the suite never ran."))
+
 (defun test-image-command ()
   "Program and options that start a fresh image of the running SBCL, or NIL
    (another Lisp, or an executable with its core embedded: such a binary
@@ -1066,9 +1078,28 @@ install tree, since the project's .asd is read in this image."
         ((consp form) (cons (namestrings (car form)) (namestrings (cdr form))))
         (t form)))
 
-(defun test-image-forms (name extras pre-test-file &optional own-directories)
+(defun completion-marker-form (marker token)
+  "The test image's last form: write TOKEN to the file MARKER. It is read
+   only once ASDF:TEST-SYSTEM has returned, so the file holding TOKEN is the
+   evidence that the test-op finished (#276). Plain CL, so any Lisp runs it."
+  (with-portable-print-syntax
+      (format nil "(with-open-file (s ~S :direction :output :if-exists :supersede ~
+                                      :if-does-not-exist :create) ~
+                     (write-string ~S s) (finish-output s))"
+              (uiop:native-namestring marker) token)))
+
+(defun completion-marker-written-p (marker token)
+  "True when the file MARKER holds TOKEN (COMPLETION-MARKER-FORM ran)."
+  (and (probe-file marker)
+       (equal (string-right-trim '(#\Space #\Tab #\Return #\Newline)
+                                 (uiop:read-file-string marker))
+              token)))
+
+(defun test-image-forms (name extras pre-test-file &optional own-directories marker token)
   "The --eval forms of the test image, as strings. Each is read only when the
-   one before has run, so the ASDF package exists by the second. The fasl
+   one before has run, so the ASDF package exists by the second. With MARKER
+   (a file) and TOKEN, a last form writes TOKEN there after ASDF:TEST-SYSTEM
+   returns (COMPLETION-MARKER-FORM, #276). The fasl
    lock (FASL-LOCK-FORM) is in place before anything compiles (#162), and so
    is the quieting of the dependencies' compiles: files outside
    OWN-DIRECTORIES print no notes or style-warnings (QUIET-DEPS-FORM, #248).
@@ -1089,21 +1120,34 @@ install tree, since the project's .asd is read in this image."
                     (when pre-test-file
                       (format nil "(load ~S)" (uiop:native-namestring pre-test-file)))
                     (format nil "(asdf:load-system ~S)" name)
-                    (format nil "(asdf:test-system ~S)" name)))))
+                    (format nil "(asdf:test-system ~S)" name)
+                    (when marker
+                      (completion-marker-form marker token))))))
 
 (defun run-test-image (command name extras pre-test-file &optional own-directories)
+  "Run the suite of NAME in a fresh image (COMMAND). It passes only with exit
+   code 0 and the completion marker the image's last form writes after
+   ASDF:TEST-SYSTEM returns: an image that exits 0 midway signals
+   TEST-IMAGE-EXITED-EARLY (#276), any other exit code TESTS-FAILED."
   (msg "~&; cl-repo: testing ~a in a fresh image~%" name)
-  (let ((code (nth-value 2 (uiop:run-program
-                            (append command
-                                    (loop for form in (test-image-forms name extras pre-test-file
-                                                                        own-directories)
-                                          append (list "--eval" form)))
-                            :ignore-error-status t
-                            :output :interactive
-                            :error-output :interactive
-                            :input :interactive))))
-    (unless (zerop code)
-      (error 'tests-failed :system name :exit-code code))
+  (let ((token (format nil "cl-repo-test-done-~36R"
+                       (random (expt 2 64) (make-random-state t)))))
+    (uiop:with-temporary-file (:pathname marker :prefix "cl-repo-test-done-"
+                               :type "txt")
+      (let ((code (nth-value 2 (uiop:run-program
+                                (append command
+                                        (loop for form in (test-image-forms name extras pre-test-file
+                                                                            own-directories
+                                                                            marker token)
+                                              append (list "--eval" form)))
+                                :ignore-error-status t
+                                :output :interactive
+                                :error-output :interactive
+                                :input :interactive))))
+        (unless (zerop code)
+          (error 'tests-failed :system name :exit-code code))
+        (unless (completion-marker-written-p marker token)
+          (error 'test-image-exited-early :system name :exit-code code))))
     name))
 
 (defun cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file

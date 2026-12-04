@@ -381,6 +381,55 @@ jobs:
           OUTCOME: ${{ steps.run-fails.outcome }}
         run: '[[ "${OUTCOME}" == failure ]] || { echo "phase run ignored exit 3 (outcome ${OUTCOME})"; exit 1; }'
 
+      # cl-repository#276: a test-op that exits the Lisp with status 0 midway
+      # fails phase test, in the fresh test image (default) and in process
+      # (CL_REPO_TEST_IN_PROCESS=1, the CCL / ECL / ABCL path).
+      - name: Make a project whose test-op exits 0 midway
+        shell: bash
+        run: |
+          mkdir -p ci-exit-demo
+          printf '%s\n' '(defsystem "ci-exit-demo" :version "0.0.1"' \
+            '  :perform (test-op (o c) (format t "~&half the suite~%") (uiop:quit 0 nil) (error "unreachable")))' \
+            > ci-exit-demo/ci-exit-demo.asd
+
+      - name: ci phase test (exits 0 midway, fresh image)
+        id: exit-image
+        continue-on-error: true
+        uses: ./.github/actions/ci
+        with:
+          phase: test
+          working-directory: ci-exit-demo
+
+      - name: ci phase test (exits 0 midway, in process)
+        id: exit-in-process
+        continue-on-error: true
+        env:
+          CL_REPO_TEST_IN_PROCESS: "1"
+        uses: ./.github/actions/ci
+        with:
+          phase: test
+          working-directory: ci-exit-demo
+
+      - name: Both early exits failed the step
+        shell: bash
+        env:
+          IMAGE: ${{ steps.exit-image.outcome }}
+          IN_PROCESS: ${{ steps.exit-in-process.outcome }}
+        run: |
+          [[ "${IN_PROCESS}" == failure ]] \
+            || { echo "an early exit 0 passed in process (outcome ${IN_PROCESS})"; exit 1; }
+          # The fresh image is judged by the client (CI loads the published
+          # one): only a client with the completion marker catches it.
+          has=$(ros -e '(asdf:initialize-source-registry (list :source-registry (list :tree (uiop:ensure-directory-pathname (uiop:getenv "CL_REPOSITORY_DEST"))) :ignore-inherited-configuration))' \
+                    -e '(asdf:load-system "cl-repository-client")' \
+                    -e '(format t "~&marker=~a~%" (if (find-symbol "TEST-IMAGE-EXITED-EARLY" "CL-REPOSITORY-CLIENT/PROJECT") "yes" "no"))' -q \
+                | tr -d '\r' | sed -n 's/^marker=//p' | tail -1)
+          echo "client ${CL_REPOSITORY_CLIENT_VERSION} has the completion marker: ${has}"
+          if [[ "${has}" == yes ]]; then
+            [[ "${IMAGE}" == failure ]] \
+              || { echo "an early exit 0 passed in the fresh image (outcome ${IMAGE})"; exit 1; }
+          fi
+
       - name: Save dependency cache
         if: always() && steps.install.outcome == 'success'
         uses: ./.github/actions/dep-cache
@@ -461,3 +510,25 @@ jobs:
         with:
           phase: test
           working-directory: ci-abcl-demo
+
+      # cl-repository#276: on ABCL the suite runs in process; a test-op that
+      # exits 0 midway must fail phase test.
+      - name: Make a project whose test-op exits 0 midway
+        run: |
+          mkdir -p ci-exit-demo
+          printf '%s\n' '(defsystem "ci-exit-demo" :version "0.0.1"' \
+            '  :perform (test-op (o c) (format t "~&half the suite~%") (uiop:quit 0 nil) (error "unreachable")))' \
+            > ci-exit-demo/ci-exit-demo.asd
+
+      - name: ci phase test (exits 0 midway)
+        id: exit-early
+        continue-on-error: true
+        uses: ./.github/actions/ci
+        with:
+          phase: test
+          working-directory: ci-exit-demo
+
+      - name: The early exit failed the step
+        env:
+          OUTCOME: ${{ steps.exit-early.outcome }}
+        run: '[[ "${OUTCOME}" == failure ]] || { echo "an early exit 0 passed (outcome ${OUTCOME})"; exit 1; }'
