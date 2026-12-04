@@ -66,10 +66,10 @@ outputs:
     value: ${{ steps.bin.outputs.use == 'true' && steps.bin-install.outputs.client-version || steps.setup.outputs.client-version }}
   dest:
     description: Absolute extract root
+    value: ${{ steps.bin.outputs.use == 'true' && steps.bin-install.outputs.dest || steps.setup.outputs.dest }}
   prebuilt:
     description: '"true" when the prebuilt client was used'
     value: ${{ steps.bin.outputs.use == 'true' }}
-    value: ${{ steps.bin.outputs.use == 'true' && steps.bin-install.outputs.dest || steps.setup.outputs.dest }}
 
 runs:
   using: composite
