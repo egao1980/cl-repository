@@ -342,7 +342,10 @@
            (uiop:run-program (list "chmod" "+x" (uiop:native-namestring ros)))
            (multiple-value-bind (out err code)
                (uiop:run-program
-                (append (list "env" (format nil "PATH=~a:~a" (uiop:native-namestring dir)
+                ;; -u: an outer cl-repo test's marker would reach the fake
+                ;; ros of a command that gets none (sync, run) (#286).
+                (append (list "env" "-u" "CL_REPO_TEST_MARKER"
+                              (format nil "PATH=~a:~a" (uiop:native-namestring dir)
                                             (uiop:getenv "PATH"))
                               (format nil "FAKE_ROS_MODE=~a" mode)
                               "sh" (uiop:native-namestring launcher))

@@ -122,8 +122,11 @@
     ;; Packager 0.16.0 treated skip-catalog as "also skip :latest". The
     ;; package repo is writable by this workflow — write anchors here so
     ;; canned publish works before a newer packager image is pinned.
-    (cl-repository-ci-lib:log-stage "anchors")
-    (%write-system-name-anchors reg namespace version spec)
+    ;; A packager with SPEC-CANONICAL-NAME (cl-repository#287) writes them
+    ;; itself and leaves out secondaries whose tag it did not push.
+    (unless (find-symbol "SPEC-CANONICAL-NAME" :cl-repository-packager/publisher)
+      (cl-repository-ci-lib:log-stage "anchors")
+      (%write-system-name-anchors reg namespace version spec))
     (format t "~&Published ~a/~a:~a~%" namespace system version))
   (%maybe-load-hook "post-publish")
   (cl-repository-ci-lib:log-stage "done"))
