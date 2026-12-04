@@ -49,7 +49,7 @@ S-выражение: список записей (`:system`, `:version`, `:inde
 
 ## Хранилище
 
-В `~/.local/share/cl-repository/` (`$XDG_DATA_HOME/cl-repository/`, если задана `XDG_DATA_HOME`) лежат `systems/`, `staging/` и `replaced/`. Каждая установка записывает index digest в `.cl-repo-digest`. Устаревшее дерево заменяется новым, распакованным в `staging/`, двумя переименованиями; старое уходит в `replaced/NAME/VERSION-STAMP/`.
+В `~/.local/share/cl-repository/` (`$XDG_DATA_HOME/cl-repository/`, если задана `XDG_DATA_HOME`) лежат `systems/`, `staging/` и `replaced/`. Каждая установка записывает index digest в `.cl-repo-digest`. Устаревшее дерево заменяется новым, распакованным в `staging/`, двумя переименованиями; старое уходит в `replaced/NAME/VERSION-STAMP/`. После каждой установки клиент добавляет в source registry ASDF только каталог новой установки. Всё хранилище он сканирует заново, только когда так нельзя (например, если registry переинициализировал кто-то другой), и в конце серии установок, если registry устарел. `CL_REPO_FULL_RESCAN` с любым значением включает полное сканирование после каждой установки, как до 0.27.74.
 
 ## Важно
 
