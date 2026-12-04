@@ -17,9 +17,10 @@ Caller собирает native-артефакты `native-<os>-<arch>` → reusa
 
 Nested нужен пакетам с pre-groveled CFFI (event backends). Flat — путь OpenSSL / pure-native.
 
+Библиотеки объявляются компонентами asdf-native `(:native-library "name")`: overlay каждой платформы — это каталог артефакта, а `:cffi-libraries` по умолчанию — имена компонентов. Системы без компонентов `:native-library` пишут `:cffi-libraries` / `:overlays` вручную ([native-deps.ru.md](requirements/native-deps.ru.md)).
+
 Полный caller skeleton, inputs и контракт — в английской версии.
 
-(2026-08-14) Дефолт `packager-tag` — **0.16.0**.
 (2026-08-28) Дефолт `packager-tag` — **latest** (`v0.18.0` — PIS-зависимости + якорь `:latest` при skip-catalog).
 (2026-08-27) Дефолт `sbcl-dynamic-space-mb` — **8192** (gzip CUDA-размера overlay убивает ~1GB heap). `ros dynamic-space-size=`.
 (2026-09-01) packager грузится через `setup-lisp` + `ensure-systems`. Пин `0.10.0` — старый QL-workaround.

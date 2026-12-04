@@ -92,7 +92,7 @@ oras pull registry/cl-systems/cffi:0.24.1             # identical content
 ### Publish Flow
 
 1. Push all blobs and manifests to primary repo `<ns>/<canonical-name>:<version>`
-2. For each secondary system name: mount all blobs via `POST /v2/<target>/blobs/uploads/?mount=<digest>&from=<source>`, then push manifests and image index
+2. For each secondary system name: read what `<ns>/<secondary>:<version>` holds now. When it holds another package's image (its title annotation names another package), skip that name with a warning and leave its `:latest` anchor as it is (cl-repository#287). `CL_REPO_FORCE_ALIASES=1` (or `*force-aliases*`) mounts anyway, except over the secondary's own release, which is never overwritten. Otherwise mount all blobs via `POST /v2/<target>/blobs/uploads/?mount=<digest>&from=<source>`, then push manifests and image index
 3. Always write a system-name anchor at `<ns>/<system-name>:latest` (package repo; owning-repo token can write)
 4. Unless `skip-catalog`: write the shared `<ns>/catalog` root + catalog referrers (`skip-catalog` does **not** skip step 3)
 
@@ -245,10 +245,12 @@ Used on both the Image Index and individual manifest descriptors:
 
 1. Try direct pull: `GET <ns>/<system-name>/manifests/<version>`
 2. If result is an image-index: install directly (full package)
-3. If pulled `:latest` and result is a system-name anchor:
+3. If pulled `latest` (a bare name, `latest` in any case, or `:latest`) and result is a system-name anchor:
    - a. Try Referrers API: `GET /v2/<ns>/<system-name>/referrers/<anchor-digest>?artifactType=application/vnd.common-lisp.system.v1`
    - b. If referrers found: filter by version constraints, pick latest
    - c. If empty/404: read anchor config `alias-for`, install `<ns>/<alias-for>:<version>`
+
+When the client picks the newest version of a bare name, tags above the package's own newest release that hold another package's image (an alias mount) are left out; the package's own anchor gives that release, else the newest tag whose image is the package's. An anchor whose `alias-for` names another package keeps all tags in.
 
 ### Dependency Resolution (SAT-based)
 
@@ -266,6 +268,8 @@ Installed systems are pinned as ground truths unless `:force t` is passed.
 
 - **Canonical name + symlinks**: Install to `systems/<config.system-name>/<version>/`, create symlinks for secondary provided names
 - **Digest cache**: `systems/.digest-cache.sexp` maps manifest digests to install paths
+- **Recorded digest**: each install directory records the index digest it came from in `.cl-repo-digest`. A sync pulls a tree again when it records another digest than the lock pins or the registry serves for its tag, or none
+- **Atomic replace**: a replacing install unpacks into `staging/` beside `systems/`, then two renames swap it in; the old tree moves to `replaced/NAME/VERSION-STAMP/`, where `cl-repo prune` finds it
 - **Per-install ASDF refresh**: `configure-asdf-source-registry` after each install so symlinked systems are immediately visible
 
 ## Extracted Directory Structure
@@ -273,14 +277,18 @@ Installed systems are pinned as ground truths unless `:force t` is passed.
 After installation:
 
 ```
-~/.local/share/cl-repository/systems/
-  cffi/0.24.1/                    ← canonical install
-    cffi.asd
-    src/...
-    native/
-  cffi-toolchain -> cffi           ← symlink
-  cffi-libffi -> cffi              ← symlink
-  .digest-cache.sexp               ← digest dedup cache
+~/.local/share/cl-repository/      ← $XDG_DATA_HOME/cl-repository/ when set
+  systems/
+    cffi/0.24.1/                   ← canonical install
+      cffi.asd
+      .cl-repo-digest              ← index digest of this install
+      src/...
+      native/
+    cffi-toolchain -> cffi         ← symlink
+    cffi-libffi -> cffi            ← symlink
+    .digest-cache.sexp             ← digest dedup cache
+  staging/                         ← installs being unpacked
+  replaced/                        ← trees a repair swapped out
 ```
 
 ### Post-Install Integration

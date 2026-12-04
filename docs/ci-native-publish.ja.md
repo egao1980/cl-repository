@@ -17,9 +17,10 @@ Caller が `native-<os>-<arch>` をビルド → reusable workflow が `lib/<os>
 
 CFFI grovel 済み成果物を載せるパッケージ（event backends）は Nested。OpenSSL など純 native は Flat。
 
+ライブラリは asdf-native の `(:native-library "name")` コンポーネントとして宣言する。各プラットフォームの overlay はアーティファクトのディレクトリになり、`:cffi-libraries` の既定はコンポーネント名。`:native-library` を使わないシステムは `:cffi-libraries` / `:overlays` を手で書く（[native-deps.ja.md](requirements/native-deps.ja.md)）。
+
 Caller skeleton / inputs / 契約の詳細は英文を参照。
 
-（2026-08-14）`packager-tag` デフォルトは **0.16.0**。
 （2026-08-28）`packager-tag` デフォルトは **latest**（`v0.18.0` — PIS 依存 + skip-catalog でも `:latest` アンカー）。
 （2026-08-27）`sbcl-dynamic-space-mb` デフォルトは **8192**（CUDA 級 overlay の gzip で既定 ~1GB heap が OOM するため）。`ros dynamic-space-size=`。
 （2026-09-01）packager は `setup-lisp` + `ensure-systems`。`0.10.0` ピンは旧 QL 回避策。

@@ -70,7 +70,7 @@ jobs:
     secrets: inherit
 ```
 
-Declare the libraries as asdf-native `(:native-library "name")` components: each platform's overlay is then the artifact directory (checked to hold every non-optional library), and `:cffi-libraries` defaults to the component names. Write `:overlays` under `:properties (:cl-repo …)` only for extras (headers, data files, named flavours, other platforms); they fold into the artifact overlays. Systems without `:native-library` components declare `:cffi-libraries` / `:overlays` by hand, as before ([native-deps.md](native-deps.md)).
+Declare the libraries as asdf-native `(:native-library "name")` components: each platform's overlay is then the artifact directory (checked to hold every non-optional library), and `:cffi-libraries` defaults to the component names. Write `:overlays` under `:properties (:cl-repo …)` only for extras (headers, data files, named flavours, other platforms); they fold into the artifact overlays. Systems without `:native-library` components declare `:cffi-libraries` / `:overlays` by hand, as before ([native-deps.md](requirements/native-deps.md)).
 
 **Version.** The `version` input, else the `v*` tag being built, else the `.asd` `:version`. A given version is written into the staged `.asd` with `cl-repo version`, so the published source matches its OCI tag: no per-repo version-sync script. The workflow outputs the published `version`.
 
