@@ -517,9 +517,17 @@ jobs:
         env:
           KEY: ${{ steps.dep-cache.outputs.key }}
           FASL: ${{ steps.dep-cache.outputs.fasl }}
+          MATCHED: ${{ steps.dep-cache.outputs.matched-key }}
         run: |
           echo "key=${KEY} fasl=${FASL} XDG_CACHE_HOME=${XDG_CACHE_HOME:-}"
-          [[ "${KEY}" =~ ^${RUNNER_OS}-${RUNNER_ARCH}-cl-deps-v2-sbcl-SBCL-[0-9][A-Za-z0-9._-]*-client-${CL_REPOSITORY_CLIENT_VERSION}-image-[0-9A-Za-z-]+-[0-9]{8}-[0-9a-f]{16}$ ]] \
+          echo "restored from: ${MATCHED:-nothing}"
+          # A fallback stays on the cache line: same OS, arch, Lisp and image.
+          if [[ -n "${MATCHED}" ]]; then
+            line="${KEY%%-client-*}"
+            [[ "${MATCHED}" == "${line}-client-"* ]] \
+              || { echo "restored ${MATCHED} across the cache line ${line}"; exit 1; }
+          fi
+          [[ "${KEY}" =~ ^${RUNNER_OS}-${RUNNER_ARCH}-cl-deps-v3-sbcl-SBCL-[0-9][A-Za-z0-9._-]*-image-[0-9A-Za-z-]+-client-${CL_REPOSITORY_CLIENT_VERSION}-[0-9]{8}-[0-9a-f]{16}$ ]] \
             || { echo "unexpected dep-cache key"; exit 1; }
           [[ -n "${XDG_CACHE_HOME:-}" && "${FASL}" == "${XDG_CACHE_HOME}/common-lisp" ]] \
             || { echo "XDG_CACHE_HOME not exported"; exit 1; }
