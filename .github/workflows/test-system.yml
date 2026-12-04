@@ -58,8 +58,8 @@ on:
         default: 4096
       dep-cache:
         description: >-
-          Cache installed systems + fasls between runs (one cache per UTC day
-          and .asd hash; cl-repository#136). "false" installs cold every run.
+          Cache installed systems + fasls between runs (cl-repository#136; a
+          miss restores the newest cache of the same Lisp). "false" installs cold every run.
         required: false
         type: string
         default: "true"

@@ -11,16 +11,23 @@ description: >-
   `if: always() && steps.<install>.outcome == 'success'`, so a red test run
   still warms the cache (actions/cache's own post step saves only on
   success). Systems and fasls are cached as one unit: the installer
-  does not keep file mtimes, so fasls are only valid next to the sources
-  they were compiled from.
+  does not keep file mtimes (an installed file is dated when it was
+  extracted), so fasls are only valid next to the sources they were
+  compiled from. actions/cache keeps the mtimes of both, so a restored
+  pair stays valid, and ASDF recompiles a system only when its source or
+  a dependency's fasl is newer than its own fasl.
 
   The key names the OS and architecture, the Lisp implementation and its
-  version, the client version, and changes every UTC day and whenever any
-  .asd, cl-repo.lock or cl-repo.conf in the checkout changes. A job restores the newest cache
-  from the same day; on the first job of the day, or once the key misses,
-  the install phase resolves against the registry again, so new dependency
-  releases are picked up within a day (sooner when a project raises a
-  minimum version).
+  version, the ci-base image build, the client version, and changes every
+  UTC day and whenever any .asd, cl-repo.lock or cl-repo.conf in the
+  checkout changes. A job that misses its exact key restores the newest
+  cache of, in order: the same day and client; the same client from an
+  earlier day; an earlier client. Never another Lisp, Lisp version or
+  ci-base image (#217, #248): those are the cache line, the prefix every
+  restore key shares. The install phase always resolves against the
+  registry, so new dependency releases are picked up (each version is
+  installed in a directory of its own, and only it and its dependents are
+  compiled); an exact hit means the same .asd files on the same day.
 
 inputs:
   mode:
@@ -52,6 +59,9 @@ outputs:
   cache-hit:
     description: '"true" when the exact key was restored'
     value: ${{ steps.cache.outputs.cache-hit }}
+  matched-key:
+    description: The key the restore matched, exact or a fallback (empty on a miss)
+    value: ${{ steps.cache.outputs.cache-matched-key }}
   key:
     description: Cache key (pass to mode save)
     value: ${{ steps.key.outputs.key }}
@@ -90,13 +100,21 @@ runs:
         lisp="${lisp:-unknown}"
         # CL_CI_IMAGE_BUILD (ci-base job containers): a rebuilt image starts a new
         # cache line, so it never restores fasls of the image before (#217).
-        prefix="${RUNNER_OS}-${RUNNER_ARCH}-cl-deps-v2-${IMPL}-${lisp}-client-${CL_REPOSITORY_CLIENT_VERSION:-unknown}-image-${CL_CI_IMAGE_BUILD:-none}-${day}-"
+        # The cache line: never restored across these (#217, #248).
+        line="${RUNNER_OS}-${RUNNER_ARCH}-cl-deps-v3-${IMPL}-${lisp}-image-${CL_CI_IMAGE_BUILD:-none}"
+        client="${line}-client-${CL_REPOSITORY_CLIENT_VERSION:-unknown}"
+        prefix="${client}-${day}-"
         {
           echo "prefix=${prefix}"
           echo "key=${prefix}${hash}"
           echo "fasl=${cache_home}/common-lisp"
+          # Fallbacks, nearest first: same day, same client, any client.
+          echo "restore-keys<<CL_REPO_EOF"
+          printf '%s\n' "${prefix}" "${client}-" "${line}-client-"
+          echo "CL_REPO_EOF"
         } >> "${GITHUB_OUTPUT}"
         echo "dep cache key ${prefix}${hash}"
+        echo "dep cache fallbacks ${client}-, ${line}-client-"
 
     - name: Restore dependency cache
       id: cache
@@ -107,7 +125,7 @@ runs:
           ~/.local/share/cl-repository
           ${{ steps.key.outputs.fasl }}
         key: ${{ steps.key.outputs.key }}
-        restore-keys: ${{ steps.key.outputs.prefix }}
+        restore-keys: ${{ steps.key.outputs.restore-keys }}
 
     - name: Save dependency cache
       if: inputs.enabled == 'true' && inputs.mode == 'save' && inputs.key != '' && inputs.cache-hit != 'true'

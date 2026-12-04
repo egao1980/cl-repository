@@ -22,8 +22,10 @@ Caches what the `ci` install and test phases build: the cl-repo installed-system
     cache-hit: ${{ steps.dep-cache.outputs.cache-hit }}
 ```
 
-**Key:** `<os>-<arch>-cl-deps-v2-<impl>-<lisp type>-<lisp version>-client-<client version>-image-<ci-base build>-<UTC day>-<hash of *.asd, cl-repo.lock, cl-repo.conf>`. The Lisp type and version come from the Lisp itself (`SBCL-2.6.11`), so a new Lisp release starts a new cache line. A job restores the newest cache from the same day. So new dependency releases reach CI within a day, or at once when the project raises a minimum version in its `.asd`.
+**Key:** `<os>-<arch>-cl-deps-v3-<impl>-<lisp type>-<lisp version>-image-<ci-base build>-client-<client version>-<UTC day>-<hash of *.asd, cl-repo.lock, cl-repo.conf>`. The Lisp type and version come from the Lisp itself (`SBCL-2.6.11`).
+
+**Restore order.** The exact key, then the newest cache of the same client from the same day, then the same client from an earlier day, then an earlier client. Every fallback shares the *cache line*, `<os>-<arch>-cl-deps-v3-<impl>-<lisp>-image-<build>`: a new Lisp release or a rebuilt ci-base image starts a new line and never restores the old one's fasls ([#217](https://github.com/egao1980/cl-repository/issues/217), [#248](https://github.com/egao1980/cl-repository/issues/248)). So the first job of a day, or the first after a client release, starts warm. The install phase still resolves against the registry: a new dependency release is installed in its own `systems/<name>/<version>/` directory and compiled with what depends on it; everything else keeps its fasls. The `matched-key` output names the key a job restored.
 
 **Save after the tests,** even when they fail. The dependency fasls are compiled in the test phase, and `actions/cache`'s own post step saves only green jobs.
 
-**Systems and fasls go into one cache.** The installer sets fresh mtimes on the sources it extracts, so fasls are only valid next to the exact tree they were compiled from.
+**Systems and fasls go into one cache.** The installer sets fresh mtimes on the sources it extracts, so fasls are only valid next to the exact tree they were compiled from. `actions/cache` keeps the mtimes of both (tar), so a restored pair is current for ASDF, whichever day it was saved.
