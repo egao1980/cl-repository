@@ -273,7 +273,7 @@ cl-repo install cffi:0.24.1
 
 ### Удаление старых версий
 
-`cl-repo install` и `sync` создают по каталогу на версию в `~/.local/share/cl-repository/systems/NAME/VERSION/` и никогда их не удаляют. `cl-repo prune` показывает версии, которые больше ничему не нужны, и сколько места они занимают; `cl-repo prune --delete` удаляет их.
+`cl-repo install` и `sync` создают по каталогу на версию в `~/.local/share/cl-repository/systems/NAME/VERSION/` (`$XDG_DATA_HOME/cl-repository/systems/`, если `XDG_DATA_HOME` задана) и никогда их не удаляют. Sync сравнивает каждое установленное дерево замыкания с образом, который реестр отдаёт для его тега (или с дайджестом из `cl-repo.lock`), и скачивает устаревшее заново. `cl-repo prune` показывает версии, которые больше ничему не нужны, и сколько места они занимают; `cl-repo prune --delete` удаляет их.
 
 ```sh
 cl-repo prune                         # только показать

@@ -273,7 +273,7 @@ cl-repo install cffi:0.24.1
 
 ### 古いバージョンの削除
 
-`cl-repo install` と `sync` はバージョンごとに `~/.local/share/cl-repository/systems/NAME/VERSION/` を作り、削除はしません。`cl-repo prune` はもう使われていないバージョンとその容量を表示し、`cl-repo prune --delete` で削除します。
+`cl-repo install` と `sync` はバージョンごとに `~/.local/share/cl-repository/systems/NAME/VERSION/`（`XDG_DATA_HOME` が設定されていれば `$XDG_DATA_HOME/cl-repository/systems/`）を作り、削除はしません。sync はクロージャ内のインストール済みツリーを、レジストリがそのタグで配布するイメージ（または `cl-repo.lock` が固定するダイジェスト）と比較し、古いツリーを取り直します。`cl-repo prune` はもう使われていないバージョンとその容量を表示し、`cl-repo prune --delete` で削除します。
 
 ```sh
 cl-repo prune                         # 表示のみ

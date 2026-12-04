@@ -463,3 +463,23 @@
       (ok (search "xml-protocol 0.1.0 carries xml-backend-native 0.1.0" text))
       (ok (search (uiop:native-namestring (system-install-path "xml-protocol" "0.1.0")) text)
           "the stale tree is named"))))
+
+(deftest issue-294-the-systems-store-follows-xdg-data-home
+  (let ((saved (uiop:getenv "XDG_DATA_HOME"))
+        (cl-repository-client/installer::*systems-root* nil))
+    (unwind-protect
+         (progn
+           (let ((home (merge-pathnames "cl-repo-xdg-294/" (uiop:temporary-directory))))
+             (setf (uiop:getenv "XDG_DATA_HOME") (uiop:native-namestring home))
+             (ok (uiop:pathname-equal (cl-repository-client/installer:systems-root)
+                                      (merge-pathnames "cl-repository/systems/" home))
+                 "under XDG_DATA_HOME"))
+           (setf (uiop:getenv "XDG_DATA_HOME") "")
+           (ok (equal (cl-repository-client/installer:systems-root)
+                      (merge-pathnames ".local/share/cl-repository/systems/"
+                                       (user-homedir-pathname)))
+               "~/.local/share when it is unset")
+           (let ((cl-repository-client/installer::*systems-root* #p"/elsewhere/"))
+             (ok (equal #p"/elsewhere/" (cl-repository-client/installer:systems-root))
+                 "a bound root wins")))
+      (setf (uiop:getenv "XDG_DATA_HOME") (or saved "")))))
