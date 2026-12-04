@@ -21,6 +21,7 @@
                (:file "anchor-manifest-test")
                (:file "layer-builder-test")
                (:file "publisher-test")
+               (:file "publisher-guard-test")
                (:file "ci-lib-test")
                (:file "all"))
   :perform (test-op (o c)

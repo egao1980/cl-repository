@@ -4,8 +4,9 @@
   (:import-from :cl-oci-client/registry #:registry #:make-registry)
   (:import-from :cl-oci-client/push
                 #:push-blob-check-and-push #:push-manifest #:mount-blob)
-  (:import-from :cl-oci-client/pull #:pull-manifest)
-  (:import-from :cl-oci-client/conditions #:registry-error)
+  (:import-from :cl-oci-client/pull #:pull-manifest #:pull-manifest-raw #:*pull-cache*)
+  (:import-from :cl-oci-client/conditions #:registry-error #:not-found-error #:auth-error
+                #:registry-transport-error)
   (:import-from :cl-oci/media-types
                 #:+oci-image-manifest-v1+ #:+oci-image-index-v1+
                 #:+oci-empty-config+ #:+cl-namespace-root-v1+
@@ -45,21 +46,97 @@
            #:publish-system-name-anchors
            #:system-name-anchor-targets
            #:anchor-should-move-p
-           #:fetch-source-layer-info))
+           #:fetch-source-layer-info
+           #:spec-canonical-name
+           #:spec-provides
+           #:alias-tag-decision
+           #:*force-aliases*))
 (in-package :cl-repository-packager/publisher)
 
-(defun publish-package (registry namespace tag build-result spec &key skip-catalog)
+(defvar *force-aliases* nil
+  "When true, PUBLISH-PACKAGE mounts its image under a provided name's tag
+   even when that tag holds a third package (cl-repository#287). It never
+   overwrites the provided name's own release. The environment variable
+   CL_REPO_FORCE_ALIASES=1 has the same effect.")
+
+(defun spec-canonical-name (spec)
+  "The package's primary name: PACKAGE-SPEC-NAME when it is one of the
+   provided non-slash names, else the first provided name. A caller that
+   reorders provides (REMOVE-DUPLICATES keeps the last copy) does not move
+   the primary to another repository (cl-repository#287)."
+  (let ((name (package-spec-name spec))
+        (provides (package-spec-provides spec)))
+    (cond ((null provides) name)
+          ((and name (not (slash-system-name-p name))
+                (member name provides :test #'string=))
+           name)
+          (t (first provides)))))
+
+(defun spec-provides (spec)
+  "Provided names of SPEC with the canonical name first."
+  (let ((canonical (spec-canonical-name spec))
+        (provides (or (package-spec-provides spec)
+                      (list (package-spec-name spec)))))
+    (cons canonical (remove canonical provides :test #'string=))))
+
+(defun %env-true-p (name)
+  (let ((v (uiop:getenv name)))
+    (and v (member (string-downcase v) '("1" "true" "yes") :test #'string=))))
+
+(defun existing-tag-title (registry repo tag)
+  "What REPO:TAG holds now. Returns (values STATE TITLE): STATE :ABSENT when
+   the registry has no such tag (404, or the 401/403 GHCR answers for a
+   repository that does not exist), :PRESENT with the image's
+   org.opencontainers.image.title (NIL when it has none), or :UNKNOWN when
+   the registry could not be asked."
+  (handler-case
+      (let ((*pull-cache* nil))
+        (let* ((body (pull-manifest-raw registry repo tag))
+               (json (yason:parse (etypecase body
+                                    (string body)
+                                    ((vector (unsigned-byte 8))
+                                     (babel:octets-to-string body :encoding :utf-8)))))
+               (ann (and (hash-table-p json) (gethash "annotations" json))))
+          (values :present (and (hash-table-p ann) (gethash +ann-title+ ann)))))
+    ((or not-found-error auth-error) () (values :absent nil))
+    ((or registry-error registry-transport-error) () (values :unknown nil))))
+
+(defun alias-tag-decision (state title canonical secondary &key force)
+  "Whether a publish of CANONICAL may push its tag into SECONDARY's repo,
+   given what that tag holds (STATE and TITLE from EXISTING-TAG-TITLE).
+   Returns :PUSH, or :SKIP and a reason string. The secondary's own release
+   (TITLE = SECONDARY) is never overwritten; another package's image, an
+   untitled image or an unreadable tag is skipped unless FORCE."
+  (cond ((eq state :absent) :push)
+        ((and (eq state :present) title (string= title canonical)) :push)
+        ((and (eq state :present) title (string= title secondary))
+         (values :skip (format nil "it is ~a's own release" secondary)))
+        (force :push)
+        ((eq state :present)
+         (values :skip (if title
+                           (format nil "it holds the ~a package" title)
+                           "it holds an image with no title annotation")))
+        (t (values :skip "the registry did not say what it holds"))))
+
+(defun publish-package (registry namespace tag build-result spec
+                        &key skip-catalog (force-aliases *force-aliases*))
   "Publish a build result to an OCI registry with multi-system support.
    Pushes full package to primary repo, mounts blobs to secondary repos for
    each non-slash provided system name, creates system-name anchors and referrers.
    Slash secondaries stay in the primary tarball and the provides annotation.
    SPEC is a package-spec for metadata. NAMESPACE is the registry namespace.
+   The primary repo is SPEC-CANONICAL-NAME's.
+   A secondary repo whose TAG already holds another package is left alone
+   with a warning (cl-repository#287); FORCE-ALIASES (or
+   CL_REPO_FORCE_ALIASES=1) overrides that, except for the secondary's own
+   release, which is never overwritten.
    System-name :latest anchors always go to the package repo (owning-repo token
    can write). SKIP-CATALOG skips only the shared <namespace>/catalog repo
    (cross-repo GITHUB_TOKENs get 403 there)."
-  (let* ((provides (or (package-spec-provides spec)
-                       (list (package-spec-name spec))))
+  (let* ((provides (spec-provides spec))
          (canonical (first provides))
+         (force (or force-aliases (%env-true-p "CL_REPO_FORCE_ALIASES")))
+         (skipped '())
          (primary-repo (format nil "~a/~a" namespace (oci-package-name canonical)))
          (reg (etypecase registry
                 (registry registry)
@@ -102,22 +179,33 @@
           (msg "~&  Skipping secondary repo for ~a (ASDF secondary; lives in ~a)~%"
                secondary primary-repo)
           (let ((sec-repo (format nil "~a/~a" namespace (oci-package-name secondary))))
-            (msg "~&  Mounting to ~a..." sec-repo)
-            (dolist (blob-pair (build-result-blobs build-result))
-              (mount-blob reg sec-repo (car blob-pair) primary-repo))
-            (dolist (bm (build-result-manifests build-result))
-              (push-manifest reg sec-repo (built-manifest-digest bm) (built-manifest-json bm)
-                             :content-type +oci-image-manifest-v1+))
-            (push-manifest reg sec-repo tag (build-result-index-json build-result)
-                           :content-type +oci-image-index-v1+)
-            (push-manifest reg sec-repo (build-result-index-digest build-result)
-                           (build-result-index-json build-result)
-                           :content-type +oci-image-index-v1+)
-            (msg " done~%"))))
+            (multiple-value-bind (decision reason)
+                (multiple-value-bind (state title) (existing-tag-title reg sec-repo tag)
+                  (alias-tag-decision state title canonical secondary :force force))
+              (cond
+                ((eq decision :skip)
+                 (push secondary skipped)
+                 (msg "~&  Warning: not tagging ~a:~a for ~a: ~a. ~
+                       Install ~a from ~a:~a.~%"
+                      sec-repo tag canonical reason secondary primary-repo tag))
+                (t
+                 (msg "~&  Mounting to ~a..." sec-repo)
+                 (dolist (blob-pair (build-result-blobs build-result))
+                   (mount-blob reg sec-repo (car blob-pair) primary-repo))
+                 (dolist (bm (build-result-manifests build-result))
+                   (push-manifest reg sec-repo (built-manifest-digest bm) (built-manifest-json bm)
+                                  :content-type +oci-image-manifest-v1+))
+                 (push-manifest reg sec-repo tag (build-result-index-json build-result)
+                                :content-type +oci-image-index-v1+)
+                 (push-manifest reg sec-repo (build-result-index-digest build-result)
+                                (build-result-index-json build-result)
+                                :content-type +oci-image-index-v1+)
+                 (msg " done~%")))))))
     ;; 5. System-name :latest lives on the package repo. Always write it.
-    ;;    Non-fatal: the versioned tag is already published.
+    ;;    Non-fatal: the versioned tag is already published. A skipped
+    ;;    secondary keeps its own :latest.
     (handler-case
-        (publish-system-name-anchors reg namespace spec tag)
+        (publish-system-name-anchors reg namespace spec tag :skip skipped)
       (registry-error (e)
         (msg "~&  Warning: system-name anchor publishing failed (~a); package itself is published.~%"
              e)))
@@ -146,16 +234,17 @@
           unless (slash-system-name-p name)
             collect (format nil "~a/~a" namespace (oci-package-name name)))))
 
-(defun publish-system-name-anchors (registry namespace spec tag)
+(defun publish-system-name-anchors (registry namespace spec tag &key skip)
   "Write <ns>/<system>:latest anchors and provider referrers for SPEC.
    These go to the package repo (writable by the owning-repo token).
-   Does not touch the shared catalog repo."
-  (let* ((provides (or (package-spec-provides spec)
-                       (list (package-spec-name spec))))
+   Names in SKIP (secondaries whose tag PUBLISH-PACKAGE left alone) are not
+   touched. Does not touch the shared catalog repo."
+  (let* ((provides (spec-provides spec))
          (canonical (first provides))
          (version (or (package-spec-version spec) tag)))
     (dolist (system-name provides)
-      (unless (slash-system-name-p system-name)
+      (unless (or (slash-system-name-p system-name)
+                  (member system-name skip :test #'string=))
         (let* ((sys-repo (format nil "~a/~a" namespace (oci-package-name system-name)))
                (anchor-digest (ensure-system-name-anchor registry sys-repo system-name
                                                          canonical version)))
@@ -164,8 +253,7 @@
 
 (defun publish-catalog-entries (registry namespace spec tag)
   "Write shared <namespace>/catalog root + per-system catalog referrers."
-  (let ((provides (or (package-spec-provides spec)
-                      (list (package-spec-name spec))))
+  (let ((provides (spec-provides spec))
         (version (or (package-spec-version spec) tag))
         (root-digest (ensure-root-anchor registry namespace)))
     (dolist (system-name provides)
@@ -285,23 +373,31 @@
     (not (and current new (uiop:version< new-version current-version)))))
 
 (defun %current-anchor (registry repo)
-  "Version annotation and digest of REPO:latest, or NIL when absent."
+  "Version annotation, digest and alias-for of REPO:latest, or NIL when absent."
   (handler-case
       (let ((obj (pull-manifest registry repo "latest")))
         (when (typep obj 'manifest)
           (let ((ann (manifest-annotations obj)))
             (when (hash-table-p ann)
               (values (gethash +ann-version+ ann)
-                      (head-manifest-digest registry repo "latest"))))))
+                      (head-manifest-digest registry repo "latest")
+                      (gethash +cl-alias-for+ ann))))))
     (registry-error () nil)))
 
 (defun ensure-system-name-anchor (registry repo system-name canonical-name version)
   "Create/update system-name anchor at REPO:latest. Returns anchor digest.
    When :latest already names a newer version, it is left alone and its digest
-   is returned (the provider referrer for VERSION still hangs off it)."
-  (multiple-value-bind (current current-digest) (%current-anchor registry repo)
+   is returned (the provider referrer for VERSION still hangs off it).
+   A secondary's :latest that names its own package (alias-for = SYSTEM-NAME)
+   is not repointed at CANONICAL-NAME either (cl-repository#287)."
+  (multiple-value-bind (current current-digest current-alias) (%current-anchor registry repo)
     (when (and current current-digest (not (anchor-should-move-p current version)))
       (msg "~&  Keeping ~a:latest at ~a (publishing older ~a)~%" repo current version)
+      (return-from ensure-system-name-anchor current-digest))
+    (when (and current-digest current-alias
+               (string/= system-name canonical-name)
+               (string= current-alias system-name))
+      (msg "~&  Keeping ~a:latest (it names ~a's own release)~%" repo system-name)
       (return-from ensure-system-name-anchor current-digest)))
   (let* ((config-ht (make-hash-table :test 'equal))
          (_ (progn
