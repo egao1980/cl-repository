@@ -169,27 +169,95 @@ resolve_system() {
   RESOLVED_DEPS="${MF_DEPS}"
 }
 
-runner_platform() {
-  # os/arch in OCI terms for this runner.
-  local os arch
-  case "$(uname -s)" in
-    Linux) os=linux ;;
-    Darwin) os=darwin ;;
-    MINGW*|MSYS*|CYGWIN*) os=windows ;;
-    *) os="$(uname -s | tr '[:upper:]' '[:lower:]')" ;;
+# --- platform (#301) ---
+# Native overlays (cl-stack-ssl, event-backend-libuv, ...) must match the Lisp
+# that will load the client, not this shell: on Apple Silicon, Roswell's
+# ccl-bin is an x86_64 build under Rosetta, uname -m says arm64, and CCL
+# cannot load arm64 dylibs. The platform comes from, in order:
+#   CL_REPOSITORY_PLATFORM  os/arch, e.g. darwin/amd64 (no Lisp is asked)
+#   the Lisp's *features*   CL_REPOSITORY_LISP (a Roswell name, e.g. ccl-bin)
+#                           or Roswell's default Lisp, which the installed
+#                           `cl-repo` command runs
+#   uname                   when there is no ros or the Lisp does not answer
+
+# OCI os/arch spellings for uname's and the override's.
+normalize_os() {
+  case "$1" in
+    Linux|linux) printf linux ;;
+    Darwin|darwin|macos) printf darwin ;;
+    MINGW*|MSYS*|CYGWIN*|windows|win32) printf windows ;;
+    *) printf '%s' "$1" | tr '[:upper:]' '[:lower:]' ;;
   esac
-  case "$(uname -m)" in
-    x86_64|amd64) arch=amd64 ;;
-    arm64|aarch64) arch=arm64 ;;
-    *) arch="$(uname -m)" ;;
+}
+
+normalize_arch() {
+  case "$1" in
+    x86_64|x86-64|amd64|AMD64) printf amd64 ;;
+    arm64|aarch64|ARM64) printf arm64 ;;
+    i386|i486|i586|i686|x86|386) printf 386 ;;
+    *) printf '%s' "$1" | tr '[:upper:]' '[:lower:]' ;;
   esac
-  printf '%s/%s' "${os}" "${arch}"
+}
+
+uname_platform() {
+  printf '%s/%s' "$(normalize_os "$(uname -s)")" "$(normalize_arch "$(uname -m)")"
+}
+
+# The same mapping as the client's FEATURES-OS / FEATURES-ARCH
+# (src/client/platform-resolver.lisp). +Q starts the Lisp without ASDF, so
+# a first form requires it, and the reader meets uiop:quit only after. The
+# debugger hook makes any error exit: a Lisp waiting in its debugger (CCL
+# waits for input) would hang the install.
+LISP_REQUIRE_ASDF='(require "asdf")'
+LISP_PLATFORM_FORM='(progn (setf *debugger-hook* (lambda (c h) (declare (ignore c h)) (uiop:quit 1))) (flet ((has (&rest names) (some (lambda (name) (member name *features*)) names))) (format t "~&cl-repo-platform ~a/~a~%" (cond ((has :darwin) "darwin") ((has :linux) "linux") ((has :windows :win32 :mswindows) "windows") ((has :freebsd) "freebsd") ((has :openbsd) "openbsd") ((has :netbsd) "netbsd") (t "")) (cond ((has :x86-64 :x86_64 :amd64) "amd64") ((has :arm64 :aarch64) "arm64") ((has :x86 :i386 :i486 :i586 :i686) "386") ((has :arm) "arm") ((has :ppc64) "ppc64") ((has :ppc) "ppc") (t "")))) (finish-output) (uiop:quit 0))'
+
+# os/arch of the Lisp, from its *features*; fails when it gives none.
+lisp_platform() {
+  local lisp="${CL_REPOSITORY_LISP:-}" out line
+  local -a cmd=(ros)
+  command -v ros >/dev/null 2>&1 || return 1
+  [[ -n "${lisp}" ]] && cmd+=(-L "${lisp}")
+  cmd+=(+Q -e "${LISP_REQUIRE_ASDF}" -e "${LISP_PLATFORM_FORM}" -q)
+  if command -v timeout >/dev/null 2>&1; then
+    cmd=(timeout 300 "${cmd[@]}")
+  fi
+  out="$("${cmd[@]}" </dev/null 2>/dev/null)" || return 1
+  line="$(printf '%s\n' "${out//$'\r'/}" | sed -n 's/^cl-repo-platform //p' | tail -1)"
+  [[ "${line}" == ?*/?* ]] || return 1
+  printf '%s' "${line}"
+}
+
+# Sets PLATFORM (os/arch) and PLATFORM_FROM (where it came from).
+choose_platform() {
+  local want="${CL_REPOSITORY_PLATFORM:-}" os arch host
+  if [[ -n "${want}" ]]; then
+    [[ "${want}" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$ ]] \
+      || die "CL_REPOSITORY_PLATFORM must be os/arch, e.g. darwin/amd64 (got '${want}')"
+    os="$(normalize_os "${want%%/*}")"
+    arch="$(normalize_arch "${want#*/}")"
+    PLATFORM="${os}/${arch}"
+    PLATFORM_FROM="CL_REPOSITORY_PLATFORM"
+    return 0
+  fi
+  if PLATFORM="$(lisp_platform)"; then
+    PLATFORM_FROM="the Lisp (ros${CL_REPOSITORY_LISP:+ -L ${CL_REPOSITORY_LISP}})"
+    host="$(uname_platform)"
+    if [[ "${host}" != "${PLATFORM}" ]]; then
+      PLATFORM_FROM="${PLATFORM_FROM}; this machine is ${host}"
+    fi
+    return 0
+  fi
+  [[ -n "${CL_REPOSITORY_LISP:-}" ]] \
+    && die "could not ask ros -L ${CL_REPOSITORY_LISP} for its platform; set CL_REPOSITORY_PLATFORM=os/arch"
+  PLATFORM="$(uname_platform)"
+  PLATFORM_FROM="uname (no Lisp answered)"
 }
 
 # Prints the oras pull arguments for REF. A plain manifest pulls as is. An image
 # index (native overlays, e.g. cl-stack-ssl) cannot be pulled whole — its
-# platform manifests repeat layer names — so pull this runner's platform
-# manifest, or the generic (platform-less) manifest when the index has none.
+# platform manifests repeat layer names — so pull PLATFORM's manifest (the
+# Lisp's, see choose_platform), or the generic (platform-less) manifest when
+# the index has none.
 pull_args() {
   local ref="$1" json
   json="$(fetch_manifest "${ref}")" || { printf '%s' "${ref}"; return 0; }
@@ -204,10 +272,13 @@ plats = {"%s/%s" % (m["platform"]["os"], m["platform"]["architecture"])
 if want in plats:
     print("--platform", want, ref)
 else:
+    if plats:
+        sys.stderr.write("  %s has no %s overlay (it has %s): its native libraries come from the system\n"
+                         % (ref, want, ", ".join(sorted(plats))))
     generic = [m["digest"] for m in d["manifests"] if not m.get("platform")]
     base = ref.rsplit(":", 1)[0] if "@" not in ref else ref.split("@", 1)[0]
     print(base + "@" + generic[0] if generic else ref)
-' "${ref}" "$(runner_platform)" | tr -d '\r'
+' "${ref}" "${PLATFORM}" | tr -d '\r'
 }
 
 pull_extract() {
@@ -342,61 +413,70 @@ pull_system_tree() {
   done
 }
 
-# --- main ---
-command -v oras >/dev/null 2>&1 || die "oras not on PATH"
-oras_login
+main() {
+  command -v oras >/dev/null 2>&1 || die "oras not on PATH"
+  oras_login
 
-log "Resolving ${IMAGE}:${VERSION}"
-resolve_system "${IMAGE}" "${VERSION}" || die "failed to resolve ${IMAGE}:${VERSION}"
-CLIENT_VER="${RESOLVED_VER}"
-CLIENT_REF="${RESOLVED_REF}"
-log "Resolved cl-repository-client → ${CLIENT_VER} (${CLIENT_REF})"
+  choose_platform
+  log "Native overlays for ${PLATFORM} (from ${PLATFORM_FROM})"
 
-rm -rf "${DEST}"
-mkdir -p "${DEST}"
-pull_extract "${CLIENT_REF}" "${DEST}"
+  log "Resolving ${IMAGE}:${VERSION}"
+  resolve_system "${IMAGE}" "${VERSION}" || die "failed to resolve ${IMAGE}:${VERSION}"
+  CLIENT_VER="${RESOLVED_VER}"
+  CLIENT_REF="${RESOLVED_REF}"
+  log "Resolved cl-repository-client → ${CLIENT_VER} (${CLIENT_REF})"
 
-CLIENT_DIR="$(find_client_dir "${DEST}")" \
-  || die "cl-repository-client.asd not found after oras pull into ${DEST}"
+  rm -rf "${DEST}"
+  mkdir -p "${DEST}"
+  pull_extract "${CLIENT_REF}" "${DEST}"
 
-if [[ "${PULL_DEPS}" == "true" || "${PULL_DEPS}" == "1" ]]; then
-  QLFILE="${CLIENT_DIR}/qlfile"
-  if [[ -f "${QLFILE}" ]]; then
-    log "Pulling client bootstrap deps from OCI (${SYSTEMS_NS})"
-    seeds=()
-    while IFS= read -r s; do
-      s="$(nocr "${s}")"
-      [[ -n "${s}" ]] && seeds+=("${s}")
-    done < <(qlfile_seeds "${QLFILE}")
-    pull_system_tree "${DEST}" "${seeds[@]}"
-  else
-    log "No qlfile in extracted client; skipping dep pull"
+  CLIENT_DIR="$(find_client_dir "${DEST}")" \
+    || die "cl-repository-client.asd not found after oras pull into ${DEST}"
+
+  if [[ "${PULL_DEPS}" == "true" || "${PULL_DEPS}" == "1" ]]; then
+    QLFILE="${CLIENT_DIR}/qlfile"
+    if [[ -f "${QLFILE}" ]]; then
+      log "Pulling client bootstrap deps from OCI (${SYSTEMS_NS})"
+      seeds=()
+      while IFS= read -r s; do
+        s="$(nocr "${s}")"
+        [[ -n "${s}" ]] && seeds+=("${s}")
+      done < <(qlfile_seeds "${QLFILE}")
+      pull_system_tree "${DEST}" "${seeds[@]}"
+    else
+      log "No qlfile in extracted client; skipping dep pull"
+    fi
   fi
-fi
 
-if command -v cygpath >/dev/null 2>&1; then
-  # SBCL/ASDF on Windows wants D:/…, not the MSYS /d/… mount used by tar.
-  CLIENT_DIR="$(cygpath -m "${CLIENT_DIR}")"
-  DEST="$(cygpath -m "${DEST}")"
-  WORKSPACE="$(cygpath -m "${WORKSPACE}")"
-fi
+  if command -v cygpath >/dev/null 2>&1; then
+    # SBCL/ASDF on Windows wants D:/…, not the MSYS /d/… mount used by tar.
+    CLIENT_DIR="$(cygpath -m "${CLIENT_DIR}")"
+    DEST="$(cygpath -m "${DEST}")"
+    WORKSPACE="$(cygpath -m "${WORKSPACE}")"
+  fi
 
-if [[ -n "${GITHUB_ENV:-}" ]]; then
-  {
-    printf 'CL_REPOSITORY_CLIENT_DIR=%s\n' "${CLIENT_DIR}"
-    printf 'CL_REPOSITORY_CLIENT_VERSION=%s\n' "${CLIENT_VER}"
-    printf 'CL_REPOSITORY_DEST=%s\n' "${DEST}"
-  } >> "${GITHUB_ENV}"
-fi
+  if [[ -n "${GITHUB_ENV:-}" ]]; then
+    {
+      printf 'CL_REPOSITORY_CLIENT_DIR=%s\n' "${CLIENT_DIR}"
+      printf 'CL_REPOSITORY_CLIENT_VERSION=%s\n' "${CLIENT_VER}"
+      printf 'CL_REPOSITORY_DEST=%s\n' "${DEST}"
+    } >> "${GITHUB_ENV}"
+  fi
 
-if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  {
-    printf 'client-dir=%s\n' "${CLIENT_DIR}"
-    printf 'client-version=%s\n' "${CLIENT_VER}"
-    printf 'dest=%s\n' "${DEST}"
-  } >> "${GITHUB_OUTPUT}"
-fi
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    {
+      printf 'client-dir=%s\n' "${CLIENT_DIR}"
+      printf 'client-version=%s\n' "${CLIENT_VER}"
+      printf 'dest=%s\n' "${DEST}"
+    } >> "${GITHUB_OUTPUT}"
+  fi
 
-log "client-dir=${CLIENT_DIR}"
-log "client-version=${CLIENT_VER}"
-log "dest=${DEST}"
+  log "client-dir=${CLIENT_DIR}"
+  log "client-version=${CLIENT_VER}"
+  log "dest=${DEST}"
+}
+
+# Sourced (tests/setup-client/platform-test.sh): the functions only.
+if [[ "${BASH_SOURCE[0]:-${0}}" == "${0}" ]]; then
+  main "$@"
+fi

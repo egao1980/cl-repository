@@ -19,7 +19,13 @@
 #
 # Env: CL_REPOSITORY_DEST (client dir), CL_REPO_BIN_DIR (where `cl-repo` goes),
 #      CL_REPOSITORY_CLIENT_VERSION (OCI tag, default latest),
-#      CL_REPOSITORY_REF (git ref of setup-client.sh when piped, default main).
+#      CL_REPOSITORY_REF (git ref of setup-client.sh when piped, default main),
+#      CL_REPOSITORY_PLATFORM (os/arch of the native overlays, e.g. darwin/amd64).
+#
+# Native libraries (OpenSSL, libuv) are for the Lisp that runs `cl-repo`,
+# Roswell's default one: setup-client.sh asks it for its platform. An x86_64
+# Lisp on Apple Silicon (ccl-bin, under Rosetta) gets darwin/amd64 ones, not
+# arm64 ones (#301). `ros use ccl-bin` before this script for a CCL cl-repo.
 set -euo pipefail
 
 DEST="${CL_REPOSITORY_DEST:-$HOME/.cl-repository-client}"
@@ -125,7 +131,9 @@ check_client() {
 }
 
 echo "Installing the cl-repository client into $DEST (building in $release)"
-(cd "$work" && CL_REPOSITORY_DEST="$release" bash "$setup") \
+# The `cl-repo` command runs Roswell's default Lisp, so setup-client.sh asks
+# that one: CL_REPOSITORY_LISP (another Lisp) does not apply here.
+(cd "$work" && env -u CL_REPOSITORY_LISP CL_REPOSITORY_DEST="$release" bash "$setup") \
   || die "installing the client failed; $DEST is unchanged"
 
 echo "Checking the new client"

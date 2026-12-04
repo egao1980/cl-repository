@@ -37,7 +37,7 @@ qlot を使っている場合、`cl-repo` も「プロジェクト単位で依�
 
 `install.sh` はクライアントを `~/.cl-repository-client`、コマンドを `~/.local/bin/cl-repo` に入れる。もう一度実行するとアップグレードする。`~/.cl-repository-client` は `~/.cl-repository-client.releases/` の下のリリースディレクトリへのシンボリックリンク。アップグレードは新しいクライアントを新しいリリースディレクトリに作り、`cl-repo --version` で確かめてから、1 回の rename でシンボリックリンクをそこに向ける。各 `cl-repo` は起動時のリリースディレクトリから動くので、アップグレード中に動いているコマンドは自分のクライアントを使い続け、失敗したアップグレードは古いクライアントを残す。直前のリリースは残り、それより古いものは 1 時間変更がなければ削除される。
 
-`install.sh` は `CL_REPOSITORY_DEST`（クライアントのディレクトリ、絶対パス）、`CL_REPO_BIN_DIR`（`cl-repo` を置く場所）、`CL_REPOSITORY_CLIENT_VERSION`（OCI タグ、既定は `latest`）、`CL_REPOSITORY_REF`（パイプで実行したときの `setup-client.sh` の git ref、既定は `main`）を読む。
+`install.sh` は `CL_REPOSITORY_DEST`（クライアントのディレクトリ、絶対パス）、`CL_REPO_BIN_DIR`（`cl-repo` を置く場所）、`CL_REPOSITORY_CLIENT_VERSION`（OCI タグ、既定は `latest`）、`CL_REPOSITORY_REF`（パイプで実行したときの `setup-client.sh` の git ref、既定は `main`）、`CL_REPOSITORY_PLATFORM`（`darwin/amd64` のような `os/arch`。入れるネイティブライブラリのプラットフォーム）を読む。既定のネイティブライブラリは、`cl-repo` を実行する Roswell の既定の Lisp 用のものである。
 
 クライアントのビルドは stdout に何も書かない。stdout はコマンドの出力だけで、アップグレード後の最初の実行（クライアントをコンパイルする）でも `V=$(cl-repo --version)` はバージョンの行を受け取る。コンパイラの出力は表示しない。`CL_REPO_VERBOSE=1` で stderr に出し、ビルドが失敗したときはエラーの前に stderr に出す。cl-repo 自身の警告と、ロード中のライブラリの警告はこれまでどおり stderr に出る。
 
@@ -62,7 +62,7 @@ oras pull $IMAGE:$V -o /tmp/cl-repo-pull
 mkdir -p ~/cl-repo-src && tar -xzf /tmp/cl-repo-pull/cl-oci-$V.tar.gz -C ~/cl-repo-src
 ```
 
-**依存も含めたクライアント。** `install.sh` と CI の action が実行する `setup-client.sh` が `oras` の pull を行う。クライアント、続いて `qlfile` の各パッケージとその依存を取り、ネイティブ overlay があるパッケージはこのマシン用のものも取る。bash、`oras`、python3 が必要。最初に `CL_REPOSITORY_DEST` を空にするので、専用のディレクトリを指定する。
+**依存も含めたクライアント。** `install.sh` と CI の action が実行する `setup-client.sh` が `oras` の pull を行う。クライアント、続いて `qlfile` の各パッケージとその依存を取り、ネイティブ overlay があるパッケージは、クライアントを読み込む Lisp 用のものも取る。スクリプトはその Lisp にプラットフォーム（`*features*`）を尋ねる。対象は Roswell の既定の Lisp か、`CL_REPOSITORY_LISP` が指す Lisp（`ccl-bin`）である。`CL_REPOSITORY_PLATFORM=os/arch` を指定すると尋ねずにそれを使う。そのプラットフォーム用の overlay がないパッケージはネイティブライブラリなしで入り、スクリプトがそれを表示する。その場合ライブラリはシステムのものを使う。bash、`oras`、python3 が必要。最初に `CL_REPOSITORY_DEST` を空にするので、専用のディレクトリを指定する。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/.github/actions/setup-client/setup-client.sh -o setup-client.sh
@@ -132,11 +132,13 @@ CLI そのものも CCL で動く: `ros -L ccl-bin +Q -- $CL_REPOSITORY_DEST/cl-
 
 最初のロードではクライアントと依存を CCL でコンパイルするので数分かかる。ネイティブライブラリが読み込めないとき、クライアントは非同期 HTTP バックエンドが使えないと警告し、代わりに dexador を使う。
 
-**Apple Silicon。** そこでの Roswell の `ccl-bin` は Rosetta で動く x86_64 ビルドである。`setup-client.sh` は `uname -m`（arm64）に合わせてネイティブ overlay を選ぶが、x86_64 の CCL はそれを読み込めない（`incompatible architecture`）。代わりにスクリプトを x86_64 で実行すると、クライアントは arm64 のライブラリを取らず、システムの OpenSSL を使う（[#301](https://github.com/egao1980/cl-repository/issues/301)）。
+**Apple Silicon。** そこでの Roswell の `ccl-bin` は Rosetta で動く x86_64 ビルドで、x86_64 のネイティブライブラリが必要である。0.27.75 より前の `setup-client.sh` は `uname -m`（arm64）でそれを選んだため、CCL はクライアントを読み込めなかった（`incompatible architecture`、[#301](https://github.com/egao1980/cl-repository/issues/301)）。0.27.75 で修正済み：スクリプトは Lisp に尋ねるので、CCL を指定してそのまま実行する。
 
 ```sh
-CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V arch -x86_64 bash setup-client.sh
+CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V CL_REPOSITORY_LISP=ccl-bin bash setup-client.sh
 ```
+
+OpenSSL と libuv のパッケージにはまだ darwin/amd64 の overlay がないので、この CCL はシステムの OpenSSL と dexador バックエンドを使う。
 
 ## コマンド
 
@@ -350,5 +352,6 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_FULL_RESCAN` | 何か値を設定すると、0.27.74 より前と同じく、インストールのたびにストア全体を走査する（既定ではインストールした新しいディレクトリだけを登録する） |
 | `XDG_DATA_HOME`、`XDG_CACHE_HOME` | ストアとキャッシュの場所 |
 | `CL_REPOSITORY_DEST`、`CL_REPO_BIN_DIR`、`CL_REPOSITORY_CLIENT_VERSION`、`CL_REPOSITORY_REF` | `install.sh`（[クライアントのインストール](#クライアントのインストール)） |
+| `CL_REPOSITORY_PLATFORM`、`CL_REPOSITORY_LISP` | `setup-client.sh`：ネイティブ overlay のプラットフォーム、またはそれを尋ねる Roswell の Lisp（[oras でクライアントを入れる](#oras-でクライアントを入れる)） |
 
 `ci` アクションは独自の変数（`CL_REPO_CI_PHASE`、`CL_REPO_SYSTEM`、`CL_REPO_CI_WITH` など）を読みます。[`.github/actions/ci`](../.github/actions/ci/) を参照してください。

@@ -19,7 +19,8 @@
   (:import-from :cl-oci/serialization #:from-json)
   (:import-from :cl-oci/annotations #:+ann-title+ #:+ann-version+ #:+cl-alias-for+)
   (:import-from :yason)
-  (:import-from :cl-repository-client/platform-resolver #:resolve-manifests)
+  (:import-from :cl-repository-client/platform-resolver
+                #:resolve-manifests #:index-platforms #:missing-platform-overlay)
   (:import-from :cl-repository-client/integrity #:record-file-manifest)
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file)
   (:export #:install-system
@@ -450,6 +451,11 @@
       (when config
         (setf dropped (drop-stale-provides-links name (config-provides config)))
         (create-provides-symlinks name (config-provides config)))
+      (let ((missing (missing-platform-overlay index overlay-descs)))
+        (when missing
+          (msg "~&; cl-repo: ~a ~a has no overlay for ~a (it has ~{~a~^, ~}): ~
+                its native libraries come from the system~%"
+               name version missing (index-platforms index))))
       (msg "~&Installed ~a ~a to ~a~%" name version install-dir)
       (make-install-result :path install-dir
                            :name name

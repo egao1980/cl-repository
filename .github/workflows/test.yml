@@ -145,6 +145,10 @@ jobs:
 
       - uses: ./.github/actions/setup-roswell
 
+      - name: setup-client platform choice (#301)
+        shell: bash
+        run: bash tests/setup-client/platform-test.sh
+
       - name: Setup cl-repository-client from OCI
         id: cl-repo
         uses: ./.github/actions/setup-client
