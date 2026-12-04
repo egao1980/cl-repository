@@ -6,6 +6,8 @@
 
 - [Зачем cl-repo](#зачем-cl-repo)
 - [Установка клиента](#установка-клиента)
+- [Клиент через oras](#клиент-через-oras)
+- [Другие Lisp: CCL](#другие-lisp-ccl)
 - [Команды](#команды)
 - [Проекты](#проекты)
 - [Sync и хранилище](#sync-и-хранилище)
@@ -40,6 +42,101 @@ Quicklisp отлично подходит для старта с библиот�
 Сборка клиента ничего не печатает в stdout, где только вывод команды: `V=$(cl-repo --version)` получает строку версии и при первом запуске после обновления, который компилирует клиент. Вывод компилятора не показывается. `CL_REPO_VERBOSE=1` направляет его в stderr, а неудачная сборка выводит его в stderr перед ошибкой. Предупреждения самого cl-repo и библиотеки во время её загрузки по-прежнему идут в stderr.
 
 Команда `cl-repo` запускает SBCL с кучей 4096 MB, как `sbcl-dynamic-space-mb` в CI (SBCL на macOS по умолчанию берёт 1 GB, и холодная компиляция большого набора тестов может её исчерпать). Тестовый образ получает тот же размер. `CL_REPO_DYNAMIC_SPACE_MB=<MB>` задаёт другой размер; пустое значение или `0` оставляет его Roswell и SBCL.
+
+## Клиент через oras
+
+Клиент — обычный OCI-образ, поэтому `oras` может скачать его без `install.sh`: чтобы закрепить версию, положить клиент в свой каталог или загрузить его в свой Lisp.
+
+**Образ.** `ghcr.io/egao1980/cl-repository/cl-repository-client` — публичный пакет, для pull вход не нужен. У каждого релиза есть тег с номером версии. `latest` — маленький якорь без файлов; его аннотация `org.opencontainers.image.version` называет новейший релиз. Релиз — это image index с одним манифестом для всех платформ и одним слоем, `cl-oci-<version>.tar.gz`. Слой распаковывается в `cl-oci-<version>/`: там `.asd` и исходники `cl-oci`, `cl-oci-client`, `cl-repository-client`, `cl-repository-packager` и `cl-repository-ql-exporter`, лаунчер в `roswell/` и `qlfile` со списком зависимостей клиента. Самих зависимостей (около 50 пакетов) в образе нет. Это отдельные пакеты в `ghcr.io/egao1980/cl-systems`.
+
+```sh
+IMAGE=ghcr.io/egao1980/cl-repository/cl-repository-client
+oras repo tags $IMAGE                                                  # все релизы и latest
+V=$(oras repo tags $IMAGE | grep -v '^latest$' | sort -V | tail -1)   # новейший релиз (0.27.73 на момент написания)
+```
+
+**Только исходники клиента.** `oras pull` тега релиза сохраняет слой файлом; распакуйте его куда угодно. Pull тега `latest` ничего не сохраняет: у якоря нет слоёв.
+
+```sh
+oras pull $IMAGE:$V -o /tmp/cl-repo-pull
+mkdir -p ~/cl-repo-src && tar -xzf /tmp/cl-repo-pull/cl-oci-$V.tar.gz -C ~/cl-repo-src
+```
+
+**Клиент с зависимостями.** `setup-client.sh`, скрипт, который запускают `install.sh` и CI-actions, делает pull через `oras`: клиент, затем каждый пакет из его `qlfile` с зависимостями, а для пакетов с нативным overlay — overlay этой машины. Нужны bash, `oras` и python3. Сначала скрипт очищает `CL_REPOSITORY_DEST`, поэтому дайте ему отдельный каталог.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/.github/actions/setup-client/setup-client.sh -o setup-client.sh
+CL_REPOSITORY_DEST=$HOME/cl-repo-client CL_REPOSITORY_CLIENT_VERSION=$V bash setup-client.sh
+```
+
+После этого в `~/cl-repo-client` лежат `cl-oci-$V/` и по каталогу `NAME-VERSION/` на каждую зависимость. Тот же скрипт есть в исходниках клиента, в `.github/actions/setup-client/`. Для обновления запустите его снова с новой версией.
+
+**Команда.** Лаунчер клиента, `roswell/cl-repo`, запускает CLI на Lisp, который в Roswell стоит по умолчанию, так же как `cl-repo`, который пишет `install.sh`. В tar-файле у него нет права на выполнение, поэтому запускайте его через `sh`:
+
+```sh
+export CL_REPOSITORY_DEST=$HOME/cl-repo-client
+sh $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo --version
+sh $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo sync
+```
+
+**Из Lisp.** Добавьте каталог в source registry ASDF и загрузите `cl-repository-client`; его пакет называется `cl-repo`. Пишите формы отдельными формами верхнего уровня: пакет `cl-repo` появляется только после загрузки клиента.
+
+```lisp
+(require "asdf")
+(asdf:initialize-source-registry
+ `(:source-registry (:tree ,(namestring (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")))
+                    :ignore-inherited-configuration))
+(asdf:load-system "cl-repository-client")
+(cl-repo:ensure-default-registry)           ; ghcr.io / egao1980/cl-systems
+(cl-repo:cmd-install "alexandria")          ; в хранилище, как `cl-repo install alexandria`
+(cl-repo:configure-asdf-source-registry)    ; теперь ASDF видит хранилище
+(asdf:load-system "alexandria")
+```
+
+Для проекта `(cl-repo:cmd-sync :directory #p"/path/to/project/")` делает то же, что `cl-repo sync` в его каталоге: ставит зависимости, пишет `cl-repo.lock` и добавляет проект и зависимости в source registry, так что дальше работает `(asdf:load-system "my-project")`. Пакеты попадают в хранилище (`$XDG_DATA_HOME/cl-repository/systems/`), как и при `install.sh`.
+
+## Другие Lisp: CCL
+
+Кроме SBCL, CI cl-repo проверяет CCL, ECL и ABCL ([ci.ru.md](ci.ru.md#другие-реализации)). Здесь используется Clozure CL (CCL) из Roswell (`ros install ccl-bin`); для ECL или ABCL подставьте их имена в Roswell (`ecl`, `abcl-bin`).
+
+**Проект на CCL, клиент на SBCL.** Самый простой способ. `cl-repo ros` делает sync, затем запускает указанный Lisp с source registry проекта, а `-L ccl-bin` делает этим Lisp CCL:
+
+```sh
+cl-repo ros -L ccl-bin -e '(asdf:load-system "my-project")' -q
+```
+
+**Клиент в CCL.** Поставьте клиент [через oras](#клиент-через-oras) и загрузите его в CCL формами из «Из Lisp». В скрипте сделайте так, чтобы ошибка завершала процесс: отладчик CCL ждёт ввода, и скрипт без терминала может простоять в нём часами. Например, `sync.lisp`:
+
+```lisp
+(require "asdf")
+(setf *debugger-hook*
+      (lambda (condition hook)
+        (declare (ignore hook))
+        (format *error-output* "~&ERROR: ~a~%" condition)
+        (uiop:quit 1)))
+(asdf:initialize-source-registry
+ `(:source-registry (:tree ,(namestring (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")))
+                    :ignore-inherited-configuration))
+(asdf:load-system "cl-repository-client")
+(cl-repo:cmd-sync :directory (uiop:getcwd))
+(asdf:load-system "my-project")
+(uiop:quit 0)
+```
+
+```sh
+cd my-project
+CL_REPOSITORY_DEST=$HOME/cl-repo-client ros -L ccl-bin +Q -l sync.lisp -q </dev/null
+```
+
+Сам CLI тоже работает в CCL: `ros -L ccl-bin +Q -- $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo.ros sync`. Лаунчер `roswell/cl-repo` и `cl-repo`, который пишет `install.sh`, всегда берут Lisp, который в Roswell стоит по умолчанию; `ros use ccl-bin` делает CCL умолчанием для всех команд `ros`.
+
+Первая загрузка компилирует клиент и его зависимости в CCL и занимает несколько минут. Если нативные библиотеки клиента не загружаются, он предупреждает, что асинхронный HTTP-бэкенд недоступен, и использует dexador.
+
+**Apple Silicon.** Там `ccl-bin` из Roswell — сборка x86_64, которая работает через Rosetta. `setup-client.sh` выбирает нативные overlay по `uname -m`, то есть arm64, а CCL под x86_64 их загрузить не может (`incompatible architecture`). Запустите скрипт как x86_64: тогда клиент не получит библиотек arm64 и будет использовать системный OpenSSL ([#301](https://github.com/egao1980/cl-repository/issues/301)):
+
+```sh
+CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V arch -x86_64 bash setup-client.sh
+```
 
 ## Команды
 
