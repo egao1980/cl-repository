@@ -101,7 +101,10 @@
                  (load-digest-cache)
                  (record-installed-digest (install-result-index-digest result)
                                           (install-result-path result)))
-               (note-installed-system result)))))))))
+               (note-installed-system result))))))
+     ;; an equal-depth tie between two packages is settled by a full scan
+     (unless *dry-run*
+       (settle-source-registry)))))
 
 (defun explicit-tag-p (reference)
   "True when REFERENCE names a tag or digest after its last path segment."

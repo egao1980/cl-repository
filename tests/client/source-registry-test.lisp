@@ -78,9 +78,17 @@
     (with-stubs ((note-installed-system
                   (lambda (result)
                     (prog1 (funcall note result)
-                      ;; before the batch ends: the next install has not started
+                      ;; before the batch ends: the next install has not started.
+                      ;; Inside an ASDF session (the test-op running this
+                      ;; suite) FIND-SYSTEM remembers the NIL of a lookup
+                      ;; before the install; ENSURE-SYSTEM-DEPENDENCIES clears
+                      ;; its targets for that reason, and so does this check.
                       (let ((name (install-result-name result)))
-                        (push (cons name (and (asdf:find-system name nil) t)) found)))))
+                        (asdf:clear-system name)
+                        (push (cons name (and (registry-search name)
+                                              (asdf:find-system name nil)
+                                              t))
+                              found)))))
                  (asdf:initialize-source-registry
                   (lambda (&rest args)
                     (incf scans)
