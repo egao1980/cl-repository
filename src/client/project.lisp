@@ -23,7 +23,7 @@
                 #:lockfile-closure-gap #:lockfile-policy-gap #:lockfile-reproduction-gap
                 #:install-lockfile-entries #:lockfile-tag-moved
                 #:closure-line-conflicts #:line-conflict-package #:describe-line-conflict
-                #:lockfile-line-gap #:mixed-package-lines)
+                #:lockfile-line-gap #:mixed-package-lines #:repair-stale-line-trees)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form
                 #:quiet-deps-form)
@@ -864,31 +864,46 @@ install tree, since the project's .asd is read in this image."
 
 (defun settle-package-lines (dir system)
   "After SYNC-RESOLVING: when the closure mixes package lines
-   (CLOSURE-LINE-CONFLICTS), each stale carrier gives way. It leaves the
-   locked versions (*LOCKED-VERSIONS*) and the walk resolves it again, to
-   the newest published version as any package the lock does not hold
-   (#167), as a lock entry below a floor gives way (#196). A sql-orm lock
-   pinned sql-backend-postgres 0.1.0, which bundles sql-protocol 0.1.0, and
-   kept it next to sql-protocol 0.2.0 (#222). What still mixes after that
-   signals MIXED-PACKAGE-LINES; CONTINUE writes the lock anyway."
-  (flet ((conflicts ()
-           (closure-line-conflicts (project-closure dir system)
-                                   :locked cl-repository-client/asdf-integration:*locked-versions*)))
+   (CLOSURE-LINE-CONFLICTS), the installed tree of each stale carrier is
+   pulled again first when its registry now serves another image of the
+   tag, or it records none (REPAIR-STALE-LINE-TREES, #283): a tree from
+   before a tag was pushed again keeps .asd files the new image dropped.
+   What still mixes gives way: each stale carrier leaves the locked
+   versions (*LOCKED-VERSIONS*) and the walk resolves it again, to the
+   newest published version as any package the lock does not hold (#167),
+   as a lock entry below a floor gives way (#196). A sql-orm lock pinned
+   sql-backend-postgres 0.1.0, which bundles sql-protocol 0.1.0, and kept
+   it next to sql-protocol 0.2.0 (#222). What still mixes after that, with
+   the new carriers' trees repaired too, signals MIXED-PACKAGE-LINES;
+   CONTINUE writes the lock anyway."
+  (labels ((conflicts ()
+             (closure-line-conflicts (project-closure dir system)
+                                     :locked cl-repository-client/asdf-integration:*locked-versions*))
+           (repaired (conflicts)
+             ;; → the conflicts left once the stale trees are pulled again
+             (cond ((repair-stale-line-trees conflicts)
+                    (configure-asdf-source-registry)
+                    (conflicts))
+                   (t conflicts))))
     (let ((conflicts (conflicts)))
       (when conflicts
-        (let ((stale (remove-duplicates (mapcar #'line-conflict-package conflicts)
-                                        :test #'string=)))
-          (msg "~&; cl-repo: ~{~a~^; ~}; resolving ~{~a~^, ~} again~%"
-               (mapcar #'describe-line-conflict conflicts) stale)
-          (setf cl-repository-client/asdf-integration:*locked-versions*
-                (remove-if (lambda (locked) (member (car locked) stale :test #'string-equal))
-                           cl-repository-client/asdf-integration:*locked-versions*))
-          (configure-asdf-source-registry)
-          (sync-resolving dir system)
-          (let ((left (conflicts)))
-            (when left
-              (cerror "Write cl-repo.lock with these package lines anyway."
-                      'mixed-package-lines :conflicts left))))))))
+        (setf conflicts (repaired conflicts))
+        (when conflicts
+          (let ((stale (remove-duplicates (mapcar #'line-conflict-package conflicts)
+                                          :test #'string=)))
+            (msg "~&; cl-repo: ~{~a~^; ~}; resolving ~{~a~^, ~} again~%"
+                 (mapcar #'describe-line-conflict conflicts) stale)
+            (setf cl-repository-client/asdf-integration:*locked-versions*
+                  (remove-if (lambda (locked) (member (car locked) stale :test #'string-equal))
+                             cl-repository-client/asdf-integration:*locked-versions*))
+            (configure-asdf-source-registry)
+            (sync-resolving dir system)
+            (let ((left (conflicts)))
+              (when left
+                (setf left (repaired left)))
+              (when left
+                (cerror "Write cl-repo.lock with these package lines anyway."
+                        'mixed-package-lines :conflicts left)))))))))
 
 (defun write-project-lock (dir system installs)
   "Write DIR's cl-repo.lock: the packages the project's dependency closure is

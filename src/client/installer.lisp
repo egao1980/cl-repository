@@ -23,6 +23,11 @@
   (:import-from :cl-repository-client/integrity #:record-file-manifest)
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file)
   (:export #:install-system
+           #:*replace-install*
+           #:replaced-root
+           #:staging-root
+           #:install-swap-failed
+           #:install-swap-failed-directory
            #:install-result
            #:make-install-result
            #:install-result-path
@@ -107,19 +112,114 @@
                        :direction :output :if-exists :supersede :external-format :utf-8)
     (write-string digest out)))
 
-(defun clear-stale-install (dir index-digest)
-  "Empty the install directory DIR when it records another index digest than
-   INDEX-DIGEST: extraction only overwrites, so files the new image dropped
-   (xml-backend-native.asd) stayed and loaded (#226). Only a directory under
-   the systems root is touched."
-  (let ((have (and index-digest (uiop:directory-exists-p dir) (installed-index-digest dir))))
-    (when (and have (not (equal have index-digest))
-               (uiop:subpathp (uiop:ensure-directory-pathname dir)
-                              (uiop:ensure-directory-pathname (systems-root))))
-      (msg "~&; cl-repo: ~a holds ~a, not ~a; installing it again~%" dir have index-digest)
-      (uiop:delete-directory-tree (uiop:ensure-directory-pathname dir)
-                                  :validate (lambda (p) (uiop:subpathp p (systems-root)))
-                                  :if-does-not-exist :ignore))))
+;;; #283: a tree that is not the image of its tag any more is installed
+;;; again beside the old one and swapped in. Emptying it in place (#226)
+;;; pulled files out from under a process that had loaded it, and a tree
+;;; that records no digest (installed before 0.27.56) was never repaired:
+;;; cffi 0.24.1 kept a cffi-grovel.asd the current image no longer has.
+;;; The new tree is extracted under staging/, outside the systems :tree, so
+;;; no ASDF scan sees it half written; the old one is renamed to
+;;; replaced/NAME/VERSION-STAMP/ and the new one into its place, two
+;;; renames on one file system. Files a process has open stay readable,
+;;; mapped libraries stay mapped; `cl-repo prune` removes the old tree.
+
+(defvar *replace-install* nil
+  "True while a stale tree is repaired (REPAIR-INSTALLED-TREE): an install
+   over an existing directory goes through a fresh sibling even when the
+   directory records no digest, or the one being installed.")
+
+(defun store-directory (leaf)
+  "LEAF/ beside the systems root, as .../cl-repository/replaced/: outside
+   the systems :tree, so no ASDF scan finds its .asd files."
+  (merge-pathnames (format nil "~a/" leaf)
+                   (uiop:pathname-parent-directory-pathname
+                    (uiop:ensure-directory-pathname (systems-root)))))
+
+(defun replaced-root ()
+  "Where replaced install trees wait for `cl-repo prune`."
+  (store-directory "replaced"))
+
+(defun staging-root ()
+  "Where a replacing install extracts before it is swapped in."
+  (store-directory "staging"))
+
+(defun install-stamp ()
+  "A name part no two installs share: UTC time and a random suffix."
+  (multiple-value-bind (s mi h d mo y) (decode-universal-time (get-universal-time) 0)
+    (format nil "~4,'0d~2,'0d~2,'0dT~2,'0d~2,'0d~2,'0dZ-~36r"
+            y mo d h mi s (random (expt 36 4) (make-random-state t)))))
+
+(defun replace-install-p (dir index-digest)
+  "True when an install of INDEX-DIGEST into DIR goes through a fresh
+   sibling: DIR exists and records another digest, or *REPLACE-INSTALL*."
+  (and (uiop:directory-exists-p dir)
+       (or *replace-install*
+           (let ((have (installed-index-digest dir)))
+             (and have index-digest (not (equal have index-digest)))))))
+
+(define-condition install-swap-failed (error)
+  ((directory :initarg :directory :reader install-swap-failed-directory)
+   (cause :initarg :cause :reader install-swap-failed-cause))
+  (:documentation
+   "The fresh tree of a replacing install could not be put in place of the
+    old one. The old tree stays where it was.")
+  (:report (lambda (c s)
+             (format s "cl-repo: could not replace ~a with a fresh install: ~a"
+                     (uiop:native-namestring (install-swap-failed-directory c))
+                     (install-swap-failed-cause c)))))
+
+(defun rename-directory (from to)
+  (rename-file (uiop:ensure-directory-pathname from) (uiop:ensure-directory-pathname to)))
+
+(defun swap-install-directory (staging dir name version)
+  "Put the tree STAGING in place of DIR, the install directory of NAME
+   VERSION. DIR is moved to replaced/NAME/VERSION-STAMP/ first and kept
+   there. When STAGING cannot follow it, DIR is moved back and
+   INSTALL-SWAP-FAILED is signalled. → where the old tree went."
+  (let ((aside (merge-pathnames (format nil "~a/~a-~a/" name version (install-stamp))
+                                (replaced-root))))
+    (ensure-directories-exist (uiop:pathname-parent-directory-pathname aside))
+    (handler-case (rename-directory dir aside)
+      (error (e) (error 'install-swap-failed :directory dir :cause e)))
+    (handler-case (rename-directory staging dir)
+      (error (e)
+        (handler-case (rename-directory aside dir)
+          (error (back)
+            (msg "~&; cl-repo: could not move ~a back to ~a: ~a~%"
+                 (uiop:native-namestring aside) (uiop:native-namestring dir) back)))
+        (error 'install-swap-failed :directory dir :cause e)))
+    aside))
+
+(defun call-with-install-directory (name version index-digest fn)
+  "Call FN with the directory to extract NAME VERSION (from INDEX-DIGEST)
+   into; when FN returns, the tree is the install directory of NAME VERSION.
+   That is the install directory itself, unless REPLACE-INSTALL-P: then a
+   fresh directory under staging/, which gets INDEX-DIGEST recorded and is
+   swapped in (SWAP-INSTALL-DIRECTORY). A staging tree that is not swapped
+   in is deleted. → FN's values."
+  (let ((dir (system-install-path name version)))
+    (if (not (replace-install-p dir index-digest))
+        (progn (ensure-directories-exist (merge-pathnames "x" dir))
+               (funcall fn dir))
+        (let ((staging (merge-pathnames (format nil "~a-~a-~a/" name version (install-stamp))
+                                        (staging-root)))
+              (done nil))
+          (msg "~&; cl-repo: ~a holds ~:[no recorded digest~;~:*~a~]; installing ~@[~a ~]beside it~%"
+               (uiop:native-namestring dir) (installed-index-digest dir) index-digest)
+          (unwind-protect
+               (progn
+                 (ensure-directories-exist (merge-pathnames "x" staging))
+                 (multiple-value-prog1 (funcall fn staging)
+                   (when index-digest
+                     (record-installed-index-digest staging index-digest))
+                   (let ((aside (swap-install-directory staging dir name version)))
+                     (setf done t)
+                     (msg "~&; cl-repo: replaced ~a; the old tree is in ~a until cl-repo prune~%"
+                          (uiop:native-namestring dir) (uiop:native-namestring aside)))))
+            (unless done
+              (uiop:delete-directory-tree staging
+                                          :validate (lambda (p) (uiop:subpathp p (staging-root)))
+                                          :if-does-not-exist :ignore)))))))
 
 (defun installed-package (file)
   "(values package version) of the install directory systems/PACKAGE/VERSION/
@@ -287,45 +387,47 @@
       ;; A provides link systems/NAME -> systems/OTHER/ would put this install
       ;; in OTHER's directory (#124, #128).
       (claim-system-directory name)
-      (clear-stale-install install-dir index-digest)
-      (ensure-directories-exist (merge-pathnames "x" install-dir))
-      ;; Extract universal layers (strip OCICL-compatible prefix)
-      (when universal-manifest
-        (dolist (layer-desc (manifest-layers universal-manifest))
-          (let ((blob (pull-verified-blob registry repository layer-desc)))
-            (extract-layer-stripping-prefix blob install-dir strip-prefix))))
-      ;; Extract overlay layers -- skip source-role layers (already extracted
-      ;; from universal manifest above; overlays include them for OCI client compat).
-      ;; Non-source layers use the same OCICL prefix (e.g. "name-ver/native/..."),
-      ;; so strip-prefix extraction puts files in the right subdirectory.
-      (dolist (overlay-desc overlay-descs)
-        (let* ((overlay-manifest
-                 (pull-manifest registry repository
-                                (format-digest (descriptor-digest overlay-desc))))
-               (overlay-config-json
-                 (pull-verified-blob registry repository
-                                     (manifest-config overlay-manifest)))
-               (overlay-config
-                 (when overlay-config-json
-                   (from-json 'cl-system-config
-                              (babel:octets-to-string overlay-config-json :encoding :utf-8)))))
-          (dolist (layer-desc (manifest-layers overlay-manifest))
-            (let* ((layer-digest-str (format-digest (descriptor-digest layer-desc)))
-                   (role (or (when overlay-config
-                               (gethash layer-digest-str
-                                        (config-layer-roles overlay-config)))
-                             (when config
-                               (gethash layer-digest-str
-                                        (config-layer-roles config))))))
-              (unless (string= role "source")
-                (let ((blob (pull-verified-blob registry repository layer-desc)))
-                  (extract-layer-stripping-prefix blob install-dir strip-prefix)))))))
+      (call-with-install-directory
+       name version index-digest
+       (lambda (target)
+         ;; Extract universal layers (strip OCICL-compatible prefix)
+         (when universal-manifest
+           (dolist (layer-desc (manifest-layers universal-manifest))
+             (let ((blob (pull-verified-blob registry repository layer-desc)))
+               (extract-layer-stripping-prefix blob target strip-prefix))))
+         ;; Extract overlay layers -- skip source-role layers (already extracted
+         ;; from universal manifest above; overlays include them for OCI client compat).
+         ;; Non-source layers use the same OCICL prefix (e.g. "name-ver/native/..."),
+         ;; so strip-prefix extraction puts files in the right subdirectory.
+         (dolist (overlay-desc overlay-descs)
+           (let* ((overlay-manifest
+                    (pull-manifest registry repository
+                                   (format-digest (descriptor-digest overlay-desc))))
+                  (overlay-config-json
+                    (pull-verified-blob registry repository
+                                        (manifest-config overlay-manifest)))
+                  (overlay-config
+                    (when overlay-config-json
+                      (from-json 'cl-system-config
+                                 (babel:octets-to-string overlay-config-json :encoding :utf-8)))))
+             (dolist (layer-desc (manifest-layers overlay-manifest))
+               (let* ((layer-digest-str (format-digest (descriptor-digest layer-desc)))
+                      (role (or (when overlay-config
+                                  (gethash layer-digest-str
+                                           (config-layer-roles overlay-config)))
+                                (when config
+                                  (gethash layer-digest-str
+                                           (config-layer-roles config))))))
+                 (unless (string= role "source")
+                   (let ((blob (pull-verified-blob registry repository layer-desc)))
+                     (extract-layer-stripping-prefix blob target strip-prefix)))))))
+         (when config
+           (drop-sibling-asds target name (config-provides config)))
+         (record-file-manifest target)))
       ;; Create symlinks for provided system names
       (when config
-        (drop-sibling-asds install-dir name (config-provides config))
         (drop-stale-provides-links name (config-provides config))
         (create-provides-symlinks name (config-provides config)))
-      (record-file-manifest install-dir)
       (msg "~&Installed ~a ~a to ~a~%" name version install-dir)
       (make-install-result :path install-dir
                            :name name
@@ -357,15 +459,16 @@
          (strip-prefix (compute-strip-prefix name (cl-oci/config:config-version config)))
          (install-dir (system-install-path name version)))
     (claim-system-directory name)
-    (clear-stale-install install-dir index-digest)
-    (ensure-directories-exist (merge-pathnames "x" install-dir))
-    (dolist (layer-desc (manifest-layers manifest))
-      (let ((blob (pull-verified-blob registry repository layer-desc)))
-        (extract-layer-stripping-prefix blob install-dir strip-prefix)))
-    (drop-sibling-asds install-dir name (config-provides config))
+    (call-with-install-directory
+     name version index-digest
+     (lambda (target)
+       (dolist (layer-desc (manifest-layers manifest))
+         (let ((blob (pull-verified-blob registry repository layer-desc)))
+           (extract-layer-stripping-prefix blob target strip-prefix)))
+       (drop-sibling-asds target name (config-provides config))
+       (record-file-manifest target)))
     (drop-stale-provides-links name (config-provides config))
     (create-provides-symlinks name (config-provides config))
-    (record-file-manifest install-dir)
     (msg "~&Installed ~a ~a to ~a~%" name version install-dir)
     (make-install-result :path install-dir
                          :name name

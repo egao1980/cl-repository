@@ -8,6 +8,10 @@
 ;;;; those versions needed, the digest cache entries for their directories,
 ;;;; and their fasls under cl-repo's fasl root.
 ;;;;
+;;;; Trees a repair swapped out (cl-repository#283) wait in replaced/ beside
+;;;; the store, so a process that had loaded them kept its files; prune
+;;;; removes them, and staging/ trees a failed install left behind a day ago.
+;;;;
 ;;;; The client's own release store (~/.cl-repository-client.releases/,
 ;;;; which install.sh prunes) is a different tree and is never touched here.
 
@@ -16,7 +20,7 @@
   (:import-from :cl-oci/runtime #:*dry-run*)
   (:import-from :cl-repository-client/installer
                 #:systems-root #:provides-link-target #:remove-directory-link
-                #:safe-path-component-p)
+                #:safe-path-component-p #:replaced-root #:staging-root)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version)
   (:import-from :cl-repository-client/lockfile
                 #:read-lockfile #:lockfile-entry-system #:lockfile-entry-version)
@@ -34,6 +38,7 @@
            #:prune-plan-links
            #:prune-plan-fasls
            #:prune-plan-kept
+           #:prune-plan-replaced
            #:pruned-version
            #:pruned-version-system
            #:pruned-version-version
@@ -131,7 +136,8 @@
   versions   ; PRUNED-VERSION list, to delete
   links      ; (link-name . package-name), provides links only they needed
   fasls      ; fasl directories of the deleted versions
-  kept)      ; alist reason -> count
+  kept       ; alist reason -> count
+  replaced)  ; PRUNED-VERSION list: replaced and abandoned staging trees
 
 (defun %leaf (dir) (car (last (pathname-directory dir))))
 
@@ -206,6 +212,30 @@
             when (uiop:directory-exists-p fasl)
               collect fasl))))
 
+(defparameter *staging-age* (* 24 60 60)
+  "Seconds after which a staging tree counts as abandoned: an install that
+   is still extracting has written it more recently.")
+
+(defun replaced-trees (&key (now (get-universal-time)))
+  "PRUNED-VERSIONs of the trees a repair moved to replaced/NAME/VERSION-STAMP/
+   (#283), and of staging/ trees older than *STAGING-AGE* (an install that
+   failed before its swap). Its version is the directory's name."
+  (append
+   (loop for pkg in (ignore-errors (uiop:subdirectories (replaced-root)))
+         for name = (%leaf pkg)
+         when (%visible-name-p name)
+           append (loop for dir in (ignore-errors (uiop:subdirectories pkg))
+                        for leaf = (%leaf dir)
+                        when (%visible-name-p leaf)
+                          collect (make-pruned-version :system name :version leaf :path dir
+                                                       :bytes (directory-bytes dir))))
+   (loop for dir in (ignore-errors (uiop:subdirectories (staging-root)))
+         for leaf = (%leaf dir)
+         for date = (ignore-errors (file-write-date dir))
+         when (and (%visible-name-p leaf) date (> (- now date) *staging-age*))
+           collect (make-pruned-version :system "staging" :version leaf :path dir
+                                        :bytes (directory-bytes dir)))))
+
 (defun prune-plan (&key (root (systems-root)) locked (client (client-release-versions)))
   "What prune would delete in the store at ROOT, a PRUNE-PLAN. LOCKED and
    CLIENT are (system . version) lists (KEEP-REASON)."
@@ -260,7 +290,8 @@
                                                         (pruned-version-version b))))))
                      :links (nreverse links)
                      :fasls (nreverse fasls)
-                     :kept (sort kept #'string< :key #'car))))
+                     :kept (sort kept #'string< :key #'car)
+                     :replaced (replaced-trees))))
 
 ;;; Deleting
 
@@ -280,6 +311,9 @@
     (dolist (v (prune-plan-versions plan))
       (push (namestring (pruned-version-path v)) paths)
       (%delete-tree (pruned-version-path v) root))
+    (dolist (v (prune-plan-replaced plan))
+      (%delete-tree (pruned-version-path v)
+                    (uiop:pathname-parent-directory-pathname root)))
     (dolist (link (prune-plan-links plan))
       (ignore-errors (remove-directory-link (car link))))
     (dolist (f (prune-plan-fasls plan))
@@ -317,6 +351,16 @@
                 (%size (reduce #'+ mine :key #'pruned-version-bytes)))))
     (dolist (link (prune-plan-links plan))
       (format stream "~&  provides link ~a -> ~a~%" (car link) (cdr link)))
+    (let ((replaced (prune-plan-replaced plan)))
+      (dolist (v replaced)
+        (format stream "~&  ~:[replaced~;abandoned~] tree ~a ~a  (~a)~%"
+                (equal (pruned-version-system v) "staging")
+                (pruned-version-system v) (pruned-version-version v)
+                (%size (pruned-version-bytes v))))
+      (when replaced
+        (format stream "~&~:[Would remove~;Removed~] ~d replaced tree~:p (~a).~%"
+                deleting (length replaced)
+                (%size (reduce #'+ replaced :key #'pruned-version-bytes)))))
     (format stream "~&~:[Would remove~;Removed~] ~d version~:p of ~d system~:p (~a)~
                     ~@[, ~d provides link~:p~]~@[, ~a of fasls~].~%"
             deleting (length versions) (length systems) (%size bytes)
@@ -324,7 +368,7 @@
             (and (plusp fasl-bytes) (%size fasl-bytes)))
     (format stream "~&Kept:~{ ~a ~(~a~)~^,~}.~%"
             (loop for (reason . n) in (prune-plan-kept plan) append (list n reason)))
-    (unless (or deleting (null versions))
+    (unless (or deleting (and (null versions) (null (prune-plan-replaced plan))))
       (format stream "~&Run cl-repo prune --delete to remove them.~%"))))
 
 (defun cmd-prune (&key delete locks (directory (uiop:getcwd)) (stream *standard-output*))

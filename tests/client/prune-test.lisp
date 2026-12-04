@@ -4,6 +4,7 @@
                 #:keep-reason #:locked-versions-in #:prune-plan #:prune-plan-versions
                 #:prune-plan-links #:prune-plan-fasls #:prune-plan-kept
                 #:pruned-version-system #:pruned-version-version #:pruned-version-bytes
+                #:prune-plan-replaced
                 #:apply-prune-plan #:cmd-prune #:*fasl-root*)
   (:import-from :cl-repository-client/digest-cache
                 #:*installed-digests* #:load-digest-cache #:save-digest-cache))
@@ -14,7 +15,7 @@
 
 (defun %tmp ()
   (uiop:ensure-directory-pathname
-   (format nil "~a/cl-repo-245-~36r/" (uiop:temporary-directory)
+   (format nil "~a/cl-repo-245-~36r/systems/" (uiop:temporary-directory)
            (random (expt 36 6) (make-random-state t)))))
 
 (defvar *installs* 0)
@@ -55,7 +56,9 @@
           (*installed-digests* (make-hash-table :test 'equal))
           (*installs* 0))
      (unwind-protect (progn (ensure-directories-exist ,root) ,@body)
-       (uiop:delete-directory-tree ,root :validate t :if-does-not-exist :ignore))))
+       ;; ROOT's parent: replaced/ and staging/ (#283) are ROOT's siblings
+       (uiop:delete-directory-tree (uiop:pathname-parent-directory-pathname ,root)
+                                   :validate t :if-does-not-exist :ignore))))
 
 (deftest-parametrize the-keep-rule
     ((version newest locked client expected)
@@ -176,3 +179,35 @@
                  (load-digest-cache)
                  (ok (null (gethash "sha256:old" *installed-digests*)))
                  (ok (gethash "sha256:new" *installed-digests*))))))))
+
+;;; #283: trees a repair swapped out wait in replaced/ for prune
+
+(deftest replaced-and-abandoned-trees-go
+  (with-store (root)
+    (%install root "cffi" "0.24.1")
+    (let* ((store (uiop:pathname-parent-directory-pathname root))
+           (aside (merge-pathnames "replaced/cffi/0.24.1-20261204T101112Z-AB12/" store))
+           (abandoned (merge-pathnames "staging/cffi-0.24.1-20261101T000000Z-CD34/" store))
+           (fresh (merge-pathnames "staging/cffi-0.24.1-20261204T101112Z-EF56/" store)))
+      (dolist (d (list aside abandoned fresh))
+        (ensure-directories-exist d)
+        (with-open-file (o (merge-pathnames "cffi-grovel.asd" d) :direction :output
+                                                                  :if-does-not-exist :create
+                                                                  :if-exists :supersede)
+          (write-string "(defsystem \"cffi-grovel\")" o)))
+      (uiop:run-program (list "touch" "-t" "202011010000" (uiop:native-namestring abandoned)))
+      (let ((plan (prune-plan :locked nil :client nil)))
+        (ok (null (prune-plan-versions plan)) "the installed version stays")
+        (ok (equal '(("cffi" "0.24.1-20261204T101112Z-AB12")
+                     ("staging" "cffi-0.24.1-20261101T000000Z-CD34"))
+                   (mapcar (lambda (v) (list (pruned-version-system v) (pruned-version-version v)))
+                           (prune-plan-replaced plan)))
+            "the replaced tree and the day-old staging tree, not the fresh one")
+        (let ((text (with-output-to-string (s) (cmd-prune :directory root :stream s))))
+          (ok (search "replaced tree cffi 0.24.1-20261204T101112Z-AB12" text) text)
+          (ok (search "Would remove 2 replaced trees" text) text))
+        (apply-prune-plan plan)
+        (ok (not (uiop:directory-exists-p aside)))
+        (ok (not (uiop:directory-exists-p abandoned)))
+        (ok (uiop:directory-exists-p fresh) "an install may still be writing it")
+        (ok (uiop:directory-exists-p (merge-pathnames "cffi/0.24.1/" root)))))))
