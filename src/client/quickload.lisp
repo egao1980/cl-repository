@@ -32,7 +32,9 @@
   (:import-from :cl-repository-client/dep-satisfy
                 #:asdf-dep-spec #:system-direct-dep-specs #:system-satisfied-p #:note-minimum
                 #:quicklisp-source-p #:asd-defsystem-form)
-  (:import-from :cl-repository-client/asdf-integration #:configure-asdf-source-registry)
+  (:import-from :cl-repository-client/asdf-integration #:configure-asdf-source-registry
+                #:note-installed-system #:settle-source-registry #:mark-source-registry-stale
+                #:registry-search)
   (:import-from :cl-repository-client/lockfile
                 #:lockfile-entry #:add-lockfile-entry)
   (:import-from :cl-repository-client/protected-systems
@@ -127,12 +129,22 @@
   "Make the registry resolve NAME to its installed VERSION. The preference
    follows *LOCKED-VERSIONS*, read from cl-repo.lock when the project was
    registered; a version installed (or found new enough) since must replace
-   the locked one, or the rescan keeps resolving the old copy."
+   the locked one, or the rescan keeps resolving the old copy. When that
+   changes which of several installed versions is preferred, the registry
+   is stale until the next full scan (MARK-SOURCE-REGISTRY-STALE)."
   (when (and name version)
-    (setf cl-repository-client/asdf-integration:*locked-versions*
-          (acons name (princ-to-string version)
-                 (remove name cl-repository-client/asdf-integration:*locked-versions*
-                         :key #'car :test #'string-equal)))))
+    (let ((old (cdr (assoc name cl-repository-client/asdf-integration:*locked-versions*
+                           :test #'string-equal)))
+          (new (princ-to-string version)))
+      (setf cl-repository-client/asdf-integration:*locked-versions*
+            (acons name new
+                   (remove name cl-repository-client/asdf-integration:*locked-versions*
+                           :key #'car :test #'string-equal)))
+      (when (and (not (equal old new))
+                 (cdr (ignore-errors
+                       (uiop:subdirectories
+                        (merge-pathnames (format nil "~a/" name) (systems-root))))))
+        (mark-source-registry-stale)))))
 
 (defun add-install-to-lockfile (result)
   "Add the system of the INSTALL-RESULT RESULT to cl-repo.lock in the current
@@ -362,22 +374,34 @@
                ;; installed and new enough, but maybe not what the registry
                ;; resolves (an older locked copy): prefer it
                (prefer-installed-version name (installed-system-version name)))
-             (unless (or (system-denied-p name)
-                         (and (not force)
-                              (system-already-installed-p name)
-                              (installed-new-enough-p name (or ver version) minimum)))
-               (let ((result (ensure-system-installed name :version (or ver version)
-                                                           :minimum minimum)))
-                 (when result
-                   (configure-asdf-source-registry)
-                   (record-lockfile-entry result)
-                   (when (install-result-index-digest result)
-                     (record-installed-digest (install-result-index-digest result)
-                                              (install-result-path result))))))))
+             (cond
+               ((system-denied-p name))
+               ((and (not force)
+                     (system-already-installed-p name)
+                     (installed-new-enough-p name (or ver version) minimum))
+                ;; installed, maybe by another process since this image
+                ;; scanned the store: then only a full scan finds it
+                (unless (registry-search (asdf-primary-system-name name))
+                  (mark-source-registry-stale)))
+               (t
+                (let ((result (ensure-system-installed name :version (or ver version)
+                                                            :minimum minimum)))
+                  (when result
+                    ;; first: the preference it sets is part of the registry
+                    (record-lockfile-entry result)
+                    ;; its new directory alone, or the whole store when only
+                    ;; that gives a full scan's answer (#299)
+                    (note-installed-system result)
+                    (when (install-result-index-digest result)
+                      (record-installed-digest (install-result-index-digest result)
+                                               (install-result-path result)))))))))
          ;; QL only after all OCI pulls — loading cffi/cl+ssl mid-flight breaks HTTPS.
          (when *missing-deps-accumulator*
-           (try-quicklisp-fallback *missing-deps-accumulator*))
-         (configure-asdf-source-registry)
+           (try-quicklisp-fallback *missing-deps-accumulator*)
+           (mark-source-registry-stale))
+         ;; one full scan for the batch, when the registry is not yet what
+         ;; a full scan gives (#299)
+         (settle-source-registry)
          system-list)))))
 
 (defun asdf-dep-name (dep)

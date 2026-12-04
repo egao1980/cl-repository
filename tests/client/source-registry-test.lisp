@@ -1,0 +1,208 @@
+(defpackage :cl-repository-client/tests/source-registry-test
+  (:use :cl :rove)
+  (:import-from :cl-repository-client/asdf-integration
+                #:configure-asdf-source-registry #:note-installed-system
+                #:registry-search #:*full-scans* #:*incremental-registry* #:*locked-versions*)
+  (:import-from :cl-repository-client/installer
+                #:make-install-result #:install-result-name #:install-truename)
+  (:import-from :cl-repository-client/quickload #:ensure-systems)
+  ;; the fake and scripted registries of the sync tests
+  (:import-from :cl-repository-client/tests/sync-lock-test
+                #:*spec* #:*fake-systems* #:with-fake-registry #:with-stubs
+                #:scripted-image #:scripted-request #:write-tree
+                #:*real-install-system* #:*real-pull-manifest-raw*))
+(in-package :cl-repository-client/tests/source-registry-test)
+
+;;; #299: every install scanned the whole store again (a full
+;;; INITIALIZE-SOURCE-REGISTRY of the systems :tree), so a sync of n
+;;; packages made O(n) full scans: 2998 s for the Windows meta E2E. An
+;;; install into a new directory is now registered alone, with the answer a
+;;; full scan gives, and the batch scans in full only when it must.
+
+(defparameter *root-package* "cl-repo-ir-root")
+
+(defparameter *packages*
+  (loop for i from 1 to 12 collect (format nil "cl-repo-ir-p~2,'0d" i)))
+
+(defun asd-text (name version &optional depends-on)
+  (format nil "(defsystem ~s :version ~s :depends-on ~s)" name version depends-on))
+
+(defun package-files (name)
+  "The files of NAME's image. Two packages carry the same test system, as
+   lack, lack-util and lack-component all carry lack-test.asd."
+  (append (list (cons (format nil "~a.asd" name)
+                      (asd-text name "1.0" (and (string= name *root-package*) *packages*))))
+          (when (member name '("cl-repo-ir-p03" "cl-repo-ir-p07") :test #'string=)
+            (list (cons "cl-repo-ir-shared-tests.asd"
+                        (asd-text "cl-repo-ir-shared-tests" "1.0"))))))
+
+(defun all-names ()
+  (list* *root-package* "cl-repo-ir-shared-tests" *packages*))
+
+(defun registry-answers (names)
+  "NAME → the truename of the .asd a fresh image loads for NAME."
+  (mapcar (lambda (name)
+            (let ((file (registry-search name)))
+              (cons name (and file (namestring (install-truename file))))))
+          names))
+
+(defun call-with-scripted-store (fn)
+  "Call FN in a fake registry whose installs are real: each package of
+   *PACKAGES* and *ROOT-PACKAGE* (which needs them all) is an image the
+   scripted registry serves at 1.0."
+  (let ((*spec* (cons (list *root-package* (cons "1.0" *packages*))
+                      (mapcar (lambda (p) (list p (list "1.0"))) *packages*)))
+        (*fake-systems* (list* "cl-repo-ir-shared-tests" *root-package* *packages*))
+        (routes (loop for name in (cons *root-package* *packages*)
+                      append (nth-value 1 (scripted-image name "1.0" (package-files name))))))
+    (with-fake-registry (dir)
+      (declare (ignore dir))
+      (with-stubs ((cl-repository-client/installer:install-system *real-install-system*)
+                   (cl-oci-client/pull:pull-manifest-raw *real-pull-manifest-raw*)
+                   (cl-oci-client/registry:registry-request
+                    (lambda (&rest args)
+                      (apply (scripted-request routes (list nil)) args))))
+        ;; no cl-repo.lock in the directory the tests run in
+        (let ((cl-repository-client/quickload::*install-recorder* (constantly nil)))
+          (funcall fn))))))
+
+(defun install-batch ()
+  "ENSURE-SYSTEMS of *ROOT-PACKAGE*, one batch of 13 installs. → (values
+   (name . found-right-after-its-install) for each install, the number of
+   full INITIALIZE-SOURCE-REGISTRY calls, the registry's answers after the
+   batch, and those of a full scan after it)."
+  (let ((found '())
+        (scans 0)
+        (note (fdefinition 'note-installed-system))
+        (initialize (fdefinition 'asdf:initialize-source-registry)))
+    (with-stubs ((note-installed-system
+                  (lambda (result)
+                    (prog1 (funcall note result)
+                      ;; before the batch ends: the next install has not started.
+                      ;; Inside an ASDF session (the test-op running this
+                      ;; suite) FIND-SYSTEM remembers the NIL of a lookup
+                      ;; before the install; ENSURE-SYSTEM-DEPENDENCIES clears
+                      ;; its targets for that reason, and so does this check.
+                      (let ((name (install-result-name result)))
+                        (asdf:clear-system name)
+                        (push (cons name (and (registry-search name)
+                                              (asdf:find-system name nil)
+                                              t))
+                              found)))))
+                 (asdf:initialize-source-registry
+                  (lambda (&rest args)
+                    (incf scans)
+                    (apply initialize args))))
+      (ensure-systems (list *root-package*)))
+    (let ((after (registry-answers (all-names))))
+      (configure-asdf-source-registry)
+      (values (nreverse found) scans after (registry-answers (all-names))))))
+
+(deftest issue-299-each-install-is-findable-before-the-batch-ends
+  (call-with-scripted-store
+   (lambda ()
+     (multiple-value-bind (found scans after full) (install-batch)
+       (declare (ignore scans))
+       (ok (= 13 (length found)) "one batch installed the root and its 12 dependencies")
+       (ok (every #'cdr found)
+           (format nil "each found by FIND-SYSTEM right after its own install: ~s"
+                   (remove-if #'cdr found)))
+       (ok (every #'cdr after) "every system resolves after the batch")
+       (ok (equal after full) "the same answers as a full scan of the store")))))
+
+(deftest issue-299-full-scans-per-batch-are-constant
+  (call-with-scripted-store
+   (lambda ()
+     (multiple-value-bind (found scans) (install-batch)
+       ;; the image's registry is not one this client scanned: the first
+       ;; install scans it; the two packages that both carry
+       ;; cl-repo-ir-shared-tests.asd leave a name order to settle
+       (ok (= 13 (length found)))
+       (ok (<= scans 2)
+           (format nil "13 installs made ~d full scans" scans)))))
+  (call-with-scripted-store
+   (lambda ()
+     (let ((*incremental-registry* nil))
+       (multiple-value-bind (found scans) (install-batch)
+         (ok (= 13 (length found)))
+         (ok (> scans 13)
+             (format nil "without incremental registration, one scan per install: ~d" scans)))))))
+
+;;; Two installed versions and a lock pin: the preference tree of the
+;;; locked version comes before the root's :tree. A fresh package that
+;;; carries its own copy of the system must not change the answer.
+
+(defmacro with-temp-store ((root) &body body)
+  `(let* ((,root (uiop:ensure-directory-pathname
+                  (format nil "~a/cl-repo-ir-~36r/systems/" (uiop:temporary-directory)
+                          (random (expt 36 6) (make-random-state t)))))
+          (cl-repository-client/installer::*systems-root* ,root)
+          (saved asdf:*source-registry-parameter*))
+     (declare (ignorable ,root))
+     (ensure-directories-exist ,root)
+     (unwind-protect (progn ,@body)
+       (dolist (name '("cl-repo-ir-x" "cl-repo-ir-a" "cl-repo-ir-z"))
+         (asdf:clear-system name))
+       (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
+       (uiop:delete-directory-tree (uiop:pathname-parent-directory-pathname ,root)
+                                   :validate t :if-does-not-exist :ignore))))
+
+(defun x-files (version)
+  (list (cons "cl-repo-ir-x.asd" (asd-text "cl-repo-ir-x" version))))
+
+(defun carrier-files (name)
+  "NAME's image, which also carries a copy of cl-repo-ir-x 3.0."
+  (list (cons (format nil "~a.asd" name) (asd-text name "1.0"))
+        (cons "cl-repo-ir-x.asd" (asd-text "cl-repo-ir-x" "3.0"))))
+
+(defun installed-version (file)
+  (and file (car (last (pathname-directory file)))))
+
+(deftest issue-299-incremental-keeps-the-preferred-version
+  (loop for (lock expected) in '(("1.0" "1.0") (nil "2.0"))
+        do (loop for carrier in '("cl-repo-ir-z" "cl-repo-ir-a") ; after x, and before it
+                 do (with-temp-store (root)
+                      (write-tree "cl-repo-ir-x" "1.0" (x-files "1.0"))
+                      (write-tree "cl-repo-ir-x" "2.0" (x-files "2.0"))
+                      (let ((*locked-versions* (and lock (list (cons "cl-repo-ir-x" lock))))
+                            (case (format nil "lock ~a, carrier ~a" lock carrier)))
+                        (configure-asdf-source-registry)
+                        (let* ((dir (write-tree carrier "1.0" (carrier-files carrier)))
+                               (how (note-installed-system
+                                     (make-install-result :path dir :name carrier :version "1.0"
+                                                          :fresh t)))
+                               (incremental (registry-answers (list "cl-repo-ir-x" carrier))))
+                          (ok (eq :incremental how) (format nil "~a: registered alone" case))
+                          (ok (equal expected (installed-version
+                                               (cdr (assoc "cl-repo-ir-x" incremental
+                                                           :test #'string=))))
+                              (format nil "~a: cl-repo-ir-x resolves to ~a" case expected))
+                          (configure-asdf-source-registry)
+                          (ok (equal incremental
+                                     (registry-answers (list "cl-repo-ir-x" carrier)))
+                              (format nil "~a: what a full scan gives" case))))))))
+
+(deftest issue-299-a-second-version-is-scanned-in-full
+  "A package installed next to another version of itself can change which
+   version the preference tree names: that takes a full scan."
+  (with-temp-store (root)
+    (write-tree "cl-repo-ir-x" "1.0" (x-files "1.0"))
+    (let ((*locked-versions* (list (cons "cl-repo-ir-x" "1.0"))))
+      (configure-asdf-source-registry)
+      (let* ((before *full-scans*)
+             (dir (write-tree "cl-repo-ir-x" "2.0" (x-files "2.0")))
+             (how (note-installed-system
+                   (make-install-result :path dir :name "cl-repo-ir-x" :version "2.0" :fresh t))))
+        (ok (eq :full how))
+        (ok (= (1+ before) *full-scans*))
+        (ok (equal "1.0" (installed-version (registry-search "cl-repo-ir-x")))
+            "the locked version")))))
+
+(deftest issue-299-a-reinstall-is-scanned-in-full
+  (with-temp-store (root)
+    (configure-asdf-source-registry)
+    (let ((dir (write-tree "cl-repo-ir-z" "1.0" (carrier-files "cl-repo-ir-z"))))
+      (ok (eq :full (note-installed-system
+                     (make-install-result :path dir :name "cl-repo-ir-z" :version "1.0"
+                                          :fresh nil))))
+      (ok (registry-search "cl-repo-ir-z")))))

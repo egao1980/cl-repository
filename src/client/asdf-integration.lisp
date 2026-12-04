@@ -1,11 +1,18 @@
 (defpackage :cl-repository-client/asdf-integration
   (:use :cl)
-  (:import-from :cl-repository-client/installer #:systems-root #:install-truename)
+  (:import-from :cl-repository-client/installer #:systems-root #:install-truename
+                #:install-result-path #:install-result-name #:install-result-fresh)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version)
   (:import-from :cl-oci-client/pin #:install-search-after-pin)
   (:import-from :cl-repository-client/client-tree
-                #:client-tree-copies #:uninstall-client-tree-search)
+                #:client-tree-copies #:client-tree-copy #:newest-release-directories
+                #:uninstall-client-tree-search)
   (:export #:configure-asdf-source-registry
+           #:note-installed-system
+           #:settle-source-registry
+           #:mark-source-registry-stale
+           #:*incremental-registry*
+           #:*full-scans*
            #:preferred-install-trees
            #:own-install-copies
            #:*own-copies*
@@ -136,6 +143,21 @@
                    (and versions (select-preferred-version versions)))))
     (and want (probe-file (merge-pathnames (format nil "~a/~a.asd" want name) sys-dir)))))
 
+(defun own-install-copy (name sys-dir root-true locked)
+  "(NAME . namestring of its own installed .asd) when the current source
+   registry resolves NAME to a .asd inside another install directory under
+   ROOT-TRUE than SYS-DIR, NAME's own; else NIL. See OWN-INSTALL-COPIES."
+  (let* ((found (asdf/source-registry:sysdef-source-registry-search name))
+         ;; INSTALL-TRUENAME: on Windows a bundled copy reached through a
+         ;; junction must not pass for the own install (#222)
+         (found-true (and found (install-truename found)))
+         (own (and found-true
+                   (uiop:subpathp found-true root-true)
+                   (not (uiop:subpathp found-true sys-dir))
+                   (own-install-file name sys-dir locked))))
+    (when (and own (not (redundant-copy-p found-true own)))
+      (cons name (namestring own)))))
+
 (defun own-install-copies (root &optional locked)
   "Alist primary system name → namestring of its own installed .asd, for each
    system under ROOT that the current source registry resolves to a .asd
@@ -145,17 +167,8 @@
   (let ((root-true (uiop:truename* root)))
     (when root-true
       (loop for sys-dir in (uiop:subdirectories root-true)
-            for name = (dir-leaf sys-dir)
-            for found = (asdf/source-registry:sysdef-source-registry-search name)
-            ;; INSTALL-TRUENAME: on Windows a bundled copy reached through a
-            ;; junction must not pass for the own install (#222)
-            for found-true = (and found (install-truename found))
-            for own = (and found-true
-                           (uiop:subpathp found-true root-true)
-                           (not (uiop:subpathp found-true sys-dir))
-                           (own-install-file name sys-dir locked))
-            when (and own (not (redundant-copy-p found-true own)))
-              collect (cons name (namestring own))))))
+            for copy = (own-install-copy (dir-leaf sys-dir) sys-dir root-true locked)
+            when copy collect copy))))
 
 (defun %file-octets (file)
   (with-open-file (in file :element-type '(unsigned-byte 8))
@@ -174,6 +187,11 @@
 
 (defvar *own-copies* '()
   "OWN-INSTALL-COPIES of the current source registry (REFRESH-OWN-COPIES).")
+
+(defvar *own-copies-parts* nil
+  "How REFRESH-OWN-COPIES built *OWN-COPIES*, for UPDATE-OWN-COPIES:
+   (root-true locked install-part client-part client-context), the client
+   context being (tree-true keep-true releases) or NIL.")
 
 (defun own-copy-search (name)
   "ASDF search function: the own install of NAME's primary system when
@@ -212,14 +230,62 @@
    mapping (INSTALL-CLIENT-TREE-SEARCH) is dropped: it was computed for the
    launcher's registry, not this one."
   (uninstall-client-tree-search)
-  (setf *own-copies*
-        (append (and (probe-file root) (own-install-copies root locked))
-                (and client-tree
-                     (not (uiop:pathname-equal (uiop:ensure-directory-pathname client-tree)
-                                               (uiop:ensure-directory-pathname root)))
-                     (client-tree-copies client-tree :keep (running-client-directories)))))
+  (let* ((root-true (and (probe-file root) (uiop:truename* root)))
+         (install-part (and root-true (own-install-copies root locked)))
+         (keep (running-client-directories))
+         (client-context
+           (and client-tree
+                (not (uiop:pathname-equal (uiop:ensure-directory-pathname client-tree)
+                                          (uiop:ensure-directory-pathname root)))
+                (let ((tree-true (uiop:truename* (uiop:ensure-directory-pathname client-tree))))
+                  (and tree-true
+                       (list tree-true
+                             (remove nil (mapcar (lambda (dir)
+                                                   (uiop:truename* (uiop:ensure-directory-pathname dir)))
+                                                 keep))
+                             (newest-release-directories tree-true))))))
+         (client-part (and client-context
+                           (client-tree-copies client-tree :keep keep
+                                                           :releases (third client-context)))))
+    (setf *own-copies-parts* (list root-true locked install-part client-part client-context)
+          *own-copies* (append install-part client-part)))
   (install-search-after-pin 'own-copy-search)
   *own-copies*)
+
+(defun update-own-copies (names)
+  "Recompute the entries of *OWN-COPIES* for NAMES only: the systems of an
+   install REGISTER-FRESH-INSTALL just registered, and its package. The
+   other entries still hold: REFRESH-OWN-COPIES computed them for the same
+   registry, and their answers did not change. Without such a mapping,
+   REFRESH-OWN-COPIES."
+  (destructuring-bind (&optional root-true locked install-part client-part client-context)
+      *own-copies-parts*
+    (declare (ignore locked))
+    (if (null root-true)
+        (refresh-own-copies)
+        (let ((names (remove-duplicates names :test #'string=)))
+          (dolist (name names)
+            (setf install-part (remove name install-part :key #'car :test #'string=))
+            ;; named as OWN-INSTALL-COPIES lists it: a provides link stays
+            ;; a link (DIRECTORY-EXISTS-P would resolve it)
+            (let ((sys-dir (merge-pathnames (format nil "~a/" name) root-true)))
+              (when (uiop:directory-exists-p sys-dir)
+                (let ((copy (own-install-copy name sys-dir root-true *locked-versions*)))
+                  (when copy (setf install-part (append install-part (list copy))))))))
+          (when client-context
+            (destructuring-bind (tree-true keep-true releases) client-context
+              (dolist (name names)
+                (let ((entry (gethash name releases)))
+                  (when entry
+                    (setf client-part (remove name client-part :key #'car :test #'string=))
+                    (let ((copy (client-tree-copy name entry tree-true keep-true)))
+                      (when copy
+                        (setf client-part (sort (cons copy client-part) #'string< :key #'car)))))))))
+          (setf *own-copies-parts* (list root-true *locked-versions* install-part client-part
+                                         client-context)
+                *own-copies* (append install-part client-part))
+          (install-search-after-pin 'own-copy-search)
+          *own-copies*))))
 
 (defun own-copies-form ()
   "A form string, readable before ASDF is loaded (it names ASDF only through
@@ -252,6 +318,224 @@
                   append (append (preferred-install-trees root *locked-versions*) (list entry))
                 else collect entry))))
 
+;;; Incremental registration (cl-repository#299). A full scan walks every
+;;; install's whole tree; after each install of a sync that made the sync
+;;; quadratic (Windows meta E2E: 2156 s of 2998 s). An install into a new
+;;; directory only adds .asd files, so the registry a full scan would build
+;;; is the old one plus that directory's files, each placed by the rules
+;;; ASDF's COMPUTE-SOURCE-REGISTRY applies: the first source-registry entry
+;;; that has a name wins (the preference trees of PREFERRED-INSTALL-TREES
+;;; come before the root's :tree), and within one :tree the shallowest
+;;; .asd, then the first by namestring (PREFERRED-SOURCE-PATH-P).
+;;;
+;;; ASDF internals used, present in ASDF 3.2 to 3.3.7 (checked: 3.2.1,
+;;; 3.3.1, 3.3.7): ASDF/SOURCE-REGISTRY:*SOURCE-REGISTRY* (the hash table name →
+;;; .asd), FLATTEN-SOURCE-REGISTRY and COLLECT-SUB*DIRECTORIES-ASD-FILES
+;;; (exported), PREFERRED-SOURCE-PATH-P (internal, looked up by name). When
+;;; one is missing, or anything else makes the incremental answer uncertain,
+;;; the store is scanned in full as before.
+
+(defvar *incremental-registry* t
+  "When true, NOTE-INSTALLED-SYSTEM registers a fresh install's directory
+   alone where it can, and SETTLE-SOURCE-REGISTRY skips a full scan the
+   registry does not need. The environment variable CL_REPO_FULL_RESCAN,
+   set to anything, turns this off: every install scans the whole store
+   again, as before 0.27.74.")
+
+(defvar *full-scans* 0
+  "Full scans of the install tree (CONFIGURE-ASDF-SOURCE-REGISTRY) this
+   image made.")
+
+(defstruct (registry-scan (:conc-name scan-))
+  "The registry the last full scan built, kept current by incremental
+   registrations. PARAMETER and TABLE are ASDF's *SOURCE-REGISTRY-PARAMETER*
+   and *SOURCE-REGISTRY* then: when either changed, someone else
+   re-initialized the registry. ROOT is the systems root as the source
+   registry names it, SYSTEMS-ROOT as SYSTEMS-ROOT does. BEFORE: the
+   (directory . recurse) entries ahead of the root's preference trees,
+   PREFS those trees, EXCLUDE the root :tree's exclusions. STALE: something
+   happened that only a full scan accounts for; SETTLE-SOURCE-REGISTRY
+   makes one."
+  parameter table root systems-root before prefs exclude stale)
+
+(defvar *registry-scan* nil
+  "The REGISTRY-SCAN of the current source registry, or NIL.")
+
+(defun incremental-registry-p ()
+  (and *incremental-registry* (not (uiop:getenvp "CL_REPO_FULL_RESCAN"))))
+
+(defun %source-registry-function (name)
+  "The function NAME of ASDF/SOURCE-REGISTRY when this ASDF has it."
+  (let* ((package (find-package "ASDF/SOURCE-REGISTRY"))
+         (symbol (and package (find-symbol name package))))
+    (and symbol (fboundp symbol) (symbol-function symbol))))
+
+(defun %within-p (path directory)
+  "PATH is DIRECTORY or lies below it (names only; no file system access)."
+  (and (uiop:subpathp path directory) t))
+
+(defun %entry-covers-p (entry file)
+  "FILE is one a scan of ENTRY, (directory . recurse), registers."
+  (destructuring-bind (directory . recurse) entry
+    (if recurse
+        (%within-p file directory)
+        (uiop:pathname-equal (uiop:pathname-directory-pathname file) directory))))
+
+(defun make-scan-record (parameter root)
+  "The REGISTRY-SCAN for the registry INITIALIZE-SOURCE-REGISTRY just built
+   from PARAMETER, or NIL when its shape is one the incremental path does
+   not follow: no :tree of ROOT, an earlier :tree around ROOT, a
+   .cl-source-registry.cache in ROOT, an ASDF without the internals used."
+  (let ((flatten (%source-registry-function "FLATTEN-SOURCE-REGISTRY"))
+        (dir (uiop:ensure-directory-pathname root)))
+    (when (and flatten
+               (%source-registry-function "COLLECT-SUB*DIRECTORIES-ASD-FILES")
+               (%source-registry-function "PREFERRED-SOURCE-PATH-P")
+               (hash-table-p asdf/source-registry:*source-registry*)
+               (not (probe-file (merge-pathnames ".cl-source-registry.cache" dir))))
+      (let* ((entries (funcall flatten parameter))
+             ;; FLATTEN-SOURCE-REGISTRY names a directory with its symlinks
+             ;; resolved (/var/folders → /private/var/folders on macOS) when
+             ;; ASDF's *RESOLVE-SYMLINKS* says so, and the registry's .asd
+             ;; pathnames lie under that name
+             (root-dir (find-if (lambda (candidate)
+                                  (and candidate
+                                       (find candidate entries :key #'first
+                                                               :test #'uiop:pathname-equal)))
+                                (list dir (uiop:truename* dir))))
+             (start (and root-dir
+                         (position-if (lambda (entry) (%within-p (first entry) root-dir)) entries)))
+             (end (and start
+                       (position-if (lambda (entry) (uiop:pathname-equal (first entry) root-dir))
+                                    entries :start start)))
+             (root-entry (and end (nth end entries))))
+        (when (and root-entry
+                   (getf (rest root-entry) :recurse)
+                   ;; between START and END only preference trees
+                   (loop for entry in (subseq entries start end)
+                         always (and (getf (rest entry) :recurse)
+                                     (%within-p (first entry) root-dir)))
+                   ;; an earlier :tree around ROOT would scan it first
+                   (loop for entry in (subseq entries 0 start)
+                         never (and (getf (rest entry) :recurse)
+                                    (%within-p root-dir (first entry)))))
+          (make-registry-scan
+           :parameter parameter
+           :table asdf/source-registry:*source-registry*
+           :root (first root-entry)
+           :systems-root (namestring (uiop:ensure-directory-pathname (systems-root)))
+           :before (loop for entry in (subseq entries 0 start)
+                         collect (cons (first entry) (getf (rest entry) :recurse)))
+           :prefs (mapcar #'first (subseq entries start end))
+           :exclude (getf (rest root-entry) :exclude)))))))
+
+(defun record-registry-scan (parameter root)
+  (setf *registry-scan* (handler-case (make-scan-record parameter root)
+                          (error () nil))))
+
+(defun current-registry-scan ()
+  "*REGISTRY-SCAN* when it still describes ASDF's source registry: nobody
+   re-initialized or cleared it, and the systems root is the same."
+  (let ((scan *registry-scan*))
+    (and scan
+         (eq (scan-table scan) asdf/source-registry:*source-registry*)
+         (eq (scan-parameter scan) asdf/source-registry:*source-registry-parameter*)
+         (equal (scan-systems-root scan)
+                (namestring (uiop:ensure-directory-pathname (systems-root))))
+         scan)))
+
+(defun mark-source-registry-stale ()
+  "Note that the source registry may differ from what a full scan gives:
+   the next SETTLE-SOURCE-REGISTRY scans in full."
+  (when *registry-scan*
+    (setf (scan-stale *registry-scan*) t)))
+
+(defun %depth (path)
+  (length (pathname-directory path)))
+
+(defun fresh-asd-wins-p (asd current scan directory prefer)
+  "True when a full scan registers ASD, from the fresh install DIRECTORY,
+   for its name rather than CURRENT, the registry's answer now (or NIL).
+   Two .asd files of one depth in different packages are ordered by
+   namestring; a provides link can give one of them another namestring in
+   a full scan, so that choice marks SCAN stale."
+  (let ((root (scan-root scan)))
+    (cond ((null current) t)
+          ((%within-p current root)
+           (cond ((%within-p current directory)
+                  (funcall prefer asd current))
+                 ;; a preference tree comes before the root's :tree
+                 ((some (lambda (pref) (%within-p current pref)) (scan-prefs scan))
+                  nil)
+                 (t
+                  (when (= (%depth asd) (%depth current))
+                    (setf (scan-stale scan) t))
+                  (funcall prefer asd current))))
+          ;; an entry before the root's (the project checkout) keeps it
+          ((some (lambda (entry) (%entry-covers-p entry current)) (scan-before scan))
+           nil)
+          ;; CURRENT came from an entry after the root's
+          (t t))))
+
+(defun register-fresh-install (result)
+  "Register the install RESULT made into a new directory, alone, and update
+   *OWN-COPIES* for what changed. → true when done; NIL when only a full
+   scan gives the right answer: no current REGISTRY-SCAN, an install over an
+   existing tree or one that removed a provides link (INSTALL-RESULT-FRESH
+   false), a package with several installed versions (its preference tree
+   may change), a directory a :tree scan excludes or reads from a cache."
+  (let ((scan (and (incremental-registry-p) (current-registry-scan)))
+        (prefer (%source-registry-function "PREFERRED-SOURCE-PATH-P"))
+        (collect (%source-registry-function "COLLECT-SUB*DIRECTORIES-ASD-FILES"))
+        (path (install-result-path result)))
+    (when (and scan prefer collect path (install-result-fresh result))
+      (let* ((relative (uiop:subpathp (uiop:ensure-directory-pathname path)
+                                      (uiop:ensure-directory-pathname (systems-root))))
+             (components (and relative (rest (pathname-directory relative)))))
+        (when (and relative
+                   (eq (first (pathname-directory relative)) :relative)
+                   (= 2 (length components))
+                   (every #'stringp components)
+                   (notany (lambda (c) (member c (scan-exclude scan) :test #'equal)) components))
+          (let* ((directory (merge-pathnames relative (scan-root scan)))
+                 (versions (uiop:subdirectories (uiop:pathname-parent-directory-pathname directory))))
+            (when (and (= 1 (length versions))
+                       (uiop:pathname-equal (first versions) directory)
+                       (not (probe-file (merge-pathnames ".cl-source-registry.cache" directory))))
+              (let ((table (scan-table scan))
+                    (asds '())
+                    (names '()))
+                (funcall collect directory :exclude (scan-exclude scan)
+                                           :collect (lambda (asd) (push asd asds)))
+                (dolist (asd (nreverse asds))
+                  (let ((name (pathname-name asd)))
+                    (when (fresh-asd-wins-p asd (gethash name table) scan directory prefer)
+                      (setf (gethash name table) asd))
+                    (push name names)))
+                ;; a name whose answer did not change can still need an own
+                ;; copy now: its package directory may be this one
+                (update-own-copies (cons (install-result-name result) names))
+                t))))))))
+
+(defun note-installed-system (result)
+  "Make the systems of the install RESULT findable: register its new
+   directory alone (REGISTER-FRESH-INSTALL), or scan the store in full
+   (CONFIGURE-ASDF-SOURCE-REGISTRY) when that is the only way to get the
+   answer a full scan gives. → :INCREMENTAL or :FULL."
+  (cond ((register-fresh-install result) :incremental)
+        (t (configure-asdf-source-registry) :full)))
+
+(defun settle-source-registry ()
+  "At the end of a batch of installs: scan the store in full unless the
+   registry already is what a full scan gives, the last full scan plus
+   incremental registrations (REGISTER-FRESH-INSTALL) with nothing left
+   stale. A registry someone else initialized, or none, is scanned. → true
+   when it scanned."
+  (let ((scan (and (incremental-registry-p) (current-registry-scan))))
+    (unless (and scan (not (scan-stale scan)))
+      (configure-asdf-source-registry)
+      t)))
+
 (defun configure-asdf-source-registry ()
   "Put the cl-repository systems directory on the ASDF source registry and
    re-scan it, so systems installed since the last scan are found.
@@ -278,7 +562,9 @@
                   `(:source-registry ,@(preferred-install-trees root *locked-versions*)
                                      (:tree ,root-str) :inherit-configuration)))))
         (asdf:initialize-source-registry new-config)
-        (refresh-own-copies root)))))
+        (incf *full-scans*)
+        (refresh-own-copies root)
+        (record-registry-scan new-config root)))))
 
 (defun load-system-init-files ()
   "Deprecated no-op, kept for one release for callers' scripts.

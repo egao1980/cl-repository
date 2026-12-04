@@ -38,6 +38,7 @@
            #:install-result-overlay-digest
            #:install-result-overlay-digests
            #:install-result-registry-url
+           #:install-result-fresh
            #:extract-layer
            #:extract-layer-stripping-prefix
            #:call-with-gunzip-stream
@@ -286,8 +287,13 @@
                               :name nil :type nil :version nil :defaults root)))))))
 
 (defstruct install-result
-  "Result of installing a system, carrying path and digest info for lockfile."
-  path name version index-digest source-digest overlay-digest overlay-digests registry-url)
+  "Result of installing a system, carrying path and digest info for lockfile.
+   FRESH is true when the install only added files to the store: its
+   directory did not exist before and no provides link was removed. Then
+   registering that directory brings the source registry up to date
+   (NOTE-INSTALLED-SYSTEM); otherwise the store is scanned again in full."
+  path name version index-digest source-digest overlay-digest overlay-digests registry-url
+  fresh)
 
 (defun repository-basename (repository)
   "Last path segment of an OCI repository, e.g. \"cl-systems/alexandria\" -> \"alexandria\"."
@@ -396,10 +402,13 @@
            (version (install-version (and config (cl-oci/config:config-version config)) tag))
            ;; the packager's prefix names the config's version, latest when it has none
            (strip-prefix (compute-strip-prefix name (and config (cl-oci/config:config-version config))))
-           (install-dir (system-install-path name version)))
+           (install-dir (system-install-path name version))
+           (fresh (not (uiop:directory-exists-p install-dir)))
+           (dropped nil))
       ;; A provides link systems/NAME -> systems/OTHER/ would put this install
       ;; in OTHER's directory (#124, #128).
-      (claim-system-directory name)
+      (when (claim-system-directory name)
+        (setf fresh nil))
       (call-with-install-directory
        name version index-digest
        (lambda (target)
@@ -439,7 +448,7 @@
          (record-file-manifest target)))
       ;; Create symlinks for provided system names
       (when config
-        (drop-stale-provides-links name (config-provides config))
+        (setf dropped (drop-stale-provides-links name (config-provides config)))
         (create-provides-symlinks name (config-provides config)))
       (msg "~&Installed ~a ~a to ~a~%" name version install-dir)
       (make-install-result :path install-dir
@@ -448,7 +457,8 @@
                            :source-digest source-digest
                            :overlay-digest overlay-digest
                            :overlay-digests overlay-digests
-                           :registry-url registry-url))))
+                           :registry-url registry-url
+                           :fresh (and fresh (null dropped))))))
 
 (defun install-from-manifest (registry repository manifest registry-url &key tag index-digest)
   "Install from a single manifest (no index)."
@@ -470,8 +480,11 @@
          (name (config-system-name config))
          (version (install-version (cl-oci/config:config-version config) tag))
          (strip-prefix (compute-strip-prefix name (cl-oci/config:config-version config)))
-         (install-dir (system-install-path name version)))
-    (claim-system-directory name)
+         (install-dir (system-install-path name version))
+         (fresh (not (uiop:directory-exists-p install-dir))))
+    ;; as in INSTALL-FROM-INDEX: a provides link here would misplace it
+    (when (claim-system-directory name)
+      (setf fresh nil))
     (call-with-install-directory
      name version index-digest
      (lambda (target)
@@ -480,14 +493,16 @@
            (extract-layer-stripping-prefix blob target strip-prefix)))
        (drop-sibling-asds target name (config-provides config))
        (record-file-manifest target)))
-    (drop-stale-provides-links name (config-provides config))
+    (when (drop-stale-provides-links name (config-provides config))
+      (setf fresh nil))
     (create-provides-symlinks name (config-provides config))
     (msg "~&Installed ~a ~a to ~a~%" name version install-dir)
     (make-install-result :path install-dir
                          :name name
                          :version version
                          :source-digest nil
-                         :registry-url registry-url)))
+                         :registry-url registry-url
+                         :fresh fresh)))
 
 ;;; --- OCICL compatibility ---
 
