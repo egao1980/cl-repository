@@ -1,6 +1,6 @@
 (defpackage :cl-repository-client/tests/project-test
   (:use :cl :rove)
-  (:import-from :cl-repository-client/project #:expand-ci-env #:discover-project-system
+  (:import-from :cl-repository-client/project #:expand-ci-env #:discover-project-system #:command-system
                 #:project-registry-directories #:expand-lisp-command)
   (:import-from :cl-repository-client/dep-satisfy
                 #:asdf-dep-spec #:system-satisfied-p #:quicklisp-source-p))
@@ -77,6 +77,34 @@
            (with-open-file (out (merge-pathnames "qlfile" dir) :direction :output)
              (write-line "ql alexandria" out))
            (ok (null (discover-project-system dir))))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest issue-274-a-named-system-picks-its-asd
+  "`cl-repo test cl-oci-client` in a checkout with several .asd files: the
+   positional name is the system, as --system is (#274)."
+  (ok (equal "cl-oci-client" (command-system '("cl-oci-client") nil)))
+  (ok (equal "cl-oci-client" (command-system '() "cl-oci-client")))
+  (ok (equal "cl-oci-client" (command-system '("cl-oci-client") "cl-oci-client")))
+  (ok (null (command-system '() nil)) "no name: the project's own system")
+  (ok (signals (command-system '("cl-oci") "cl-oci-client") 'error)
+      "a name and a different --system disagree")
+  (let ((dir (uiop:ensure-directory-pathname
+              (merge-pathnames (format nil "cl-repo-proj274-~36r/"
+                                       (random (expt 36 8) (make-random-state t)))
+                               (uiop:temporary-directory)))))
+    (ensure-directories-exist dir)
+    (unwind-protect
+         (progn
+           (dolist (name '("alpha" "beta"))
+             (with-open-file (out (merge-pathnames (format nil "~a.asd" name) dir)
+                                  :direction :output)
+               (format out "(asdf:defsystem ~s)~%" name)))
+           (ok (signals (discover-project-system dir) 'error)
+               "no name in a directory of several systems is ambiguous")
+           (ok (equal '("beta")
+                      (cl-repository-client/project::sync-system-names
+                       dir (command-system '("beta") nil)))
+               "a named system is the only one synced"))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
 (defun call-with-env (name value fn)

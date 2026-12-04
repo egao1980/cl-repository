@@ -171,6 +171,11 @@
   (handler-case (version< tag minimum)
     (error () nil)))
 
+(defun latest-version-p (version)
+  "True when VERSION asks for the newest release: :LATEST or the tag \"latest\"."
+  (or (eq version :latest)
+      (and (stringp version) (string-equal version "latest"))))
+
 (defun find-system-in-registry (reg-url namespace system-name &key version minimum (type :cl-repo))
   "Find SYSTEM-NAME in a registry. Returns (values repo tag), or NIL when the
    registry answers that it has no such package or no matching tag.
@@ -182,7 +187,10 @@
          (repo (format nil "~a/~a" namespace pkg))
          (reg (pull-registry reg-url)))
     (cond
-      (version (values repo version))
+      ;; "latest" is no exact tag: for a package published at commit tags
+      ;; (cl+ssl) it is the system-name anchor, which has no layers. Look it
+      ;; up as no version does, which follows the anchor (#230, #269).
+      ((and version (not (latest-version-p version))) (values repo version))
       (t
        (let ((tags (list-tags/retry reg repo)))
          (if tags

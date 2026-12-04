@@ -124,7 +124,7 @@ exec ros +Q -- $0 "$@"
                 #:cmd-sync #:cmd-test #:cmd-run #:cmd-grovel #:client-source-tree
                 #:cmd-client-version
                 #:expand-lisp-command
-                #:ensure-default-registry #:discover-project-system
+                #:ensure-default-registry #:discover-project-system #:command-system
                 #:register-project #:ensure-defsystem-depends-on)
   (:import-from :cl-repository-client/asd-rewrite #:cmd-add-overlay)
   (:import-from :cl-repository-client/asd-version #:cmd-version)
@@ -144,12 +144,12 @@ exec ros +Q -- $0 "$@"
   (format t "~&cl-repo - OCI-based Common Lisp package manager~%~%")
   (format t "Usage: cl-repo <command> [options]~%~%")
   (format t "Commands:~%")
-  (format t "  sync                  Install the .asd and qlfile dependencies, from cl-repo.lock when current~%")
-  (format t "  test                  Sync, then run the system test-op~%")
+  (format t "  sync [system]         Install the .asd and qlfile dependencies, from cl-repo.lock when current~%")
+  (format t "  test [system]         Sync, then run the system test-op~%")
   (format t "  run -- <command...>   Sync, then run a command~%")
   (format t "  ros <args...>         Same as run -- ros <args...> (also sbcl, ccl, ecl, abcl);~%")
   (format t "                        ros starts without Quicklisp unless <args> give -Q~%")
-  (format t "  grovel                Sync, load the system, write the grovel overlay~%")
+  (format t "  grovel [system]       Sync, load the system, write the grovel overlay~%")
   (format t "  publish               Push the source and overlays whose files exist~%")
   (format t "  publish --overlay     Push one overlay. A name selects that overlay.~%")
   (format t "  add-overlay [name]    Record an overlay in the .asd. Does not publish.~%")
@@ -417,13 +417,13 @@ exec ros +Q -- $0 "$@"
 
             ((string-equal command "sync")
              (cmd-sync :directory (uiop:getcwd)
-                       :system (getf opts :system)
+                       :system (command-system cmd-args (getf opts :system))
                        :overlay (overlay-opt opts)
                        :locked (getf opts :locked)
                        :lock (not (getf opts :no-lock))))
 
             ((string-equal command "test")
-             (cmd-test :directory (uiop:getcwd) :system (getf opts :system)
+             (cmd-test :directory (uiop:getcwd) :system (command-system cmd-args (getf opts :system))
                        :overlay (overlay-opt opts)
                        :locked (getf opts :locked)
                        :lock (not (getf opts :no-lock))))
@@ -435,7 +435,7 @@ exec ros +Q -- $0 "$@"
              (cmd-run cmd-args :system (getf opts :system) :overlay (overlay-opt opts)))
 
             ((string-equal command "grovel")
-             (cmd-grovel :directory (uiop:getcwd) :system (getf opts :system)
+             (cmd-grovel :directory (uiop:getcwd) :system (command-system cmd-args (getf opts :system))
                          :overlay (overlay-opt opts)))
 
             ((string-equal command "add-overlay")

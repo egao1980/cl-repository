@@ -1079,7 +1079,11 @@
     (ensure-http-backend)
     (setf root-name (asdf-primary-system-name root-name))
     ;; Resolve :latest to actual version
-    (when (or (eq root-version :latest) (null root-version))
+    ;; the string \"latest\" too: for a package published at commit tags it
+    ;; is the system-name anchor, never a version the solver knows (#269)
+    (when (or (null root-version)
+              (eq root-version :latest)
+              (and (stringp root-version) (string-equal root-version "latest")))
       (let ((versions (fetch-available-versions root-name registries)))
         (unless versions
           (error 'dependency-resolution-error

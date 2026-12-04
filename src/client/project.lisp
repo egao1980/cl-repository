@@ -44,6 +44,7 @@
            #:explicit-source-registry-entries
            #:source-registry-form
            #:discover-project-system
+           #:command-system
            #:ensure-defsystem-depends-on
            #:expand-ci-env
            #:project-closure
@@ -227,6 +228,18 @@
       ((and dir-name (find dir-name names :test #'string-equal))
        (find dir-name names :test #'string-equal))
       (t (error "cl-repo: ambiguous systems ~s in ~a" names dir)))))
+
+(defun command-system (args option)
+  "The system a project command (sync, test, grovel) names: the --system
+   OPTION, else its first positional argument in ARGS, else NIL (the
+   project's own, DISCOVER-PROJECT-SYSTEM). `cl-repo test cl-oci-client` in a
+   checkout with several .asd files dropped the name and failed with
+   \"ambiguous systems\" after syncing all of them (#274). Both given and
+   different is an error."
+  (let ((positional (first args)))
+    (when (and option positional (string/= option positional))
+      (error "cl-repo: system ~a and --system ~a disagree" positional option))
+    (or option positional)))
 
 (defun project-primary-systems (&optional (directory (uiop:getcwd)))
   "Every primary system the top-level .asd files of DIRECTORY name, the one

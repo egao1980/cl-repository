@@ -11,13 +11,13 @@
   (:import-from :cl-oci/descriptor #:descriptor #:descriptor-digest #:descriptor-media-type
                 #:descriptor-size #:descriptor-annotations)
   (:import-from :cl-oci/manifest #:manifest #:manifest-layers #:manifest-config
-                #:manifest-artifact-type)
+                #:manifest-artifact-type #:manifest-annotations)
   (:import-from :cl-oci/media-types #:+cl-system-name-anchor-v1+)
   (:import-from :cl-oci/image-index #:image-index)
   (:import-from :cl-oci/config #:cl-system-config #:config-system-name #:config-layer-roles
                 #:config-provides #:config-version #:config-cffi-libraries)
   (:import-from :cl-oci/serialization #:from-json)
-  (:import-from :cl-oci/annotations #:+ann-title+)
+  (:import-from :cl-oci/annotations #:+ann-title+ #:+ann-version+ #:+cl-alias-for+)
   (:import-from :yason)
   (:import-from :cl-repository-client/platform-resolver #:resolve-manifests)
   (:import-from :cl-repository-client/integrity #:record-file-manifest)
@@ -338,8 +338,15 @@
   (when (and (null (manifest-layers manifest))
              (let ((at (manifest-artifact-type manifest)))
                (and at (string= at +cl-system-name-anchor-v1+))))
-    (error "~a:latest is a system-name anchor (no layers). ~
-            Use an explicit version tag instead." repository))
+    ;; Name the release the anchor points at, so the caller can ask for it (#269).
+    (let* ((ann (manifest-annotations manifest))
+           (target (and ann (gethash +ann-version+ ann)))
+           (alias (and ann (gethash +cl-alias-for+ ann))))
+      (if target
+          (error "~a:latest is a system-name anchor (no layers) for ~@[~a ~]~a. ~
+                  Use that version tag (~a) instead." repository alias target target)
+          (error "~a:latest is a system-name anchor (no layers). ~
+                  Use an explicit version tag instead." repository))))
   (let* ((config-json (pull-verified-blob registry repository (manifest-config manifest)))
          (config (from-json 'cl-system-config
                             (babel:octets-to-string config-json :encoding :utf-8)))
