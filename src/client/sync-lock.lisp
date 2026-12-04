@@ -449,7 +449,8 @@
                           ~@[~%Installed trees of the stale lines: ~{~a~^, ~}. cl-repo pulls ~
                           such a tree again when its registry serves another image for ~
                           the tag (#283); these were not repaired: the registry did not ~
-                          answer, or the image it serves mixes the lines itself.~]"
+                          answer, or the image it serves for the tag mixes the lines ~
+                          itself or is another package's.~]"
                        (mapcar #'describe-line-conflict conflicts)
                        (remove-duplicates
                         (mapcar (lambda (k)
@@ -501,7 +502,16 @@
                      (record-installed-digest (install-result-index-digest result)
                                               (install-result-path result)))
                    (record-lockfile-entry result)
-                   (cond ((equal now serves) t)
+                   (cond ((not (uiop:pathname-equal (install-result-path result) dir))
+                          ;; the tag names another package's image (cffi:0.24.1
+                          ;; is the cffi-grovel image): nothing to repair from
+                          (msg "~&; cl-repo: ~a ~a in ~a is the image of ~a ~a, not of ~a; ~
+                                ~a stays as it is~%"
+                               package version url (install-result-name result)
+                               (install-result-version result) package
+                               (uiop:native-namestring dir))
+                          nil)
+                         ((equal now serves) t)
                          (t (msg "~&; cl-repo: ~a still records ~a after the pull, not ~a~%"
                                  (uiop:native-namestring dir) now serves)
                             nil)))

@@ -431,7 +431,11 @@
       (let ((cl-repository-client/installer:*replace-install* t))
         (%install-into "cffi" "0.24.1" "sha256:new" '("cffi.asd")))
       (ng (probe-file (merge-pathnames "cffi-grovel.asd" dir)) "a repair replaces it")
-      (ok (equal "sha256:new" (cl-repository-client/installer:installed-index-digest dir))))))
+      (ok (equal "sha256:new" (cl-repository-client/installer:installed-index-digest dir)))
+      (let ((cl-repository-client/installer:*replace-install* t))
+        (ok (uiop:pathname-equal dir (%install-into "cffi" "0.24.1" "sha256:new" '("cffi.asd")))
+            "a tree that records the digest is that image: no swap, even on repair"))
+      (ok (= 1 (length (%replaced-trees "cffi")))))))
 
 (deftest issue-226-lock-entry-wants-its-digest
   (with-temp-systems-root (root)

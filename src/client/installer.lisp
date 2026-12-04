@@ -151,11 +151,16 @@
 
 (defun replace-install-p (dir index-digest)
   "True when an install of INDEX-DIGEST into DIR goes through a fresh
-   sibling: DIR exists and records another digest, or *REPLACE-INSTALL*."
+   sibling: DIR exists and records another digest, or records none under
+   *REPLACE-INSTALL*. A tree that records INDEX-DIGEST is that image
+   already and is never swapped: the registry's cffi:0.24.1 named the
+   cffi-grovel image, and a repair of cffi swapped cffi-grovel's tree for an
+   identical one."
   (and (uiop:directory-exists-p dir)
-       (or *replace-install*
-           (let ((have (installed-index-digest dir)))
-             (and have index-digest (not (equal have index-digest)))))))
+       (let ((have (installed-index-digest dir)))
+         (if have
+             (and index-digest (not (equal have index-digest)))
+             *replace-install*))))
 
 (define-condition install-swap-failed (error)
   ((directory :initarg :directory :reader install-swap-failed-directory)
