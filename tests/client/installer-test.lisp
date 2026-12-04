@@ -161,8 +161,10 @@
 ;;; --- stale provides links (#124, #128) ---
 
 (defmacro with-temp-systems-root ((root) &body body)
+  ;; ROOT is systems/ in a fresh directory: replaced/ and staging/ (#283)
+  ;; are its siblings, and go with it.
   `(let* ((,root (uiop:ensure-directory-pathname
-                  (format nil "~a/cl-repo-links-~36r/" (uiop:temporary-directory)
+                  (format nil "~a/cl-repo-links-~36r/systems/" (uiop:temporary-directory)
                           (random (expt 36 6)))))
           (cl-repository-client/installer::*systems-root* ,root))
      (ensure-directories-exist ,root)
@@ -172,7 +174,8 @@
          (let ((name (car (last (pathname-directory d)))))
            (when (provides-link-target name)
              (cl-repository-client/installer::remove-directory-link name))))
-       (uiop:delete-directory-tree ,root :validate t :if-does-not-exist :ignore))))
+       (uiop:delete-directory-tree (uiop:pathname-parent-directory-pathname ,root)
+                                   :validate t :if-does-not-exist :ignore))))
 
 (defun link (root name target)
   (cl-repository-client/installer::make-directory-link
@@ -365,22 +368,70 @@
                        :test #'string=))
           "verify does not count it as a file of the system"))))
 
-(deftest issue-226-stale-install-is-cleared
+(defun %install-into (name version digest files &key fail)
+  "CALL-WITH-INSTALL-DIRECTORY writing FILES (names) as the extraction
+   would; FAIL signals before it returns. → the directory written to."
+  (cl-repository-client/installer::call-with-install-directory
+   name version digest
+   (lambda (target)
+     (dolist (f files) (%touch (merge-pathnames f target) "new"))
+     (when fail (error "extraction failed"))
+     target)))
+
+(defun %replaced-trees (name)
+  (uiop:subdirectories (merge-pathnames (format nil "~a/" name)
+                                        (cl-repository-client/installer:replaced-root))))
+
+(deftest issue-283-a-stale-tree-is-swapped-not-emptied
+  "#226 emptied a stale tree in place before extracting: a process that had
+   loaded it lost its files mid-load. Now the new image goes to a fresh
+   sibling and is swapped in; the old tree waits in replaced/."
   (with-temp-systems-root (root)
     (let ((dir (system-install-path "xml-protocol" "0.1.0")))
-      (%touch (merge-pathnames "xml-backend-native.asd" dir) "")
+      (%touch (merge-pathnames "xml-backend-native.asd" dir) "old")
       (cl-repository-client/installer::record-installed-index-digest dir "sha256:old")
-      (cl-repository-client/installer::clear-stale-install dir "sha256:old")
-      (ok (probe-file (merge-pathnames "xml-backend-native.asd" dir)) "the same digest stays")
-      (cl-repository-client/installer::clear-stale-install dir "sha256:new")
+      (ok (uiop:pathname-equal dir (%install-into "xml-protocol" "0.1.0" "sha256:old"
+                                                  '("xml-protocol.asd")))
+          "the same digest extracts in place")
+      (ok (probe-file (merge-pathnames "xml-backend-native.asd" dir)))
+      (let ((written (%install-into "xml-protocol" "0.1.0" "sha256:new" '("xml-protocol.asd"))))
+        (ok (not (uiop:subpathp written root)) "another digest extracts outside the :tree"))
       (ng (probe-file (merge-pathnames "xml-backend-native.asd" dir))
-          "a tag pushed again: the old tree's files are gone before extraction")))
+          "the dropped file is gone from the install directory")
+      (ok (probe-file (merge-pathnames "xml-protocol.asd" dir)))
+      (ok (equal "sha256:new" (cl-repository-client/installer:installed-index-digest dir)))
+      (let ((aside (%replaced-trees "xml-protocol")))
+        (ok (= 1 (length aside)) "the old tree is kept aside")
+        (ok (and aside (probe-file (merge-pathnames "xml-backend-native.asd" (first aside))))
+            "with its files")
+        (ok (and aside (not (uiop:subpathp (first aside) root))) "outside the :tree"))
+      (ok (null (uiop:subdirectories (cl-repository-client/installer:staging-root)))
+          "nothing is left in staging"))))
+
+(deftest issue-283-a-failed-replacing-install-keeps-the-old-tree
   (with-temp-systems-root (root)
     (let ((dir (system-install-path "xml-protocol" "0.1.0")))
-      (%touch (merge-pathnames "xml-protocol.asd" dir) "")
-      (cl-repository-client/installer::clear-stale-install dir "sha256:new")
-      (ok (probe-file (merge-pathnames "xml-protocol.asd" dir))
-          "a tree that records no digest is left as it is"))))
+      (%touch (merge-pathnames "xml-protocol.asd" dir) "old")
+      (cl-repository-client/installer::record-installed-index-digest dir "sha256:old")
+      (ok (signals (%install-into "xml-protocol" "0.1.0" "sha256:new" '("xml-protocol.asd")
+                                  :fail t)))
+      (ok (equal "sha256:old" (cl-repository-client/installer:installed-index-digest dir))
+          "the old tree is still in place")
+      (ok (null (%replaced-trees "xml-protocol")))
+      (ok (null (uiop:subdirectories (cl-repository-client/installer:staging-root)))
+          "the staging tree is gone"))))
+
+(deftest issue-283-a-tree-without-a-digest-is-replaced-only-on-repair
+  (with-temp-systems-root (root)
+    (let ((dir (system-install-path "cffi" "0.24.1")))
+      (%touch (merge-pathnames "cffi-grovel.asd" dir) "old")
+      (%install-into "cffi" "0.24.1" "sha256:new" '("cffi.asd"))
+      (ok (probe-file (merge-pathnames "cffi-grovel.asd" dir))
+          "no record: an install extracts over it, as before")
+      (let ((cl-repository-client/installer:*replace-install* t))
+        (%install-into "cffi" "0.24.1" "sha256:new" '("cffi.asd")))
+      (ng (probe-file (merge-pathnames "cffi-grovel.asd" dir)) "a repair replaces it")
+      (ok (equal "sha256:new" (cl-repository-client/installer:installed-index-digest dir))))))
 
 (deftest issue-226-lock-entry-wants-its-digest
   (with-temp-systems-root (root)

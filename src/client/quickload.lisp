@@ -49,6 +49,7 @@
   (:import-from :babel #:octets-to-string)
   (:import-from :cl-oci-client/pin #:pinned-system-p)
   (:export #:*registries*
+           #:record-lockfile-entry
            #:add-registry
            #:find-system-in-registry
            #:ensure-systems

@@ -68,6 +68,14 @@
     (make-install-result :path dir :name name :version reference
                          :index-digest (fake-digest name reference) :registry-url url)))
 
+(defun fake-head (registry repository reference)
+  "HEAD of the fake registry: every tag names its FAKE-DIGEST."
+  (declare (ignore registry))
+  (let ((headers (make-hash-table :test 'equal)))
+    (setf (gethash "docker-content-digest" headers)
+          (fake-digest (repository-name repository) reference))
+    (values 200 headers)))
+
 (defun fake-manifest (registry repository reference)
   (declare (ignore registry))
   (let ((headers (make-hash-table :test 'equal)))
@@ -797,8 +805,11 @@
          (*fake-systems* '("cl-repo-ml-pg" "cl-repo-ml-proto" "cl-repo-ml-duck"))
          (*bundles* '((("cl-repo-ml-pg" "1.0") ("cl-repo-ml-proto" "1.0")))))
      (with-fake-registry (,dir)
-       (write-asd ,dir '("cl-repo-ml-pg"))
-       ,@body)))
+       ;; a mixed closure asks the registry which image each carrier's tag
+       ;; names (#283): the one installed
+       (with-stubs ((cl-oci-client/pull:head-manifest #'fake-head))
+         (write-asd ,dir '("cl-repo-ml-pg"))
+         ,@body))))
 
 (defun lock-versions (dir)
   (mapcar (lambda (entry) (cons (first entry) (second entry))) (lock-of dir)))
@@ -999,3 +1010,215 @@
    (lambda ()
      (ok (null (cl-repository-client/sync-lock::remote-digest "cl-utilities" "latest"))
          "several commit tags have no order: no digest"))))
+
+;;; #283: a stale installed tree is repaired on sync. The registry is
+;;; scripted at the HTTP request: the install that repairs the tree is the
+;;; real one (manifest, config and layer pulled, extracted beside the old
+;;; tree, swapped in). cffi 0.24.1, installed on 2026-11-22 by a client that
+;;; recorded no digest, still held cffi-grovel.asd; the current image leaves
+;;; it to the cffi-grovel package, and every sync failed with "mixes
+;;; package lines" until the tree was deleted by hand.
+
+(defparameter *real-install-system* (fdefinition 'cl-repository-client/installer:install-system))
+(defparameter *real-pull-manifest-raw* (fdefinition 'cl-oci-client/pull:pull-manifest-raw))
+
+(defun %crc32 (octets)
+  (let ((crc #xffffffff))
+    (loop for byte across octets
+          do (setf crc (logxor crc byte))
+             (dotimes (bit 8)
+               (setf crc (if (logbitp 0 crc) (logxor #xedb88320 (ash crc -1)) (ash crc -1)))))
+    (logxor crc #xffffffff)))
+
+(defun %le (value width)
+  (let ((out (make-array width :element-type '(unsigned-byte 8))))
+    (dotimes (i width out) (setf (aref out i) (ldb (byte 8 (* 8 i)) value)))))
+
+(defun %gzip (payload)
+  "PAYLOAD as a gzip member of stored deflate blocks."
+  (let ((blocks (loop for start from 0 below (max 1 (length payload)) by 65535
+                      for end = (min (length payload) (+ start 65535))
+                      collect (concatenate '(vector (unsigned-byte 8))
+                                           (%le (if (= end (length payload)) 1 0) 1)
+                                           (%le (- end start) 2)
+                                           (%le (logxor #xffff (- end start)) 2)
+                                           (subseq payload start end)))))
+    (apply #'concatenate '(vector (unsigned-byte 8))
+           #(31 139 8 0 0 0 0 0 0 255)
+           (append blocks (list (%le (%crc32 payload) 4) (%le (length payload) 4))))))
+
+(defun %tar (entries)
+  "Tar octets of ENTRIES, (name . text)."
+  (flexi-streams:with-output-to-sequence (out)
+    (loop for (name . text) in entries
+          for content = (babel:string-to-octets text :encoding :utf-8)
+          for header = (make-array 512 :element-type '(unsigned-byte 8) :initial-element 0)
+          do (replace header (babel:string-to-octets name :encoding :utf-8))
+             (replace header (babel:string-to-octets (format nil "~11,'0o " (length content))
+                                                     :encoding :ascii)
+                      :start1 124)
+             (setf (aref header 156) (char-code #\0))
+             (write-sequence header out)
+             (write-sequence content out)
+             (write-sequence (make-array (mod (- 512 (mod (length content) 512)) 512)
+                                         :element-type '(unsigned-byte 8) :initial-element 0)
+                             out))
+    (write-sequence (make-array 1024 :element-type '(unsigned-byte 8) :initial-element 0) out)))
+
+(defun %sha (octets)
+  (cl-oci/digest:format-digest (cl-oci/digest:compute-digest octets)))
+
+(defun %json-octets (text) (babel:string-to-octets text :encoding :utf-8))
+
+(defun scripted-image (name version files &key provides)
+  "→ (values manifest-digest routes): the image NAME:VERSION in namespace ns,
+   one layer holding FILES ((relative-name . text)) under NAME-VERSION/.
+   ROUTES are ((path body content-type) ...)."
+  (let* ((config (%json-octets
+                  (cl-oci/serialization:to-json
+                   (make-instance 'cl-system-config :system-name name :version version
+                                                    :provides (or provides (list name))))))
+         (layer (%gzip (%tar (loop for (file . text) in files
+                                   collect (cons (format nil "~a-~a/~a" name version file) text)))))
+         (manifest (%json-octets
+                    (format nil "{\"schemaVersion\":2,~
+                                 \"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",~
+                                 \"config\":{\"mediaType\":\"application/vnd.common-lisp.system.config.v1+json\",~
+                                 \"digest\":\"~a\",\"size\":~d},~
+                                 \"layers\":[{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar+gzip\",~
+                                 \"digest\":\"~a\",\"size\":~d}]}"
+                            (%sha config) (length config) (%sha layer) (length layer))))
+         (repo (format nil "ns/~a" name)))
+    (values (%sha manifest)
+            (list (list (format nil "/v2/~a/manifests/~a" repo version) manifest
+                        "application/vnd.oci.image.manifest.v1+json")
+                  (list (format nil "/v2/~a/blobs/~a" repo (%sha config)) config
+                        "application/octet-stream")
+                  (list (format nil "/v2/~a/blobs/~a" repo (%sha layer)) layer
+                        "application/octet-stream")))))
+
+(defun scripted-request (routes requests)
+  "A REGISTRY-REQUEST over ROUTES (SCRIPTED-IMAGE); each request's (method
+   path) is pushed to the cell REQUESTS."
+  (lambda (registry method path &rest keys)
+    (declare (ignore registry keys))
+    (push (list method path) (car requests))
+    (let ((route (assoc path routes :test #'string=)))
+      (unless route
+        (error 'cl-oci-client/conditions:not-found-error :status 404))
+      (destructuring-bind (body content-type) (rest route)
+        (let ((headers (make-hash-table :test 'equal)))
+          (setf (gethash "content-type" headers) content-type
+                (gethash "docker-content-digest" headers) (%sha body))
+          (values (if (eq method :head) nil body) 200 headers))))))
+
+(defun write-tree (name version files &key digest)
+  "An installed tree systems/NAME/VERSION/ holding FILES, recording DIGEST."
+  (let ((dir (system-install-path name version)))
+    (loop for (file . text) in files
+          do (let ((path (merge-pathnames file dir)))
+               (ensure-directories-exist path)
+               (with-open-file (o path :direction :output :if-exists :supersede)
+                 (write-string text o))))
+    (when digest
+      (cl-repository-client/installer::record-installed-index-digest dir digest))
+    dir))
+
+(defparameter *repair-spec*
+  '(("cl-repo-rp-car" ("1.0" "cl-repo-rp-sib"))
+    ("cl-repo-rp-sib" ("1.0"))))
+
+(defparameter *car-files*
+  '(("cl-repo-rp-car.asd"
+     . "(defsystem \"cl-repo-rp-car\" :version \"1.0\" :depends-on (\"cl-repo-rp-sib\"))")))
+
+(defparameter *sib-files*
+  '(("cl-repo-rp-sib.asd" . "(defsystem \"cl-repo-rp-sib\" :version \"1.0\")")))
+
+(defmacro with-repair-registry ((dir routes requests) &body body)
+  "The fake registry with *REPAIR-SPEC*, the project needing cl-repo-rp-car,
+   and the real install over REGISTRY-REQUEST scripted with ROUTES (a place
+   BODY may set). REQUESTS: a cell whose car lists the requests sent."
+  `(let ((*spec* *repair-spec*)
+         (*fake-systems* '("cl-repo-rp-car" "cl-repo-rp-sib"))
+         (,requests (list nil))
+         (,routes '()))
+     (with-fake-registry (,dir)
+       ;; a minimum the stale copy (no :version) does not meet: the sync
+       ;; installs cl-repo-rp-sib, as ws-parity's did cffi-grovel
+       (write-asd ,dir '("cl-repo-rp-car" (:version "cl-repo-rp-sib" "1.0")))
+       (with-stubs ((cl-repository-client/installer:install-system *real-install-system*)
+                    (cl-oci-client/pull:pull-manifest-raw *real-pull-manifest-raw*)
+                    (cl-oci-client/registry:registry-request
+                     (lambda (&rest args)
+                       (apply (scripted-request ,routes ,requests) args))))
+         ,@body))))
+
+(defun stale-car-tree ()
+  "systems/cl-repo-rp-car/1.0/ as an old client left it: no recorded digest,
+   and cl-repo-rp-sib.asd 0.9, which the current image leaves to its own
+   package (cffi 0.24.1 and cffi-grovel.asd, xml-protocol 0.1.0 and
+   xml-backend-native.asd). The project needs cl-repo-rp-sib 1.0."
+  (write-tree "cl-repo-rp-car" "1.0"
+              (append *car-files*
+                      '(("cl-repo-rp-sib.asd" . "(defsystem \"cl-repo-rp-sib\" :version \"0.9\")")))))
+
+(deftest issue-283-sync-repairs-a-stale-tree
+  (with-repair-registry (dir routes requests)
+    (multiple-value-bind (car-digest car-routes) (scripted-image "cl-repo-rp-car" "1.0" *car-files*)
+      (let ((sib-routes (nth-value 1 (scripted-image "cl-repo-rp-sib" "1.0" *sib-files*))))
+        (setf routes (append car-routes sib-routes))
+        (let ((old (stale-car-tree))
+)
+          (ok (null (handler-case (progn (sync dir) nil)
+                      (error (e) (princ-to-string e))))
+              "sync succeeds")
+          (ng (probe-file (merge-pathnames "cl-repo-rp-sib.asd" old))
+              "the stale .asd is gone from the install directory")
+          (ok (probe-file (merge-pathnames "cl-repo-rp-car.asd" old)))
+          (ok (equal car-digest (cl-repository-client/installer:installed-index-digest old))
+              "the tree records the digest the registry serves")
+          (let ((aside (uiop:subdirectories
+                        (merge-pathnames "cl-repo-rp-car/"
+                                         (cl-repository-client/installer:replaced-root)))))
+            (ok (= 1 (length aside)) "the old tree is kept aside")
+            (ok (and aside (probe-file (merge-pathnames "cl-repo-rp-sib.asd" (first aside))))
+                "with its files, for a process that loaded them"))
+          (ok (member '(:get "/v2/ns/cl-repo-rp-car/manifests/1.0") (car requests) :test #'equal)
+              "the image was pulled again")
+          (ok (equal car-digest
+                     (third (find "cl-repo-rp-car" (lock-of dir) :key #'first :test #'string=)))
+              "and locked at its digest"))))))
+
+(deftest issue-283-an-unreachable-registry-keeps-the-error
+  (with-repair-registry (dir routes requests)
+    (let ((sib-routes (nth-value 1 (scripted-image "cl-repo-rp-sib" "1.0" *sib-files*))))
+      (setf routes sib-routes)          ; the registry has no cl-repo-rp-car
+      (let ((old (stale-car-tree))
+)
+        (let ((e (handler-case (progn (sync dir) nil)
+                   (cl-repository-client/sync-lock:mixed-package-lines (e) e))))
+          (ok e "MIXED-PACKAGE-LINES")
+          (ok (and e (search (uiop:native-namestring old) (princ-to-string e)))
+              "naming the tree"))
+        (ok (probe-file (merge-pathnames "cl-repo-rp-sib.asd" old)) "the tree is left as it was")
+        (ok (null (uiop:subdirectories (cl-repository-client/installer:replaced-root))))))))
+
+(deftest issue-283-a-tree-at-the-served-digest-is-not-pulled-again
+  "When the tree already holds the image the registry serves, pulling again
+   changes nothing: the error stays, nothing is pulled."
+  (with-repair-registry (dir routes requests)
+    (multiple-value-bind (car-digest car-routes)
+        (scripted-image "cl-repo-rp-car" "1.0"
+                        (append *car-files*
+                                '(("cl-repo-rp-sib.asd"
+                                   . "(defsystem \"cl-repo-rp-sib\" :version \"0.9\")"))))
+      (let ((sib-routes (nth-value 1 (scripted-image "cl-repo-rp-sib" "1.0" *sib-files*))))
+        (setf routes (append car-routes sib-routes))
+        (let ((old (stale-car-tree))
+)
+          (cl-repository-client/installer::record-installed-index-digest old car-digest)
+          (ok (signals (sync dir) 'cl-repository-client/sync-lock:mixed-package-lines))
+          (ng (member '(:get "/v2/ns/cl-repo-rp-car/manifests/1.0") (car requests)
+                      :test #'equal)
+              "no pull"))))))
