@@ -1222,3 +1222,26 @@
           (ng (member '(:get "/v2/ns/cl-repo-rp-car/manifests/1.0") (car requests)
                       :test #'equal)
               "no pull"))))))
+
+(deftest issue-283-a-tag-naming-another-packages-image-is-no-repair
+  "ghcr.io's cffi:0.24.1 named the cffi-grovel image. Pulling it again
+   installed cffi-grovel, not cffi: the cffi tree is not repaired, the error
+   stays, and cffi-grovel's tree, which already held that image, is not
+   swapped."
+  (with-repair-registry (dir routes requests)
+    (let* ((sib-routes (nth-value 1 (scripted-image "cl-repo-rp-sib" "1.0" *sib-files*)))
+           (as-car (mapcar (lambda (route)
+                             (let* ((path (first route))
+                                    (at (search "ns/cl-repo-rp-sib/" path)))
+                               (cons (concatenate 'string (subseq path 0 at) "ns/cl-repo-rp-car/"
+                                                  (subseq path (+ at (length "ns/cl-repo-rp-sib/"))))
+                                     (rest route))))
+                           sib-routes)))
+      (setf routes (append sib-routes as-car))
+      (let ((old (stale-car-tree)))
+        (ok (signals (sync dir) 'cl-repository-client/sync-lock:mixed-package-lines))
+        (ok (member '(:get "/v2/ns/cl-repo-rp-car/manifests/1.0") (car requests) :test #'equal)
+            "the tag was pulled")
+        (ok (probe-file (merge-pathnames "cl-repo-rp-sib.asd" old)) "the car tree is as it was")
+        (ok (null (uiop:subdirectories (cl-repository-client/installer:replaced-root)))
+            "no tree was swapped")))))
