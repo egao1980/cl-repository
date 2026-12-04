@@ -1,0 +1,229 @@
+# Prebuilt cl-repository-client (cl-repo-bin) per platform. The only place
+# the client is compiled for CI: consumer jobs pull this tree once
+# (setup-client / setup-lisp, prebuilt: auto) instead of the client source
+# plus ~50 bootstrap dependencies, and load the client without a compile.
+#
+#   ghcr.io/egao1980/cl-repository/cl-repo-bin:<version>-<os>-<arch>   immutable
+#   ghcr.io/egao1980/cl-repository/cl-repo-bin:latest-<os>-<arch>      newest release
+#
+# One gzip layer per tag: the client tree exactly as setup-client.sh extracts
+# it for that platform (cl-oci-<version>/, the bootstrap deps, their native
+# overlays), plus _fasl/<implementation-identifier>/ with the fasls this job
+# compiled. The canned ci action maps the tree to its _fasl/ (ci-lib
+# CLIENT-FASL-TRANSLATIONS), wherever it was extracted. The fasls are SBCL's:
+# Roswell's sbcl-bin (SBCL_VERSION) on Linux and Windows, Homebrew's SBCL on
+# macOS, the same Lisps setup-lisp gives consumer jobs. Another Lisp or SBCL
+# version still gets the tree in one pull and compiles once into its own
+# _fasl/ subdirectory.
+name: Publish prebuilt client
+
+on:
+  # Every client release (publish.yml), like ci-base.
+  workflow_run:
+    workflows: ["Publish to GHCR"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: cl-repository-client version to build (empty → latest)
+        required: false
+        default: ""
+      force:
+        description: Replace an existing <version>-<os>-<arch> tag
+        required: false
+        type: boolean
+        default: false
+  # A change to the build is built (not pushed) on every platform first.
+  pull_request:
+    paths:
+      - .github/workflows/publish-client-bin.yml
+      - .github/actions/ci/run.lisp
+      - .github/actions/ci/ci-lib.lisp
+      - .github/actions/setup-client/setup-client.sh
+
+env:
+  BIN_IMAGE: ghcr.io/egao1980/cl-repository/cl-repo-bin
+  CLIENT_IMAGE: ghcr.io/egao1980/cl-repository/cl-repository-client
+  SBCL_VERSION: "2.6.7"
+  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  route:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      map: ${{ steps.mac.outputs.map }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/actions/macos-runner
+      # A pull request's dry build goes to hosted macOS: the self-hosted
+      # slots are busy with the same pull request's test run.
+      - id: mac
+        uses: ./.github/actions/macos-runner
+        with:
+          mode: ${{ github.event_name == 'pull_request' && 'false' || vars.SELF_HOSTED_MACOS }}
+
+  build:
+    needs: route
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, platform: linux/amd64 }
+          - { os: ubuntu-24.04-arm, platform: linux/arm64 }
+          - { os: macos-latest, platform: darwin/arm64 }
+          - { os: windows-latest, platform: windows/amd64 }
+    runs-on: ${{ fromJSON(needs.route.outputs.map)[matrix.os] || matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      PUSH: ${{ github.event_name != 'pull_request' }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - name: Check out with LF line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v5
+
+      - name: Client version
+        id: want
+        env:
+          INPUT: ${{ inputs.version }}
+          RUN_REF: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          # workflow_run of a tag push: head_branch is the tag (v0.27.76).
+          v="${INPUT:-}"
+          if [[ -z "$v" && "${GITHUB_EVENT_NAME}" == workflow_run ]]; then v="${RUN_REF#v}"; fi
+          echo "version=${v:-latest}" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/setup-roswell
+        with:
+          sbcl-version: ${{ env.SBCL_VERSION }}
+
+      # The source path: this is the build the prebuilt tree replaces.
+      - name: Client source tree from OCI
+        id: client
+        uses: ./.github/actions/setup-client
+        env:
+          CL_REPOSITORY_PLATFORM: ${{ matrix.platform }}
+        with:
+          version: ${{ steps.want.outputs.version }}
+          dest: ${{ runner.temp }}/cl-repo-bin/tree
+          prebuilt: "false"
+
+      - name: Tag
+        id: tag
+        env:
+          VER: ${{ steps.client.outputs.client-version }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          tag="${VER}-${PLATFORM%%/*}-${PLATFORM#*/}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          skip=false
+          if [[ "${PUSH}" == true && "${FORCE}" != true ]] \
+             && oras manifest fetch --descriptor "${BIN_IMAGE}:${tag}" >/dev/null 2>&1; then
+            echo "${BIN_IMAGE}:${tag} exists; dispatch with force to replace it"
+            skip=true
+          fi
+          echo "skip=${skip}" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare the build directory
+        if: steps.tag.outputs.skip != 'true'
+        env:
+          TREE: ${{ steps.client.outputs.dest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${TREE}/_fasl" bin-build
+          # No checkout systems on the registry while the client loads.
+          echo "BIN_TREE=${TREE}" >> "$GITHUB_ENV"
+
+      # The canned ci action loads the client exactly as consumer jobs do
+      # (run.lisp, CL_REPOSITORY_DEST = the tree); with _fasl/ present the
+      # fasls land there.
+      - name: Compile the client
+        if: steps.tag.outputs.skip != 'true'
+        uses: ./.github/actions/ci
+        with:
+          phase: load-client
+          working-directory: bin-build
+
+      - name: Pack
+        if: steps.tag.outputs.skip != 'true'
+        id: pack
+        run: |
+          set -euo pipefail
+          tree="${BIN_TREE}"
+          command -v cygpath >/dev/null 2>&1 && tree="$(cygpath -u "${tree}")"
+          ids="$(cd "${tree}/_fasl" && ls | tr '\n' ' ' | sed 's/ $//')"
+          [[ -n "${ids}" ]] || { echo "::error::no fasls under ${tree}/_fasl"; exit 1; }
+          out="${RUNNER_TEMP}/cl-repo-bin/pack"
+          command -v cygpath >/dev/null 2>&1 && out="$(cygpath -u "${out}")"
+          mkdir -p "${out}"
+          tar -C "${tree}" -czf "${out}/cl-repo-bin.tar.gz" .
+          ls -la "${out}/cl-repo-bin.tar.gz"
+          echo "fasl ${ids}"
+          echo "ids=${ids}" >> "$GITHUB_OUTPUT"
+          echo "dir=${out}" >> "$GITHUB_OUTPUT"
+
+      # The point of the artefact: extracted anywhere else, the client loads
+      # with no compile.
+      - name: Load from a moved copy (no compile)
+        if: steps.tag.outputs.skip != 'true'
+        env:
+          PACK: ${{ steps.pack.outputs.dir }}
+        run: |
+          set -euo pipefail
+          moved="${RUNNER_TEMP}/cl-repo-bin/moved"
+          command -v cygpath >/dev/null 2>&1 && moved="$(cygpath -u "${moved}")"
+          rm -rf "${moved}" && mkdir -p "${moved}"
+          tar -C "${moved}" -xzf "${PACK}/cl-repo-bin.tar.gz"
+          dest="${moved}"
+          command -v cygpath >/dev/null 2>&1 && dest="$(cygpath -m "${moved}")"
+          log="${RUNNER_TEMP}/cl-repo-bin/moved.log"
+          (cd bin-build && CL_REPOSITORY_DEST="${dest}" CL_REPO_CI_PHASE=load-client \
+             ros dynamic-space-size=4096 -l "${GITHUB_WORKSPACE}/.github/actions/ci/run.lisp" -q) \
+            > "${log}" 2>&1 || { tail -40 "${log}"; exit 1; }
+          tail -3 "${log}"
+          if grep -q "; compiling file" "${log}"; then
+            grep "; compiling file" "${log}" | head -20
+            echo "::error::the moved copy recompiled the client"
+            exit 1
+          fi
+
+      - name: Push
+        if: steps.tag.outputs.skip != 'true' && env.PUSH == 'true'
+        env:
+          VER: ${{ steps.client.outputs.client-version }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          IDS: ${{ steps.pack.outputs.ids }}
+          PACK: ${{ steps.pack.outputs.dir }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin >/dev/null
+          tags="${TAG}"
+          # latest-<os>-<arch> follows the client's own :latest anchor only.
+          latest="$(oras manifest fetch "${CLIENT_IMAGE}:latest" \
+                    | python3 -c 'import json,sys; print((json.load(sys.stdin).get("annotations") or {}).get("org.opencontainers.image.version",""))' \
+                    | tr -d '\r')"
+          if [[ "${latest}" == "${VER}" ]]; then
+            tags="${tags},latest-${PLATFORM%%/*}-${PLATFORM#*/}"
+          fi
+          cd "${PACK}"
+          oras push "${BIN_IMAGE}:${tags}" \
+            --artifact-type application/vnd.common-lisp.cl-repo-bin.v1 \
+            --annotation "org.opencontainers.image.version=${VER}" \
+            --annotation "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --annotation "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --annotation "dev.common-lisp.cl-repo-bin.platform=${PLATFORM}" \
+            --annotation "dev.common-lisp.cl-repo-bin.fasl=${IDS}" \
+            "cl-repo-bin.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip"
+          echo "pushed ${BIN_IMAGE}:${tags}"
