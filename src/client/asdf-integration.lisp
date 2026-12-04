@@ -266,9 +266,10 @@
         (let ((names (remove-duplicates names :test #'string=)))
           (dolist (name names)
             (setf install-part (remove name install-part :key #'car :test #'string=))
-            (let ((sys-dir (uiop:directory-exists-p
-                            (merge-pathnames (format nil "~a/" name) root-true))))
-              (when sys-dir
+            ;; named as OWN-INSTALL-COPIES lists it: a provides link stays
+            ;; a link (DIRECTORY-EXISTS-P would resolve it)
+            (let ((sys-dir (merge-pathnames (format nil "~a/" name) root-true)))
+              (when (uiop:directory-exists-p sys-dir)
                 (let ((copy (own-install-copy name sys-dir root-true *locked-versions*)))
                   (when copy (setf install-part (append install-part (list copy))))))))
           (when client-context
