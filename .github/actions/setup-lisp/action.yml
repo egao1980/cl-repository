@@ -19,6 +19,12 @@ inputs:
   install-sbcl:
     required: false
     default: "true"
+  lisp:
+    description: >-
+      Another Lisp for `ros -L`, with its version (e.g. ccl-bin/1.14): see
+      setup-roswell's `lisp`. Installed on GitHub-hosted runners only.
+    required: false
+    default: ""
   version:
     description: Client OCI tag (install path only). :latest is resolved before cache.
     required: false
@@ -154,6 +160,7 @@ runs:
         sbcl-version: ${{ inputs.sbcl-version }}
         roswell-version: ${{ inputs.roswell-version }}
         install-sbcl: ${{ inputs.install-sbcl }}
+        lisp: ${{ inputs.lisp }}
         # ~/.roswell is cached above with the client tree's key.
         cache: "false"
 
@@ -164,6 +171,7 @@ runs:
         sbcl-version: ${{ inputs.sbcl-version }}
         roswell-version: ${{ inputs.roswell-version }}
         install-sbcl: ${{ inputs.install-sbcl }}
+        lisp: ${{ inputs.lisp }}
         # ~/.roswell is cached above with the client tree's key.
         cache: "false"
 

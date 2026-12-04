@@ -220,26 +220,17 @@ jobs:
       run:
         shell: bash
     env:
-      CL_REPOSITORY_LISP: ccl-bin
+      CL_REPOSITORY_LISP: ccl-bin/1.14
     steps:
       - uses: actions/checkout@v5
 
+      # The Lisp names its version: `ros -L ccl-bin` reads ccl-bin.version from
+      # Roswell's config, which a self-hosted runner shares (#316). Installed
+      # on a hosted runner only.
       - uses: ./.github/actions/setup-roswell
         with:
           install-sbcl: "false"
-
-      # Never `ros install` or `ros use` where Roswell's config is shared
-      # (the self-hosted Mac): both change the default Lisp for every ros.
-      - name: CCL
-        run: |
-          set -euo pipefail
-          probe() { ros -L ccl-bin -e '(format t "~&lisp ~A ~A~%features ~S~%" (lisp-implementation-type) (lisp-implementation-version) (remove-if-not (lambda (f) (member f (quote (:arm64 :x86-64 :darwin))))  *features*))' -q </dev/null; }
-          if ! probe; then
-            [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] \
-              || { echo "::error::no ccl-bin on this self-hosted runner"; exit 1; }
-            ros install ccl-bin
-            probe
-          fi
+          lisp: ${{ env.CL_REPOSITORY_LISP }}
 
       - name: Client dependencies from OCI (for the Lisp's platform)
         uses: ./.github/actions/setup-client
@@ -250,7 +241,7 @@ jobs:
         run: |
           set -euo pipefail
           unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
-          cli() { ros -L ccl-bin +Q -- "$GITHUB_WORKSPACE/roswell/cl-repo.ros" "$@" </dev/null; }
+          cli() { ros -L "$CL_REPOSITORY_LISP" +Q -- "$GITHUB_WORKSPACE/roswell/cl-repo.ros" "$@" </dev/null; }
           mkdir -p ccl-demo
           cat > ccl-demo/ccl-demo.asd <<'ASD'
           (defsystem "ccl-demo" :version "0.0.1" :depends-on ("alexandria" "cl-stack-zstd")
@@ -267,7 +258,7 @@ jobs:
           grep -q "zstd round trip ok" "$RUNNER_TEMP/ccl-test.log" \
             || { echo "::error::the test-op did not run"; exit 1; }
           cd "$GITHUB_WORKSPACE"
-          ros -L ccl-bin +Q -e '(require "asdf")' -e '(progn
+          ros -L "$CL_REPOSITORY_LISP" +Q -e '(require "asdf")' -e '(progn
               (setf *debugger-hook* (lambda (c h) (declare (ignore h)) (format t "~&error: ~A~%" c) (uiop:quit 1)))
               (asdf:initialize-source-registry
                `(:source-registry (:directory ,(uiop:getcwd))
@@ -287,7 +278,7 @@ jobs:
         run: |
           unset CL_REPOSITORY_CLIENT_DIR
           if CL_REPO_HTTP_BACKEND=no-such-backend \
-               ros -L ccl-bin +Q -- "$GITHUB_WORKSPACE/roswell/cl-repo.ros" list </dev/null > "$RUNNER_TEMP/ccl-err.log" 2>&1; then
+               ros -L "$CL_REPOSITORY_LISP" +Q -- "$GITHUB_WORKSPACE/roswell/cl-repo.ros" list </dev/null > "$RUNNER_TEMP/ccl-err.log" 2>&1; then
             tail -20 "$RUNNER_TEMP/ccl-err.log"
             echo "::error::an error while loading exited 0"
             exit 1

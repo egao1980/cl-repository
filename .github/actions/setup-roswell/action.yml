@@ -20,6 +20,17 @@ inputs:
     description: If true, ros install sbcl-bin/$sbcl-version and ros use it.
     required: false
     default: "true"
+  lisp:
+    description: >-
+      Another Lisp for `ros -L`, a Roswell name with its version (e.g.
+      ccl-bin/1.14; without one Roswell reads <impl>.version from its config).
+      Probed after SBCL. A GitHub-hosted runner installs it when missing
+      (archives cached, default Lisp kept). A self-hosted runner never installs:
+      Roswell keeps its config in the runner account's ~/.roswell whatever the
+      job's HOME (it honours ROSWELL_HOME, not HOME), so an install there would
+      change every ros on the machine. Install it once outside CI.
+    required: false
+    default: ""
   cache:
     description: >-
       Cache ~/.roswell here. setup-lisp passes false: it caches ~/.roswell
@@ -158,3 +169,17 @@ runs:
           echo "ros install sbcl-bin/${VER} failed after retries" >&2
           exit 1
         fi
+
+    - name: Cache Roswell archives (${{ inputs.lisp }})
+      if: inputs.lisp != '' && runner.environment == 'github-hosted'
+      uses: actions/cache@v5
+      with:
+        path: ~/.roswell/archives
+        key: ${{ runner.os }}-${{ runner.arch }}-roswell-archives-${{ inputs.lisp }}
+
+    - name: Lisp ${{ inputs.lisp }}
+      if: inputs.lisp != ''
+      shell: bash
+      env:
+        EXTRA_LISP: ${{ inputs.lisp }}
+      run: bash "${GITHUB_ACTION_PATH}/extra-lisp.sh"
