@@ -130,17 +130,32 @@ cd my-project
 CL_REPOSITORY_DEST=$HOME/cl-repo-client ros -L ccl-bin +Q -l sync.lisp -q </dev/null
 ```
 
-The CLI itself runs in CCL too: `ros -L ccl-bin +Q -- $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo.ros sync`. The `roswell/cl-repo` launcher, and the `cl-repo` that `install.sh` writes, always use Roswell's default Lisp; `ros use ccl-bin` makes CCL the default for every `ros` command.
+The CLI itself runs in CCL too: `ros -L ccl-bin +Q -- $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo.ros sync`. The `roswell/cl-repo` launcher, and the `cl-repo` that `install.sh` writes, always use Roswell's default Lisp; `ros use ccl-bin` makes CCL the default for every `ros` command. From 0.27.76 `cl-repo.ros` exits 1 when an error reaches the debugger on CCL; before, CCL's break loop read EOF from a closed stdin and the command exited 0 ([#310](https://github.com/egao1980/cl-repository/issues/310)).
 
 The first load compiles the client and its dependencies in CCL, which takes several minutes. The client warns that the async HTTP backend is unavailable when its native libraries do not load, and uses dexador instead.
 
-**Apple Silicon.** Roswell's `ccl-bin` there is an x86_64 build that runs under Rosetta, and it needs x86_64 native libraries. Before 0.27.75, `setup-client.sh` chose them by `uname -m` (arm64), so CCL could not load the client (`incompatible architecture`, [#301](https://github.com/egao1980/cl-repository/issues/301)). Fixed in 0.27.75: the script asks the Lisp, so name CCL and run it as is:
+**Apple Silicon, CCL 1.14.** CCL 1.14 (2026-10-28) is the first release with native darwin-arm64 and linux-arm64 builds. Roswell's `ccl-bin` installs them only from Roswell HEAD ([roswell#625](https://github.com/roswell/roswell/pull/625), after 26.10.119) until the next Roswell release; Roswell 26.10.119 and older install the x86_64 build, and their `ros` cannot start the arm64 one ("ccl-bin/1.14 does not exist"). `setup-client.sh` asks this CCL for its platform and pulls the darwin/arm64 overlays:
+
+```sh
+brew install --HEAD roswell          # or build Roswell from git
+ros install ccl-bin/1.14             # also makes it the default Lisp (below)
+ros -L ccl-bin/1.14 -e '(princ (lisp-implementation-version))' -q
+# Version 1.14 (v1.14) darwinarm64
+CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V CL_REPOSITORY_LISP=ccl-bin/1.14 bash setup-client.sh
+# Native overlays for darwin/arm64 (from the Lisp (ros -L ccl-bin/1.14))
+```
+
+`ros install` also makes the Lisp it installs Roswell's default, so the `cl-repo` command and every plain `ros` now start CCL 1.14; `ros use sbcl-bin` makes SBCL the default again. Roswell keeps its default in `~/.roswell/config`, which every Roswell on the machine reads, CI runners under the same user included.
+
+**The backend on CCL 1.14 arm64.** The arm64 OpenSSL (cl-stack-ssl) and libuv (event-backend-libuv) overlays load, but CCL 1.14's arm64 compiler cannot compile http-backend-async: it fails on a closure over 30 or more values ("vinsn immediate 260 (shift 0) out of range for operand class :SIMM9", [http-backend-async#101](https://github.com/egao1980/http-backend-async/issues/101)). CCL fixed this after 1.14. From 0.27.76 the client warns that the async backend is unavailable and uses dexador, so `ensure-http-backend` returns the dexador backend ([#309](https://github.com/egao1980/cl-repository/issues/309)). In 0.27.75 the error ends every command that makes a request; set `CL_REPO_HTTP_BACKEND=dexador` there. Packages with native overlays install their arm64 libraries and load: `cl-repo install cl-stack-zstd` and `cl-repo test` of a project that uses it pass in CCL 1.14.
+
+**Apple Silicon, older CCL (Rosetta).** Roswell's `ccl-bin` before 1.14, and any `ccl-bin` from Roswell 26.10.119 or older, is an x86_64 build that runs under Rosetta, and it needs x86_64 native libraries. Before 0.27.75, `setup-client.sh` chose them by `uname -m` (arm64), so CCL could not load the client (`incompatible architecture`, [#301](https://github.com/egao1980/cl-repository/issues/301)). Fixed in 0.27.75: the script asks the Lisp, so name CCL and run it as is:
 
 ```sh
 CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V CL_REPOSITORY_LISP=ccl-bin bash setup-client.sh
 ```
 
-The OpenSSL and libuv packages have no darwin/amd64 overlay yet, so this CCL uses the system's OpenSSL and the dexador backend.
+The OpenSSL and libuv packages have no darwin/amd64 overlay yet, so this CCL, and CCL on an Intel Mac, uses the system's OpenSSL and the dexador backend.
 
 ## Commands
 
