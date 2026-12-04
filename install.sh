@@ -49,12 +49,14 @@ physical() { (CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P); }
 release="$(mktemp -d "$store/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
 release="$(physical "$release")"
 chmod 755 "$release"
-# cl-repo's fasl root holds a tree of fasls per client path.
+# cl-repo's fasl root holds a tree of fasls per client path. Best effort: a
+# cl-repo still compiling into a tree makes rm fail ("Directory not empty"),
+# and a cache left behind must not fail the install.
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/common-lisp/cl-repo"
 drop_fasls_of() {
   local d
   for d in "$cache_root"/*/"${1#/}"; do
-    [[ -d "$d" ]] && rm -rf "$d"
+    if [[ -d "$d" ]]; then rm -rf "$d" 2>/dev/null || true; fi
   done
   return 0
 }
@@ -171,8 +173,10 @@ fi
 link=""
 current="$release"
 release=""
-# Fasls compiled at the plain directory's path: no cl-repo runs from it now.
-[[ -n "$legacy" ]] && drop_fasls_of "$DEST"
+# Fasls compiled at DEST's own path, by the plain-directory layout. Dropped
+# from the install after the one that made DEST a symlink: until then a
+# cl-repo the old command started may still be loading them.
+[[ -z "$legacy" ]] && drop_fasls_of "$DEST"
 
 # Releases other than the current and the previous one, once unchanged for an
 # hour: a cl-repo still running from one has had that long to finish, and an
@@ -181,7 +185,7 @@ for d in "$store"/*/; do
   d="$(physical "$d")" || continue
   [[ "$d" == "$current" || "$d" == "$previous" ]] && continue
   [[ -n "$(find "$d" -maxdepth 0 -mmin -60)" ]] && continue
-  rm -rf "$d"
+  rm -rf "$d" 2>/dev/null || echo "install.sh: could not remove all of $d" >&2
   drop_fasls_of "$d"
 done
 
