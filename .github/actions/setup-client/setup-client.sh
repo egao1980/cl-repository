@@ -13,7 +13,8 @@ DEST_IN="${CL_REPOSITORY_DEST:-.cl-repository}"
 TOKEN="${GITHUB_TOKEN:-}"
 ACTOR="${GITHUB_ACTOR:-}"
 
-if [[ "${DEST_IN}" = /* ]]; then
+# An absolute dest: /…, or D:\… / D:/… on Windows (runner.temp).
+if [[ "${DEST_IN}" = /* || "${DEST_IN}" =~ ^[A-Za-z]:[\\/] ]]; then
   DEST="${DEST_IN}"
 else
   DEST="${WORKSPACE}/${DEST_IN}"
@@ -437,11 +438,14 @@ main() {
     QLFILE="${CLIENT_DIR}/qlfile"
     if [[ -f "${QLFILE}" ]]; then
       log "Pulling client bootstrap deps from OCI (${SYSTEMS_NS})"
+      # Not a process substitution: its failure would not stop the script
+      # (a Windows dest read as relative went on to a broken tree).
+      seeds_text="$(qlfile_seeds "${QLFILE}")" || die "cannot read ${QLFILE}"
       seeds=()
       while IFS= read -r s; do
         s="$(nocr "${s}")"
         [[ -n "${s}" ]] && seeds+=("${s}")
-      done < <(qlfile_seeds "${QLFILE}")
+      done <<< "${seeds_text}"
       pull_system_tree "${DEST}" "${seeds[@]}"
     else
       log "No qlfile in extracted client; skipping dep pull"

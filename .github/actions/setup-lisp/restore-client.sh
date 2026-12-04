@@ -6,7 +6,8 @@ WORKSPACE="${GITHUB_WORKSPACE:-$(pwd)}"
 DEST_IN="${CL_REPOSITORY_DEST:-.cl-repository}"
 WANT_VER="${CL_REPOSITORY_CLIENT_VERSION:-}"
 
-if [[ "${DEST_IN}" = /* ]]; then
+# An absolute dest: /…, or D:\… / D:/… on Windows (runner.temp).
+if [[ "${DEST_IN}" = /* || "${DEST_IN}" =~ ^[A-Za-z]:[\\/] ]]; then
   DEST="${DEST_IN}"
 else
   DEST="${WORKSPACE}/${DEST_IN}"
