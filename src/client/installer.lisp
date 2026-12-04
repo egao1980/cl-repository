@@ -62,11 +62,19 @@
            #:client-tree-package))
 (in-package :cl-repository-client/installer)
 
-(defvar *systems-root*
-  (merge-pathnames ".local/share/cl-repository/systems/" (user-homedir-pathname))
-  "Root directory for installed systems.")
+(defvar *systems-root* nil
+  "Root directory for installed systems, or NIL for the default one
+   (DEFAULT-SYSTEMS-ROOT), found when it is asked for: a saved image must
+   not keep the home or XDG_DATA_HOME of the machine that built it.")
 
-(defun systems-root () *systems-root*)
+(defun default-systems-root ()
+  "<XDG_DATA_HOME>/cl-repository/systems/, XDG_DATA_HOME being
+   ~/.local/share/ when unset or not absolute (#294)."
+  (merge-pathnames "cl-repository/systems/"
+                   (or (uiop:getenv-absolute-directory "XDG_DATA_HOME")
+                       (merge-pathnames ".local/share/" (user-homedir-pathname)))))
+
+(defun systems-root () (or *systems-root* (default-systems-root)))
 
 (defun safe-path-component-p (string)
   "T when STRING is safe to use as a single directory component under
@@ -89,7 +97,7 @@
   "Path where a system version gets installed."
   (check-path-component name "system name")
   (check-path-component version "version")
-  (merge-pathnames (format nil "~a/~a/" name version) *systems-root*))
+  (merge-pathnames (format nil "~a/~a/" name version) (systems-root)))
 
 ;;; #226: an install directory records the index digest it was installed
 ;;; from. A tag pushed again (xml-protocol:0.1.0) names another digest; the
@@ -606,7 +614,7 @@
 
 (defun system-name-directory (name)
   "systems/NAME/ under *SYSTEMS-ROOT*, as named (links not followed)."
-  (merge-pathnames (format nil "~a/" name) *systems-root*))
+  (merge-pathnames (format nil "~a/" name) (systems-root)))
 
 ;;; Links on Windows (#222). There TRUENAME does not resolve a junction
 ;;; (SBCL asks GetFullPathName, which leaves reparse points alone), so the
@@ -665,7 +673,7 @@
    not exist."
   (let ((true (uiop:truename* path)))
     (if (and true (uiop:os-windows-p))
-        (let ((root (uiop:truename* *systems-root*)))
+        (let ((root (uiop:truename* (systems-root))))
           (if (and root (uiop:subpathp true root))
               (let* ((below (nthcdr (length (pathname-directory root)) (pathname-directory true)))
                      (target (and (stringp (first below))
@@ -688,11 +696,11 @@
    On Windows TRUENAME does not resolve the junction; `dir /AL` names its
    target (WINDOWS-DIRECTORY-LINKS, #222)."
   (if (uiop:os-windows-p)
-      (let ((target (cdr (assoc name (windows-directory-links *systems-root*)
+      (let ((target (cdr (assoc name (windows-directory-links (systems-root))
                                 :test #'string-equal))))
         (and target (or (uiop:truename* target) target)))
       (let ((real (ignore-errors (truename (system-name-directory name))))
-            (root (ignore-errors (truename *systems-root*))))
+            (root (ignore-errors (truename (systems-root)))))
         (when (and real root
                    (not (uiop:pathname-equal
                          real (merge-pathnames (format nil "~a/" name) root))))
@@ -700,7 +708,7 @@
 
 (defun remove-directory-link (name)
   "Remove the link systems/NAME itself, never what it points at."
-  (let ((link (concatenate 'string (uiop:native-namestring *systems-root*) name)))
+  (let ((link (concatenate 'string (uiop:native-namestring (systems-root)) name)))
     (run-link-command (if (uiop:os-windows-p)
                           (list "cmd" "/c" "rmdir" link)
                           (list "rm" link)))))
@@ -729,7 +737,7 @@
           (canonical (ignore-errors (truename (system-name-directory canonical-name))))
           (removed nil))
       (when canonical
-        (dolist (dir (ignore-errors (uiop:subdirectories *systems-root*)))
+        (dolist (dir (ignore-errors (uiop:subdirectories (systems-root))))
           (let ((x (car (last (pathname-directory dir)))))
             (when (and (stringp x)
                        (safe-path-component-p x)
@@ -790,17 +798,17 @@
   "Create symlinks for provided system names that differ from the canonical name.
    E.g., systems/cffi-toolchain -> systems/cffi"
   (when provides
-    (let ((canonical-dir (merge-pathnames (format nil "~a/" canonical-name) *systems-root*)))
+    (let ((canonical-dir (merge-pathnames (format nil "~a/" canonical-name) (systems-root))))
       (dolist (provided provides)
         (unless (or (string= provided canonical-name)
                     ;; Provides names come from remote config -- never let them
                     ;; escape *systems-root* via separators or dot components.
                     (not (safe-path-component-p provided)))
-          (let ((link-path (merge-pathnames (format nil "~a" provided) *systems-root*)))
+          (let ((link-path (merge-pathnames (format nil "~a" provided) (systems-root))))
             (unless (probe-file link-path)
               (handler-case
                   (progn
-                    (ensure-directories-exist *systems-root*)
+                    (ensure-directories-exist (systems-root))
                     (make-directory-link link-path canonical-dir)
                     (msg "~&  Symlink ~a -> ~a~%" provided canonical-name))
                 (error (e)

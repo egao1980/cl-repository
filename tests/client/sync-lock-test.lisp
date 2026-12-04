@@ -1246,6 +1246,136 @@
         (ok (null (uiop:subdirectories (cl-repository-client/installer:replaced-root)))
             "no tree was swapped")))))
 
+;;; A stale tree of a direct dependency (#295). woo:0.12.0 was published
+;;; again; the installed woo/0.12.0 held the old image, which still carried
+;;; clack-handler-woo.asd at the same version. Nothing mixed lines, so the
+;;; sync kept the tree and never installed clack-handler-woo's own package.
+
+(defun batch-over (routes requests)
+  "A REGISTRY-REQUEST-BATCH over the scripted registry: each answer a list
+   of values, or the condition."
+  (lambda (batch)
+    (mapcar (lambda (request)
+              (handler-case (multiple-value-list
+                             (apply (scripted-request (funcall routes) requests) request))
+                (error (e) e)))
+            batch)))
+
+(defun old-car-tree (digest)
+  "systems/cl-repo-rp-car/1.0/ from an older image of the tag, recording
+   DIGEST: it carries cl-repo-rp-sib.asd 1.0, which the project needs."
+  (write-tree "cl-repo-rp-car" "1.0" (append *car-files* *sib-files*) :digest digest))
+
+(defun sib-dir ()
+  (system-install-path "cl-repo-rp-sib" "1.0"))
+
+(deftest issue-295-sync-repairs-a-stale-direct-dependency
+  (with-repair-registry (dir routes requests)
+    (multiple-value-bind (car-digest car-routes) (scripted-image "cl-repo-rp-car" "1.0" *car-files*)
+      (let ((sib-routes (nth-value 1 (scripted-image "cl-repo-rp-sib" "1.0" *sib-files*))))
+        (setf routes (append car-routes sib-routes))
+        (with-stubs ((cl-oci-client/registry:registry-request-batch
+                      (batch-over (lambda () routes) requests)))
+          (let ((old (old-car-tree "sha256:0ld")))
+            (ok (null (handler-case (progn (sync dir) nil)
+                        (error (e) (princ-to-string e))))
+                "sync succeeds")
+            (ok (equal car-digest (cl-repository-client/installer:installed-index-digest old))
+                "the tree records the digest the registry serves")
+            (ng (probe-file (merge-pathnames "cl-repo-rp-sib.asd" old))
+                "the old image's cl-repo-rp-sib.asd is gone")
+            (ok (member '(:head "/v2/ns/cl-repo-rp-car/manifests/1.0") (car requests)
+                        :test #'equal)
+                "the tag was asked for with a HEAD")
+            (ok (probe-file (merge-pathnames "cl-repo-rp-sib.asd" (sib-dir)))
+                "cl-repo-rp-sib is installed from its own package")
+            (let ((lock (lock-of dir)))
+              (ok (equal car-digest
+                         (third (find "cl-repo-rp-car" lock :key #'first :test #'string=)))
+                  "the lock records the served digest")
+              (ok (find "cl-repo-rp-sib" lock :key #'first :test #'string=)
+                  "and cl-repo-rp-sib"))
+            (ok (= 1 (length (uiop:subdirectories
+                              (merge-pathnames "cl-repo-rp-car/"
+                                               (cl-repository-client/installer:replaced-root)))))
+                "the old tree is kept aside")))))))
+
+(deftest issue-295-a-tree-at-the-served-digest-is-not-asked-again
+  "A tree that records what this sync pulled, or the digest the HEAD
+   gives, stays; a second sync asks nothing that would pull it."
+  (with-repair-registry (dir routes requests)
+    (multiple-value-bind (car-digest car-routes) (scripted-image "cl-repo-rp-car" "1.0" *car-files*)
+      (let ((sib-routes (nth-value 1 (scripted-image "cl-repo-rp-sib" "1.0" *sib-files*))))
+        (setf routes (append car-routes sib-routes))
+        (with-stubs ((cl-oci-client/registry:registry-request-batch
+                      (batch-over (lambda () routes) requests)))
+          (write-tree "cl-repo-rp-car" "1.0" *car-files* :digest car-digest)
+          (ok (null (handler-case (progn (sync dir) nil)
+                      (error (e) (princ-to-string e)))))
+          (ng (member '(:get "/v2/ns/cl-repo-rp-car/manifests/1.0") (car requests)
+                      :test #'equal)
+              "no pull of the tree that holds the served image"))))))
+
+(defun stale-lock (dir entries)
+  "cl-repo.lock with ENTRIES ((system version digest) ...), its inputs
+   record not the project's: the sync resolves, the entries pin."
+  (write-lockfile (loop for (system version digest) in entries
+                        collect (lock-entry-for system version digest "https://fake.test"))
+                  (merge-pathnames "cl-repo.lock" dir)
+                  '(("other.asd" "sha256:0"))))
+
+(deftest issue-295-a-lock-pinned-digest-is-kept
+  "The registry's tag moved on, but cl-repo.lock pins the digest the tree
+   holds: nothing is asked or pulled, and the lock keeps it."
+  (with-repair-registry (dir routes requests)
+    (multiple-value-bind (pinned) (scripted-image "cl-repo-rp-car" "1.0"
+                                                  (append *car-files* *sib-files*))
+      (let ((car-routes (nth-value 1 (scripted-image "cl-repo-rp-car" "1.0" *car-files*)))
+            (sib-routes (nth-value 1 (scripted-image "cl-repo-rp-sib" "1.0" *sib-files*))))
+        (setf routes (append car-routes sib-routes))
+        (with-stubs ((cl-oci-client/registry:registry-request-batch
+                      (batch-over (lambda () routes) requests)))
+          (let ((old (old-car-tree pinned)))
+            (stale-lock dir `(("cl-repo-rp-car" "1.0" ,pinned)))
+            (ok (null (handler-case (progn (sync dir) nil)
+                        (error (e) (princ-to-string e))))
+                "sync succeeds")
+            (ok (equal pinned (cl-repository-client/installer:installed-index-digest old))
+                "the tree keeps the pinned image")
+            (ng (find-if (lambda (r) (search "cl-repo-rp-car/manifests" (second r)))
+                         (car requests))
+                "the tag was neither asked for nor pulled")
+            (ok (equal pinned
+                       (third (find "cl-repo-rp-car" (lock-of dir) :key #'first :test #'string=)))
+                "the lock keeps the pinned digest")))))))
+
+(deftest issue-295-a-tree-off-its-lock-pin-gets-the-pinned-image
+  "The tree records another digest than the lock's pin: the pinned image
+   is pulled by its digest, not the tag's current one."
+  (with-repair-registry (dir routes requests)
+    (multiple-value-bind (pinned pinned-routes)
+        (scripted-image "cl-repo-rp-car" "1.0" *car-files*)
+      (let ((sib-routes (nth-value 1 (scripted-image "cl-repo-rp-sib" "1.0" *sib-files*))))
+        ;; the tag itself now names nothing here; the pin is served by digest
+        (setf routes (append (cons (list (format nil "/v2/ns/cl-repo-rp-car/manifests/~a" pinned)
+                                         (second (first pinned-routes))
+                                         (third (first pinned-routes)))
+                                   (rest pinned-routes))
+                             sib-routes))
+        (with-stubs ((cl-oci-client/registry:registry-request-batch
+                      (batch-over (lambda () routes) requests)))
+          (let ((old (old-car-tree "sha256:0ld")))
+            (stale-lock dir `(("cl-repo-rp-car" "1.0" ,pinned)))
+            (ok (null (handler-case (progn (sync dir) nil)
+                        (error (e) (princ-to-string e))))
+                "sync succeeds")
+            (ok (member (list :get (format nil "/v2/ns/cl-repo-rp-car/manifests/~a" pinned))
+                        (car requests) :test #'equal)
+                "pulled by the pinned digest")
+            (ok (equal pinned (cl-repository-client/installer:installed-index-digest old)))
+            (ok (probe-file (merge-pathnames "cl-repo-rp-sib.asd" (sib-dir)))
+                "cl-repo-rp-sib is installed from its own package")))))))
+
 ;;; Imports that share a checkout (cl-stack-systems#96) each ship it whole:
 ;;; clack-handler-woo's image carries woo.asd and woo's sources, byte for
 ;;; byte what woo's own image holds. ASDF finding woo there is one line.

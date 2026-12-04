@@ -298,7 +298,7 @@ The artifacts are ordinary OCI images. `oras`, `crane`, and `skopeo` can pull th
 
 ### Removing old versions
 
-`cl-repo install` and `sync` add a directory per version under `~/.local/share/cl-repository/systems/NAME/VERSION/` and never remove one. `cl-repo prune` lists the versions nothing uses any more and how much space they take; `cl-repo prune --delete` removes them.
+`cl-repo install` and `sync` add a directory per version under `~/.local/share/cl-repository/systems/NAME/VERSION/` (`$XDG_DATA_HOME/cl-repository/systems/` when `XDG_DATA_HOME` is set) and never remove one. A sync compares each installed tree of the closure with the image the registry serves for its tag (or the digest `cl-repo.lock` pins) and pulls a stale one again. `cl-repo prune` lists the versions nothing uses any more and how much space they take; `cl-repo prune --delete` removes them.
 
 ```sh
 cl-repo prune                         # list only

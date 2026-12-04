@@ -23,7 +23,8 @@
                 #:lockfile-closure-gap #:lockfile-policy-gap #:lockfile-reproduction-gap
                 #:install-lockfile-entries #:lockfile-tag-moved
                 #:closure-line-conflicts #:line-conflict-package #:describe-line-conflict
-                #:lockfile-line-gap #:mixed-package-lines #:repair-stale-line-trees)
+                #:lockfile-line-gap #:mixed-package-lines #:repair-stale-line-trees
+                #:refresh-stale-installs)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form
                 #:quiet-deps-form)
@@ -753,12 +754,12 @@ install tree, since the project's .asd is read in this image."
                           (project-secondary-systems name dir)))
           :also-tests (getf (ci-plist name) :also-tests t))))
 
-(defun project-closure (dir &optional system)
+(defun project-closure (dir &optional system (qlfile t))
   "(values closure missing) of the project in DIR, or of SYSTEM alone: every
    system name the sync's dependency walk reaches from the project systems
-   and their extras, the .asd files' :defsystem-depends-on and the findable
-   qlfile entries; and the names it finds unsatisfied. Reads .asd files and
-   installs nothing."
+   and their extras, the .asd files' :defsystem-depends-on and (QLFILE) the
+   findable qlfile entries; and the names it finds unsatisfied. Reads .asd
+   files and installs nothing."
   (let ((closure '()) (missing '()))
     (flet ((add (names unmet)
              (setf closure (union closure names :test #'string=)
@@ -767,8 +768,9 @@ install tree, since the project's .asd is read in this image."
         (multiple-value-call #'add
                              (apply #'dependency-closure name (sync-walk-options name dir system))))
       (let ((extra (append (mapcar #'car (defsystem-depends-on-requirements dir))
-                           (remove-if-not (lambda (name) (asdf:find-system name nil))
-                                          (qlfile-system-names dir)))))
+                           (and qlfile
+                                (remove-if-not (lambda (name) (asdf:find-system name nil))
+                                               (qlfile-system-names dir))))))
         (when extra
           (multiple-value-bind (unmet minimums names) (collect-missing-asdf-deps '() extra)
             (declare (ignore minimums))
@@ -861,6 +863,33 @@ install tree, since the project's .asd is read in this image."
     (dolist (name entries)
       (when (asdf:find-system name nil)
         (ensure-system-dependencies name :also-tests nil :newest t :keep entries)))))
+
+(defun refresh-project-trees (dir system &key installs checked (qlfile t))
+  "REFRESH-STALE-INSTALLS for the closure of the project in DIR (SYSTEM
+   only, when given), the pins being its cl-repo.lock's entries. After a
+   swap the closure's systems are cleared (except the ones this image runs)
+   and the source registry scanned again: a system found in the old tree
+   (clack-handler-woo in woo's) is looked up anew, and found missing when
+   its own package is not installed (#295). QLFILE NIL leaves the qlfile's
+   entries out: before the qlfile is synced, looking them up would leave
+   ASDF answering NIL for them after their install. → the packages replaced."
+  (let* ((path (lockfile-path dir))
+         (previous (and *use-lockfile* (probe-file path)
+                        (handler-case (read-lockfile path)
+                          (error () nil))))
+         ;; before the first walk a :defsystem-depends-on may not be
+         ;; installed yet: no closure to check then, the second call has one
+         (closure (handler-case (project-closure dir system qlfile)
+                    ((or asdf:missing-component asdf:load-system-definition-error) ()
+                      (return-from refresh-project-trees nil))))
+         (repaired (refresh-stale-installs closure :previous previous
+                                                   :installs installs :checked checked)))
+    (when repaired
+      (dolist (name closure)
+        (unless (or (pinned-system-p name) (asdf:component-loaded-p name))
+          (asdf:clear-system name)))
+      (configure-asdf-source-registry))
+    repaired))
 
 (defun settle-package-lines (dir system)
   "After SYNC-RESOLVING: when the closure mixes package lines
@@ -978,7 +1007,16 @@ install tree, since the project's .asd is read in this image."
             (cmd-restore :registry-url *default-registry* :namespace *default-namespace*))
            ((and outer *use-lockfile* (sync-from-lockfile dir system :strict locked)))
            (t
-            (sync-resolving dir system)
+            ;; stale trees of the closure first, so a system an old image
+            ;; carried counts as missing (#295); then the trees the walk
+            ;; reached that were not installed now
+            (let ((checked (make-hash-table :test 'equal)))
+              (unless *dry-run*
+                (refresh-project-trees dir system :checked checked :qlfile nil))
+              (sync-resolving dir system)
+              (unless *dry-run*
+                (when (refresh-project-trees dir system :installs installs :checked checked)
+                  (sync-resolving dir system))))
             (unless *dry-run*
               (settle-package-lines dir system))
             (when (and outer *use-lockfile* (not *dry-run*))

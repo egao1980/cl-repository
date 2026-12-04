@@ -3,7 +3,8 @@
   (:import-from :cl-oci/runtime #:msg)
   (:import-from :cl-oci/system-names #:oci-package-name)
   (:import-from :cl-repository-client/registry-auth #:pull-registry)
-  (:import-from :cl-oci-client/pull #:head-manifest)
+  (:import-from :cl-oci-client/pull #:head-manifest #:*pull-cache* #:*default-accept*)
+  (:import-from :cl-oci-client/registry #:registry-request-batch #:registry-url)
   (:import-from :cl-oci-client/conditions #:registry-error #:registry-transport-error
                 #:not-found-error #:credentials-rejected)
   (:import-from :cl-repository-client/installer
@@ -53,6 +54,7 @@
            #:mixed-package-lines-conflicts
            #:repair-installed-tree
            #:repair-stale-line-trees
+           #:refresh-stale-installs
            #:mutable-tag-p
            #:lockfile-tag-moved
            #:lockfile-tag-moved-system))
@@ -506,41 +508,52 @@
             ((or registry-error registry-transport-error) (e)
               (msg "~&; cl-repo: could not ask the registry for ~a ~a: ~a~%" package version e)
               nil))
-        (let ((have (installed-index-digest dir)))
-          (cond
-            ((null serves)
-             (msg "~&; cl-repo: no registry answered for ~a ~a; ~a stays as it is~%"
-                  package version (uiop:native-namestring dir))
-             nil)
-            ((equal have serves) nil)
-            (t
-             (msg "~&; cl-repo: ~a records ~:[no digest~;~:*~a~], ~a serves ~a for ~a ~a; ~
-                   pulling it again~%"
-                  (uiop:native-namestring dir) have url serves package version)
-             (handler-case
-                 (let ((result (let ((*replace-install* t))
-                                 (install-system url repository reference :type type)))
-                       (now (installed-index-digest dir)))
-                   (when (install-result-index-digest result)
-                     (record-installed-digest (install-result-index-digest result)
-                                              (install-result-path result)))
-                   (record-lockfile-entry result)
-                   (cond ((not (uiop:pathname-equal (install-result-path result) dir))
-                          ;; the tag names another package's image (cffi:0.24.1
-                          ;; is the cffi-grovel image): nothing to repair from
-                          (msg "~&; cl-repo: ~a ~a in ~a is the image of ~a ~a, not of ~a; ~
-                                ~a stays as it is~%"
-                               package version url (install-result-name result)
-                               (install-result-version result) package
-                               (uiop:native-namestring dir))
-                          nil)
-                         ((equal now serves) t)
-                         (t (msg "~&; cl-repo: ~a still records ~a after the pull, not ~a~%"
-                                 (uiop:native-namestring dir) now serves)
-                            nil)))
-               ((or registry-error registry-transport-error install-swap-failed) (e)
-                 (msg "~&; cl-repo: could not pull ~a ~a again: ~a~%" package version e)
-                 nil)))))))))
+        (cond
+          ((null serves)
+           (msg "~&; cl-repo: no registry answered for ~a ~a; ~a stays as it is~%"
+                package version (uiop:native-namestring dir))
+           nil)
+          ((equal (installed-index-digest dir) serves) nil)
+          (t (pull-tree-again package version serves url repository reference type)))))))
+
+(defun pull-tree-again (package version serves url repository reference type
+                        &key (why "serves"))
+  "Install REPOSITORY at REFERENCE from URL over the installed tree of
+   PACKAGE VERSION, which does not record SERVES, the digest it should hold:
+   a fresh sibling swapped in, the old tree moved to replaced/
+   (*REPLACE-INSTALL*). WHY says where SERVES comes from, for the log
+   (\"serves\": the registry's tag; \"is locked at\": cl-repo.lock).
+   → true when the tree now records SERVES; NIL when the pull fails, yields
+   another digest, or installs another package's image; each is logged."
+  (let ((dir (system-install-path package version)))
+    (msg "~&; cl-repo: ~a records ~:[no digest~;~:*~a~], ~a ~a ~a for ~a ~a; ~
+          pulling it again~%"
+         (uiop:native-namestring dir) (installed-index-digest dir)
+         (if (equal why "serves") url package) why serves package version)
+    (handler-case
+        (let ((result (let ((*replace-install* t))
+                        (install-system url repository reference :type type)))
+              (now (installed-index-digest dir)))
+          (when (install-result-index-digest result)
+            (record-installed-digest (install-result-index-digest result)
+                                     (install-result-path result)))
+          (record-lockfile-entry result)
+          (cond ((not (uiop:pathname-equal (install-result-path result) dir))
+                 ;; the tag names another package's image (cffi:0.24.1
+                 ;; is the cffi-grovel image): nothing to repair from
+                 (msg "~&; cl-repo: ~a ~a in ~a is the image of ~a ~a, not of ~a; ~
+                       ~a stays as it is~%"
+                      package version url (install-result-name result)
+                      (install-result-version result) package
+                      (uiop:native-namestring dir))
+                 nil)
+                ((equal now serves) t)
+                (t (msg "~&; cl-repo: ~a still records ~a after the pull, not ~a~%"
+                        (uiop:native-namestring dir) now serves)
+                   nil)))
+      ((or registry-error registry-transport-error install-swap-failed) (e)
+        (msg "~&; cl-repo: could not pull ~a ~a again: ~a~%" package version e)
+        nil))))
 
 (defun repair-stale-line-trees (conflicts)
   "REPAIR-INSTALLED-TREE for the stale carrier of each of CONFLICTS
@@ -552,6 +565,120 @@
     (loop for (package . version) in trees
           when (repair-installed-tree package version)
             collect package)))
+
+;;; Stale trees of the closure (#295). A tag published again leaves the
+;;; installed tree at the old image: woo 0.12.0 still held
+;;; clack-handler-woo.asd, so clack-handler-woo counted as present and was
+;;; never installed from its own package, and nothing mixed lines to say so.
+;;; Each installed tree of the closure that records a digest is compared with
+;;; the one it should hold: the lock's, when cl-repo.lock pins the package at
+;;; that version (a pin wins over the tag until the lock is updated), else
+;;; the one the registry serves for the tag. The registry is asked with one
+;;; batch of HEADs, and not at all where this operation already pulled the tag.
+
+(defun pulled-tag-digest (url repository reference)
+  "The digest this operation's pull of REFERENCE (*PULL-CACHE*) gave, or NIL."
+  (let ((answer (and *pull-cache*
+                     (gethash (list (registry-url (pull-registry url)) repository reference)
+                              *pull-cache*))))
+    (when answer
+      (destructuring-bind (body &optional status headers) answer
+        (and (eql status 200)
+             (or (and (hash-table-p headers) (gethash "docker-content-digest" headers))
+                 (and body (plusp (length body))
+                      (format-digest (compute-digest
+                                      (coerce body '(simple-array (unsigned-byte 8) (*))))))))))))
+
+(defun served-digests (pairs)
+  "For PAIRS ((package . version) ...): a list in their order of
+   (digest url repository type), what the first registry source policy lets
+   each come from serves for the tag, or NIL where it gave no answer. Tags
+   this operation pulled already are not asked again; the rest go in one
+   batch of HEADs."
+  (let* ((jobs (loop for (package . version) in pairs
+                     for entry = (first (package-registries package))
+                     collect (and entry
+                                  (list package version (first entry)
+                                        (package-repository entry package)
+                                        (getf (rest entry) :type :cl-repo)))))
+         (known (loop for job in jobs
+                      collect (and job (destructuring-bind (p v url repo type) job
+                                         (declare (ignore p))
+                                         (let ((d (pulled-tag-digest url repo v)))
+                                           (and d (list d url repo type)))))))
+         (ask (loop for job in jobs
+                    for have in known
+                    when (and job (null have)) collect job))
+         (answers (and ask
+                       (handler-case
+                           (registry-request-batch
+                            (loop for (nil version url repo) in ask
+                                  collect (list (pull-registry url) :head
+                                                (format nil "/v2/~a/manifests/~a" repo version)
+                                                :accept *default-accept*)))
+                         (error (e)
+                           (msg "~&; cl-repo: could not ask the registry for installed ~
+                                 trees: ~a~%" e)
+                           nil)))))
+    (loop for job in jobs
+          for have in known
+          collect (cond (have)
+                        ((null job) nil)
+                        (t (let* ((at (position job ask :test #'eq))
+                                  (answer (and at (nth at answers))))
+                             (when (and (consp answer) (eql 200 (second answer))
+                                        (hash-table-p (third answer)))
+                               (let ((digest (gethash "docker-content-digest" (third answer))))
+                                 (and digest
+                                      (destructuring-bind (p v url repo type) job
+                                        (declare (ignore p v))
+                                        (list digest url repo type)))))))))))
+
+(defun refresh-stale-installs (names &key previous installs checked)
+  "Pull again each installed tree of the packages the closure NAMES loads
+   from (CLOSURE-PACKAGES) that records an index digest other than the one
+   it should hold: the digest of PREVIOUS's entry (the old cl-repo.lock) at
+   that version, pulled by that digest, else what the registry serves for
+   the tag (SERVED-DIGESTS). Trees this sync installed (INSTALLS), those that
+   record no digest, and mutable tags (latest) without a lock pin are left
+   alone. CHECKED, an EQUAL hash table, holds the trees already compared;
+   each is compared once. → the packages whose trees were replaced."
+  (load-digest-cache)
+  (let ((locked '()) (asked '()))
+    (loop for (package . version) in (closure-packages names)
+          for version-string = (princ-to-string version)
+          for key = (cons package version-string)
+          for dir = (system-install-path package version-string)
+          for have = (installed-index-digest dir)
+          for old = (find-if (lambda (e)
+                               (and (equal (lockfile-entry-system e) package)
+                                    (same-version-p version-string (lockfile-entry-version e))
+                                    (plusp (length (or (lockfile-entry-index-digest e) "")))))
+                             previous)
+          unless (or (and checked (gethash key checked))
+                     (null have)
+                     (find-if (lambda (r) (uiop:pathname-equal (install-result-path r) dir))
+                              installs))
+            do (when checked (setf (gethash key checked) t))
+               (cond (old (unless (equal have (lockfile-entry-index-digest old))
+                            (push (cons key old) locked)))
+                     ((not (mutable-tag-p version-string)) (push key asked))))
+    (setf asked (nreverse asked))
+    (append
+     (loop for ((package . version) . entry) in (nreverse locked)
+           when (multiple-value-bind (url repository type) (entry-source entry)
+                  (let ((digest (lockfile-entry-index-digest entry)))
+                    (pull-tree-again package version digest url repository digest type
+                                     :why "is locked at")))
+             collect package)
+     (loop for (package . version) in asked
+           for served in (served-digests asked)
+           when (and served
+                     (not (equal (first served) (installed-index-digest
+                                                 (system-install-path package version))))
+                     (destructuring-bind (digest url repository type) served
+                       (pull-tree-again package version digest url repository version type)))
+             collect package))))
 
 ;;; Installing a lock
 
