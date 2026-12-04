@@ -1150,8 +1150,69 @@ install tree, since the project's .asd is read in this image."
           (error 'test-image-exited-early :system name :exit-code code))))
     name))
 
+;;; The launcher's completion marker (#280). roswell/cl-repo, for a command
+;;; line with `test`, creates an empty file and names it in
+;;; CL_REPO_TEST_MARKER. The outermost CMD-TEST claims it ("started") and
+;;; writes "done" once the suite has returned, whether it ran in a fresh image
+;;; or in this process. A Lisp that exits 0 in between leaves "started", and
+;;; the launcher fails the command. A nested CMD-TEST (in this process, or in
+;;; an image the suite starts) finds the file claimed and leaves it alone.
+
+(defvar *test-marker* nil
+  "The completion marker file, overriding CL_REPO_TEST_MARKER (tests).")
+
+(defvar *test-marker-claimed* nil
+  "True inside a CMD-TEST that looked for the marker: nested calls skip it.")
+
+(defun test-marker-file ()
+  "The completion marker file the launcher made, or NIL."
+  (let ((name (or *test-marker* (uiop:getenv "CL_REPO_TEST_MARKER"))))
+    (and name
+         (plusp (length (namestring name)))
+         (probe-file (if (pathnamep name) name (uiop:parse-native-namestring name))))))
+
+(defun write-test-marker (file state)
+  (with-open-file (s file :direction :output :if-exists :supersede
+                          :if-does-not-exist :create)
+    (write-string state s)
+    (finish-output s)))
+
+(defun claim-test-marker ()
+  "When the launcher's marker exists and is still empty, write \"started\"
+   there and return its path. NIL otherwise: no launcher, or an outer
+   cl-repo test owns it."
+  (let ((file (test-marker-file)))
+    (when (and file
+               (zerop (length (string-trim '(#\Space #\Tab #\Return #\Newline)
+                                           (uiop:read-file-string file)))))
+      (write-test-marker file "started")
+      file)))
+
+(defun call-with-test-marker (thunk)
+  "THUNK's values. The marker CLAIM-TEST-MARKER took reads \"done\" only once
+   THUNK has returned. No UNWIND-PROTECT: an exit midway (UIOP:QUIT unwinds
+   on SBCL) must leave \"started\"."
+  (if *test-marker-claimed*
+      (funcall thunk)
+      (let* ((marker (claim-test-marker))
+             (*test-marker-claimed* t))
+        (multiple-value-prog1 (funcall thunk)
+          (when marker
+            (write-test-marker marker "done"))))))
+
 (defun cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file
                       locked (lock t))
+  "Sync, then asdf:test-system (%CMD-TEST). Run from the cl-repo launcher, the
+   launcher's completion marker reads \"done\" once the suite has returned
+   (CALL-WITH-TEST-MARKER, #280)."
+  (call-with-test-marker
+   (lambda ()
+     (%cmd-test :directory directory :system system :overlay overlay :sync sync
+                :pre-test pre-test :pre-test-file pre-test-file
+                :locked locked :lock lock))))
+
+(defun %cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file
+                       locked (lock t))
   "Sync, then asdf:test-system. A system with no test-op still exits 0.
    The suite runs in a fresh image (*TEST-IN-SUBPROCESS*); a failure signals
    TESTS-FAILED. PRE-TEST-FILE is loaded there once the install tree is on

@@ -301,6 +301,30 @@ jobs:
           check 4096 CL_REPO_TEST_IN_PROCESS=1
           check 2048 CL_REPO_DYNAMIC_SPACE_MB=2048
 
+      - name: Launcher fails a test-op that exits 0 midway (#280)
+        shell: bash
+        run: |
+          # roswell/cl-repo gives `cl-repo test` a completion marker that
+          # cmd-test finishes once the suite returned, in the fresh image and
+          # in process. heap-probe above passed through it.
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          work="$RUNNER_TEMP/exit-probe"
+          mkdir -p "$work"
+          cd "$work" || exit 1
+          printf '%s\n' '(defsystem "exit-probe" :version "0.0.1"' \
+            '  :perform (test-op (o c) (format t "~&half the suite~%") (uiop:quit 0 nil) (error "unreachable")))' \
+            > exit-probe.asd
+          for in_process in "" 1; do
+            if env CL_REPO_TEST_IN_PROCESS="$in_process" sh "$GITHUB_WORKSPACE/roswell/cl-repo" test > test.log 2>&1; then
+              tail -20 test.log
+              echo "::error::an early exit 0 passed (CL_REPO_TEST_IN_PROCESS=${in_process})"
+              exit 1
+            fi
+            grep -q "the test image exited before the test-op finished" test.log \
+              || { tail -20 test.log; echo "::error::no early-exit message (CL_REPO_TEST_IN_PROCESS=${in_process})"; exit 1; }
+            echo "; CL_REPO_TEST_IN_PROCESS=${in_process}: failed as expected"
+          done
+
   setup-lisp-action:
     strategy:
       fail-fast: false
@@ -532,3 +556,18 @@ jobs:
         env:
           OUTCOME: ${{ steps.exit-early.outcome }}
         run: '[[ "${OUTCOME}" == failure ]] || { echo "an early exit 0 passed (outcome ${OUTCOME})"; exit 1; }'
+
+      # cl-repository#280: the same through this checkout's launcher, which
+      # runs `cl-repo test` in process on ABCL.
+      - name: Launcher on ABCL (passes a suite, fails an exit 0 midway)
+        run: |
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          (cd ci-abcl-demo && sh "$GITHUB_WORKSPACE/roswell/cl-repo" test > "$RUNNER_TEMP/abcl-ok.log" 2>&1) \
+            || { tail -40 "$RUNNER_TEMP/abcl-ok.log"; echo "::error::cl-repo test failed on a passing project"; exit 1; }
+          if (cd ci-exit-demo && sh "$GITHUB_WORKSPACE/roswell/cl-repo" test > "$RUNNER_TEMP/abcl-exit.log" 2>&1); then
+            tail -20 "$RUNNER_TEMP/abcl-exit.log"
+            echo "::error::an early exit 0 passed through the launcher"
+            exit 1
+          fi
+          grep -q "the test image exited before the test-op finished" "$RUNNER_TEMP/abcl-exit.log" \
+            || { tail -20 "$RUNNER_TEMP/abcl-exit.log"; echo "::error::no early-exit message"; exit 1; }

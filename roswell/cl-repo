@@ -27,4 +27,44 @@ case "$heap" in
     echo "cl-repo: CL_REPO_DYNAMIC_SPACE_MB must be a size in MB, empty or 0 (got '$heap')" >&2
     exit 2 ;;
 esac
-exec ros ${heap:+"dynamic-space-size=$heap"} +Q -e '(progn #+(and sbcl darwin) (sb-alien:alien-funcall (sb-alien:extern-alien "task_set_exception_ports" (function sb-alien:int sb-alien:unsigned sb-alien:unsigned sb-alien:unsigned sb-alien:int sb-alien:int)) (sb-alien:extern-alien "mach_task_self_" sb-alien:unsigned) #x7e 0 1 #+arm64 5 #-arm64 13))' -- "$here/cl-repo.ros" "$@"
+#
+# Completion marker (#280): `cl-repo test` passes only when the suite
+# returned. A Lisp that exits 0 midway (CCL after a thread-0 hand-off, #276)
+# must not pass, in the fresh test image or in process
+# (CL_REPO_TEST_IN_PROCESS=1, a pre-test function, CCL / ECL / ABCL). For a
+# command line with `test` (before any --), this script makes an empty file,
+# names it in CL_REPO_TEST_MARKER and runs the client as a child: cmd-test
+# writes "started" there, then "done" once the suite has returned. Exit 0
+# with "started" fails the command. Other commands exec the client as before.
+testing=""
+for arg in "$@"; do
+  case "$arg" in
+    --) break ;;
+    test) testing=1; break ;;
+  esac
+done
+set -- ${heap:+"dynamic-space-size=$heap"} +Q -e '(progn #+(and sbcl darwin) (sb-alien:alien-funcall (sb-alien:extern-alien "task_set_exception_ports" (function sb-alien:int sb-alien:unsigned sb-alien:unsigned sb-alien:unsigned sb-alien:int sb-alien:int)) (sb-alien:extern-alien "mach_task_self_" sb-alien:unsigned) #x7e 0 1 #+arm64 5 #-arm64 13))' -- "$here/cl-repo.ros" "$@"
+if [ -z "$testing" ]; then
+  exec ros "$@"
+fi
+marker="$(mktemp "${TMPDIR:-/tmp}/cl-repo-test-marker.XXXXXX")" || {
+  echo "cl-repo: cannot create the test completion marker" >&2
+  exit 1
+}
+trap 'rm -f "$marker"' EXIT
+trap 'rm -f "$marker"; exit 130' INT
+trap 'rm -f "$marker"; exit 143' TERM
+trap 'rm -f "$marker"; exit 129' HUP
+CL_REPO_TEST_MARKER="$marker"
+# Git Bash: the Lisp is a Windows program and reads a Windows path.
+if command -v cygpath >/dev/null 2>&1; then
+  CL_REPO_TEST_MARKER="$(cygpath -m "$marker")"
+fi
+export CL_REPO_TEST_MARKER
+status=0
+ros "$@" || status=$?
+if [ "$status" -eq 0 ] && [ "$(tr -d ' \t\r\n' < "$marker")" = started ]; then
+  echo "cl-repo: testing failed: the test image exited before the test-op finished (exit code 0, no completion marker)" >&2
+  status=1
+fi
+exit "$status"
