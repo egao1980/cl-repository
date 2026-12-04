@@ -35,6 +35,8 @@
            #:publish-version-mismatch
            #:stage-line
            #:log-stage
+           #:client-fasl-directory
+           #:client-fasl-translations
            #:*extra-with*
            #:*extra-sources*))
 (in-package :cl-repository-ci-lib)
@@ -340,3 +342,32 @@
 
 (defun hook-file (phase)
   (merge-pathnames (format nil "~a.lisp" phase) (hooks-directory)))
+
+;;; Prebuilt client trees (cl-repo-bin, setup-client). The tree carries its
+;;; compiled fasls in _fasl/<implementation-identifier>/, beside the sources,
+;;; with the mtimes they were built with. The translation below maps the tree
+;;; there wherever it was extracted, so a Lisp of the same identifier loads
+;;; them as they are and any other Lisp compiles into its own subdirectory.
+
+(defun client-fasl-directory (client-dir)
+  "The _fasl/<implementation-identifier>/ directory of the client tree
+   CLIENT-DIR, or NIL when CLIENT-DIR is empty or has no _fasl/ (a tree
+   pulled from source). CLIENT-DIR is taken by its truename: the registry
+   finds the tree's systems by their truenames (/private/var for /var on
+   macOS), and a translation matches only the same spelling."
+  (when (and client-dir (plusp (length (string client-dir))))
+    (let ((fasl (uiop:directory-exists-p
+                 (merge-pathnames "_fasl/" (uiop:ensure-directory-pathname client-dir)))))
+      (when fasl
+        (merge-pathnames (format nil "~a/" (uiop:implementation-identifier))
+                         (uiop:ensure-directory-pathname (truename fasl)))))))
+
+(defun client-fasl-translations (client-dir)
+  "ASDF output-translation entries that put the fasls of the prebuilt client
+   tree CLIENT-DIR into its own _fasl/ directory; NIL for a source tree."
+  (let ((fasl (client-fasl-directory client-dir)))
+    (when fasl
+      (let ((root (uiop:ensure-directory-pathname
+                   (truename (uiop:ensure-directory-pathname client-dir)))))
+        (list (list (list root :**/ :*.*.*)
+                    (list fasl :**/ :*.*.*)))))))

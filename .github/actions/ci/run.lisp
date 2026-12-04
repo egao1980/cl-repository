@@ -85,12 +85,17 @@
     ;; cl-repo's fasl root (cl-repository#121), as roswell/cl-repo.ros sets it.
     ;; A Quicklisp image keeps ASDF's default. docker/ci-base/install.sh bakes
     ;; the client's fasls with this same form.
-    (unless (or (member :quicklisp *features*)
-                (uiop:getenvp "ASDF_OUTPUT_TRANSLATIONS"))
-      (asdf:initialize-output-translations
-       `(:output-translations
-         (t (,(uiop:xdg-cache-home "common-lisp" "cl-repo" :implementation) :**/ :*.*.*))
-         :inherit-configuration)))
+    ;; A prebuilt client tree (cl-repo-bin) brings its fasls in _fasl/;
+    ;; they come first, so the client loads without a compile.
+    (let ((entries (append
+                    (cl-repository-ci-lib:client-fasl-translations client)
+                    (unless (or (member :quicklisp *features*)
+                                (uiop:getenvp "ASDF_OUTPUT_TRANSLATIONS"))
+                      `((t (,(uiop:xdg-cache-home "common-lisp" "cl-repo" :implementation)
+                            :**/ :*.*.*)))))))
+      (when entries
+        (asdf:initialize-output-translations
+         `(:output-translations ,@entries :inherit-configuration))))
     (cl-repository-ci-lib:log-stage "load client" client)
     (when client
       (format t "~&; ci: load client from ~a~%" client)
@@ -329,7 +334,13 @@
     ((string= phase "test") (%run-test) (uiop:quit 0))
     ((string= phase "publish") (%run-publish) (uiop:quit 0))
     ((string= phase "run") (%run-run) (uiop:quit 0))
+    ;; Load the client and stop: the cl-repo-bin build compiles the
+    ;; client tree into its _fasl/ this way (publish-client-bin.yml).
+    ((string= phase "load-client")
+     (format t "~&; ci: client loaded from ~a~%"
+             (asdf:system-source-directory "cl-repository-client"))
+     (uiop:quit 0))
     (t
-     (format *error-output* "~&CL_REPO_CI_PHASE must be install, test, publish, or run (got ~s)~%"
+     (format *error-output* "~&CL_REPO_CI_PHASE must be install, test, publish, run, or load-client (got ~s)~%"
              phase)
      (uiop:quit 1))))

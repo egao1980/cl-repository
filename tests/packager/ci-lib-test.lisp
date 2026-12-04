@@ -378,3 +378,34 @@
       (ok (search "timeout-minutes: ${{ inputs.timeout-minutes }}"
                   (uiop:read-file-string (merge-pathnames (format nil ".github/workflows/~a" wf) root)))
           wf))))
+
+(deftest prebuilt-client-fasl-translations
+  "A prebuilt client tree (cl-repo-bin) carries its fasls in
+   _fasl/<implementation-identifier>/; the translation maps the tree there
+   wherever it was extracted. A source tree (no _fasl/) gets none."
+  (let ((dir (make-temp-dir)))
+    (unwind-protect
+         (progn
+           (ok (null (cl-repository-ci-lib:client-fasl-translations (namestring dir))))
+           (setf dir (truename dir))
+           (ok (null (cl-repository-ci-lib:client-fasl-translations nil)))
+           (ok (null (cl-repository-ci-lib:client-fasl-translations "")))
+           (ensure-directories-exist (merge-pathnames "_fasl/" dir))
+           (let ((fasl (cl-repository-ci-lib:client-fasl-directory (namestring dir))))
+             (ok (equal (pathname-directory fasl)
+                        (append (pathname-directory dir)
+                                (list "_fasl" (uiop:implementation-identifier))))))
+           (let* ((entries (cl-repository-ci-lib:client-fasl-translations (namestring dir)))
+                  (source (merge-pathnames "cl-oci-1.0.0/src/a.lisp" dir)))
+             (ok (= 1 (length entries)))
+             ;; Bound, so the test image keeps its own translations.
+             (let ((asdf::*output-translations* nil))
+               (asdf:initialize-output-translations
+                `(:output-translations ,@entries :ignore-inherited-configuration))
+               (let ((out (asdf:apply-output-translations source)))
+                 (ok (equal (pathname-directory out)
+                            (append (pathname-directory dir)
+                                    (list "_fasl" (uiop:implementation-identifier)
+                                          "cl-oci-1.0.0" "src"))))
+                 (ok (equal (pathname-name out) "a"))))))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
