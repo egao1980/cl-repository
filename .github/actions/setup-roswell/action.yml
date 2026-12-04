@@ -95,8 +95,11 @@ runs:
           rm -rf /c/roswell && mkdir -p /c/roswell
           unzip -qo "${zip}" -d /c/roswell
         fi
-        echo "/c/roswell/roswell" >> "$GITHUB_PATH"
-        echo "$HOME/.roswell/bin" >> "$GITHUB_PATH"
+        # GITHUB_PATH entries reach native processes as written: a POSIX
+        # /c/roswell/roswell is no directory to CreateProcess, so SBCL's
+        # run-program could not find ros.exe (cl-repository#272).
+        cygpath -w /c/roswell/roswell >> "$GITHUB_PATH"
+        cygpath -w "$HOME/.roswell/bin" >> "$GITHUB_PATH"
 
     # PATH Homebrew sbcl is sbcl-bin/system. sbcl/system is a source build
     # and is not registered (roswell#416). Cached ~/.roswell makes

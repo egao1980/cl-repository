@@ -390,16 +390,8 @@ jobs:
             --eval '(asdf:load-system "ci-run-demo")'
             --eval '(format t "~&ci-run-demo: alexandria ~a~%" (asdf:component-version (asdf:find-system "alexandria")))'
 
-      - name: DEBUG ros PATH inside Lisp (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          command -v ros || true
-          echo "bash PATH=${PATH}"
-          cmd //c "where ros" || true
-          ros -e '(format t "~&lisp PATH=~a~%" (uiop:getenv "PATH"))' -e '(format t "~&search-path ros=~s~%" (sb-win32::search-path "ros"))' -e '(format t "~&search-path ros.exe=~s~%" (sb-win32::search-path "ros.exe"))' -e '(format t "~&run-program: ~s~%" (multiple-value-list (ignore-errors (uiop:run-program (list "ros" "version") :output :string))))' -q || true
-
-      # cl-repository#272: the README `cl-repo run -- ros …` form.
+      # cl-repository#272: the README `cl-repo run -- ros …` form. On Windows
+      # the client's run-program finds ros.exe only through a Windows-form PATH.
       - name: ci phase run (ros)
         uses: ./.github/actions/ci
         with:
