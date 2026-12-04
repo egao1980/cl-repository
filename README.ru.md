@@ -88,6 +88,7 @@ cl-repo add-overlay
 cl-repo version --bump patch
 cl-repo publish --overlay
 cl-repo install alexandria
+cl-repo prune
 ```
 
 
@@ -267,6 +268,18 @@ cl-repo install cffi:0.24.1
 ```
 
 Артефакты — обычные OCI-образы. `oras`, `crane` и `skopeo` умеют их скачивать. В ASDF их ставит `cl-repo install`.
+
+### Удаление старых версий
+
+`cl-repo install` и `sync` создают по каталогу на версию в `~/.local/share/cl-repository/systems/NAME/VERSION/` и никогда их не удаляют. `cl-repo prune` показывает версии, которые больше ничему не нужны, и сколько места они занимают; `cl-repo prune --delete` удаляет их.
+
+```sh
+cl-repo prune                         # только показать
+cl-repo prune --lock ../other-project # оставить и то, что в lock того проекта
+cl-repo prune --delete
+```
+
+Остаются: самая новая версия каждой системы (её загружает ASDF), последняя установленная версия, каждая версия из `cl-repo.lock`, `qlfile.lock` или `qlfile` в текущем каталоге и в каждом `--lock <файл или каталог проекта>`, и версии, из которых состоит работающий клиент. У проекта, где запускали sync, версии записаны в его `cl-repo.lock`; проекты в других местах передайте через `--lock`. Вместе с удалёнными версиями уходят provides-ссылки (`systems/X -> systems/NAME/`), нужные только им, их записи в кэше digest и их fasl в `$XDG_CACHE_HOME/common-lisp/cl-repo/<impl>/`. `--dry-run` вместе с `--delete` только показывает. `cl-repo gc` — та же команда. Релизы самого клиента (`~/.cl-repository-client.releases/`) не затрагиваются: старые удаляет `install.sh`.
 
 ### Приватные пакеты
 

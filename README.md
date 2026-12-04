@@ -88,6 +88,7 @@ cl-repo add-overlay
 cl-repo version --bump patch
 cl-repo publish --overlay
 cl-repo install alexandria
+cl-repo prune
 ```
 
 ### Run a Lisp
@@ -292,6 +293,18 @@ cl-repo install cffi:0.24.1
 ```
 
 The artifacts are ordinary OCI images. `oras`, `crane`, and `skopeo` can pull them. Installing into ASDF is `cl-repo install`.
+
+### Removing old versions
+
+`cl-repo install` and `sync` add a directory per version under `~/.local/share/cl-repository/systems/NAME/VERSION/` and never remove one. `cl-repo prune` lists the versions nothing uses any more and how much space they take; `cl-repo prune --delete` removes them.
+
+```sh
+cl-repo prune                         # list only
+cl-repo prune --lock ../other-project # also keep what that project's lock names
+cl-repo prune --delete
+```
+
+It keeps each system's newest version (the one ASDF loads), the version installed last, every version named by `cl-repo.lock`, `qlfile.lock` or `qlfile` in the current directory and in each `--lock <file or project directory>`, and the versions the running client is made of. A project that was synced has its versions in its `cl-repo.lock`; pass `--lock` for projects elsewhere. With the removed versions go the provides links (`systems/X -> systems/NAME/`) only those versions needed, their digest cache entries, and their fasls under `$XDG_CACHE_HOME/common-lisp/cl-repo/<impl>/`. `--dry-run` with `--delete` still only lists. `cl-repo gc` is the same command. The client's own releases (`~/.cl-repository-client.releases/`) are not touched; `install.sh` removes the old ones.
 
 ### Private Packages
 

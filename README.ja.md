@@ -88,6 +88,7 @@ cl-repo add-overlay
 cl-repo version --bump patch
 cl-repo publish --overlay
 cl-repo install alexandria
+cl-repo prune
 ```
 
 
@@ -267,6 +268,18 @@ cl-repo install cffi:0.24.1
 ```
 
 アーティファクトは普通の OCI イメージです。`oras`、`crane`、`skopeo` で pull できます。ASDF へ入れるのは `cl-repo install` です。
+
+### 古いバージョンの削除
+
+`cl-repo install` と `sync` はバージョンごとに `~/.local/share/cl-repository/systems/NAME/VERSION/` を作り、削除はしません。`cl-repo prune` はもう使われていないバージョンとその容量を表示し、`cl-repo prune --delete` で削除します。
+
+```sh
+cl-repo prune                         # 表示のみ
+cl-repo prune --lock ../other-project # そのプロジェクトの lock にあるものも残す
+cl-repo prune --delete
+```
+
+残すもの: 各システムの最新バージョン（ASDF が読み込むもの）、最後にインストールされたバージョン、カレントディレクトリと各 `--lock <ファイルまたはプロジェクトディレクトリ>` の `cl-repo.lock`・`qlfile.lock`・`qlfile` にあるバージョン、実行中のクライアントを構成するバージョン。sync 済みのプロジェクトは `cl-repo.lock` にバージョンが記録されています。別の場所のプロジェクトは `--lock` で指定してください。削除したバージョンと一緒に、それだけが必要としていた provides リンク（`systems/X -> systems/NAME/`）、digest キャッシュのエントリ、`$XDG_CACHE_HOME/common-lisp/cl-repo/<impl>/` の fasl も削除されます。`--delete` に `--dry-run` を付けると表示のみです。`cl-repo gc` は同じコマンドです。クライアント自身のリリース（`~/.cl-repository-client.releases/`）には触れません。古いものは `install.sh` が削除します。
 
 ### プライベートパッケージ
 
