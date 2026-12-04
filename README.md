@@ -57,7 +57,7 @@ Install the `cl-repo` command. You need [Roswell](https://roswell.github.io/) wi
 curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install.sh | bash
 ```
 
-The client goes to `~/.cl-repository-client` and the command to `~/.local/bin/cl-repo`. Run it again to upgrade. An upgrade builds the new client in a directory beside the old one, checks it with `cl-repo --version`, and only then renames it into place: `cl-repo` keeps working while the upgrade runs, and a failed upgrade leaves the old client.
+The client goes to `~/.cl-repository-client` and the command to `~/.local/bin/cl-repo`. Run it again to upgrade. `~/.cl-repository-client` is a symlink to a release directory under `~/.cl-repository-client.releases/`. An upgrade builds the new client in a new release directory, checks it with `cl-repo --version`, and only then points the symlink at it with one rename. Each `cl-repo` runs from the release directory it started with, so a command that is running during an upgrade keeps its client, and a failed upgrade leaves the old one. The previous release stays; older ones are removed once they have been unchanged for an hour.
 
 In a project directory:
 

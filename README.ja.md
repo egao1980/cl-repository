@@ -57,7 +57,7 @@ qlot を使っている場合、`cl-repo` も「プロジェクト単位で依�
 curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install.sh | bash
 ```
 
-クライアントは `~/.cl-repository-client`、コマンドは `~/.local/bin/cl-repo` に入る。もう一度実行するとアップグレードする。アップグレードは新しいクライアントを古いものの隣のディレクトリに作り、`cl-repo --version` で確かめてから rename で置き換える。アップグレード中も `cl-repo` は動き、失敗したアップグレードは古いクライアントを残す。
+クライアントは `~/.cl-repository-client`、コマンドは `~/.local/bin/cl-repo` に入る。もう一度実行するとアップグレードする。`~/.cl-repository-client` は `~/.cl-repository-client.releases/` の下のリリースディレクトリへのシンボリックリンク。アップグレードは新しいクライアントを新しいリリースディレクトリに作り、`cl-repo --version` で確かめてから、1 回の rename でシンボリックリンクをそこに向ける。各 `cl-repo` は起動時のリリースディレクトリから動くので、アップグレード中に動いているコマンドは自分のクライアントを使い続け、失敗したアップグレードは古いクライアントを残す。直前のリリースは残り、それより古いものは 1 時間変更がなければ削除される。
 
 プロジェクトのディレクトリで:
 

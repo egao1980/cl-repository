@@ -5,10 +5,17 @@
 #   curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install.sh | bash
 #
 # Needs Roswell (`ros`, with SBCL), `oras` and python3. Re-run to upgrade: the
-# client directory is replaced, so packages it installed are fetched again.
-# The new client is built in a directory beside the old one and checked with
-# `cl-repo --version` there; only then is it renamed into place, so `cl-repo`
-# keeps working while an upgrade runs, and a failed one leaves the old client.
+# client tree is replaced, so packages it installed are fetched again.
+#
+# Layout: ~/.cl-repository-client is a symlink to one release directory,
+# ~/.cl-repository-client.releases/<time>.<id>/. An upgrade builds the new
+# client in a new release directory, checks it there with `cl-repo --version`,
+# and only then points the symlink at it with one rename(2). The `cl-repo`
+# command resolves the symlink when it starts and runs the client from the
+# release's own path, which no upgrade moves: a cl-repo that is still loading
+# the old client keeps finding its files (#266). `cl-repo` works while an
+# upgrade runs, and a failed one leaves the old client. The previous release
+# stays; older ones go once they have been unchanged for an hour.
 #
 # Env: CL_REPOSITORY_DEST (client dir), CL_REPO_BIN_DIR (where `cl-repo` goes),
 #      CL_REPOSITORY_CLIENT_VERSION (OCI tag, default latest),
@@ -26,16 +33,23 @@ command -v oras >/dev/null 2>&1 || die "oras not found: https://oras.land/docs/i
 command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1 || die "python3 not found"
 [[ "$DEST" = /* ]] || die "CL_REPOSITORY_DEST must be absolute: $DEST"
 
+PY="$(command -v python3 || command -v python)"
 work="$(mktemp -d)"
 parent="$(dirname "$DEST")"
 base="$(basename "$DEST")"
-mkdir -p "$parent"
-# The new client is built here, beside DEST: same filesystem, so the swap
-# below is a rename. Removed on any exit before the swap.
-stage="$(mktemp -d "$parent/.$base.new.XXXXXX")"
-aside=""
-# A check of the client in the stage compiles fasls under the stage path, in
-# cl-repo's fasl root: no image will load them again.
+# Release directories. Beside DEST, so a release path stays on the same
+# filesystem as the symlink. "${base#.}": no double dot for the default DEST.
+store="$parent/.${base#.}.releases"
+mkdir -p "$store"
+# A directory's path with every symlink resolved, as the `cl-repo` command
+# below resolves it (and so as cl-repo's fasl root records it).
+physical() { (CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P); }
+# The new client is built here and stays here: the check below compiles it at
+# the path it runs from. Removed on any exit before DEST points at it.
+release="$(mktemp -d "$store/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
+release="$(physical "$release")"
+chmod 755 "$release"
+# cl-repo's fasl root holds a tree of fasls per client path.
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/common-lisp/cl-repo"
 drop_fasls_of() {
   local d
@@ -44,11 +58,15 @@ drop_fasls_of() {
   done
   return 0
 }
-staged="$stage"
+link=""
 cleanup() {
   rm -rf "$work"
-  [[ -n "$stage" ]] && rm -rf "$stage"
-  drop_fasls_of "$staged"
+  [[ -n "$link" ]] && rm -f "$link"
+  if [[ -n "$release" ]]; then
+    rm -rf "$release"
+    drop_fasls_of "$release"
+  fi
+  return 0
 }
 trap cleanup EXIT
 
@@ -71,6 +89,12 @@ cat > "$work/cl-repo" <<'WRAPPER'
 # Finds the newest installed client (cl-oci-<version>), so an upgrade needs no
 # edit here.
 dest="${CL_REPOSITORY_DEST:-$HOME/.cl-repository-client}"
+# install.sh makes $dest a symlink to a release directory and upgrades by
+# pointing it at a new one. Resolved once, here: the client runs from the
+# release's own path, which an upgrade does not move (cl-repository#266).
+if real="$(CDPATH='' cd -P -- "$dest" 2>/dev/null && pwd -P)"; then
+  dest="$real"
+fi
 client="$(ls -d "$dest"/cl-oci-*/ 2>/dev/null | sort -V | tail -1)"
 if [ -z "$client" ] || [ ! -f "${client}roswell/cl-repo.ros" ]; then
   echo "cl-repo: no client under $dest (run cl-repository's install.sh)" >&2
@@ -98,42 +122,68 @@ check_client() {
   }
 }
 
-echo "Installing the cl-repository client into $DEST (building in $stage)"
-(cd "$work" && CL_REPOSITORY_DEST="$stage" bash "$setup") \
+echo "Installing the cl-repository client into $DEST (building in $release)"
+(cd "$work" && CL_REPOSITORY_DEST="$release" bash "$setup") \
   || die "installing the client failed; $DEST is unchanged"
 
 echo "Checking the new client"
-version="$(check_client "$stage")" \
+version="$(check_client "$release")" \
   || die "the new client does not start (cl-repo --version failed); $DEST is unchanged"
 echo "  $version"
 
-# Swap: the old client aside, the new one in. Between the two renames DEST is
-# missing for an instant; a cl-repo started then fails to find the client.
-if [[ -e "$DEST" ]]; then
-  aside="$parent/.$base.old.$$"
-  rm -rf "$aside"
-  mv "$DEST" "$aside" || die "could not move $DEST aside; it is unchanged"
-fi
-if ! mv "$stage" "$DEST"; then
-  [[ -n "$aside" ]] && mv "$aside" "$DEST"
-  die "could not move the new client to $DEST; the old one is back"
-fi
-stage=""
-
-# Built again at its final path. If it fails there, the old client goes back.
-if ! check_client "$DEST" >/dev/null; then
-  if [[ -n "$aside" ]]; then
-    rm -rf "$DEST" && mv "$aside" "$DEST"
-    die "the new client does not start at $DEST; the old one is back"
-  fi
-  die "the new client does not start at $DEST"
-fi
-[[ -n "$aside" ]] && rm -rf "$aside"
-
+# The command first: it runs both layouts (a symlink or, before this
+# version, a plain directory), so a cl-repo started from here on runs from a
+# release path.
 mkdir -p "$BIN_DIR"
 cp "$work/cl-repo" "$BIN_DIR/.cl-repo.new.$$"
 chmod +x "$BIN_DIR/.cl-repo.new.$$"
 mv -f "$BIN_DIR/.cl-repo.new.$$" "$BIN_DIR/cl-repo"
+
+# rename(2) of $1 onto $2. mv would move $1 into $2 when $2 is a symlink to a
+# directory (GNU wants -T, BSD -h); os.replace renames onto the link itself.
+replace_path() {
+  "$PY" -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"
+}
+
+# The previous release, kept by the pruning below.
+previous=""
+legacy=""
+if [[ -L "$DEST" ]]; then
+  previous="$(physical "$DEST")" || previous=""
+elif [[ -e "$DEST" ]]; then
+  # A client installed before releases (a plain directory) becomes one. A
+  # directory cannot be replaced by a symlink in one rename, so DEST is
+  # missing between these two renames, once.
+  previous="$store/legacy.$$"
+  mv "$DEST" "$previous" || die "could not move $DEST to $previous; it is unchanged"
+  previous="$(physical "$previous")"
+  legacy="$previous"
+fi
+
+# Relative, so the tree can move with its parent directory.
+link="$parent/.${base#.}.link.$$"
+rm -f "$link"
+ln -s "${store##*/}/${release##*/}" "$link"
+if ! replace_path "$link" "$DEST"; then
+  [[ -n "$legacy" ]] && mv "$legacy" "$DEST"
+  die "could not point $DEST at $release; the old client is in place"
+fi
+link=""
+current="$release"
+release=""
+# Fasls compiled at the plain directory's path: no cl-repo runs from it now.
+[[ -n "$legacy" ]] && drop_fasls_of "$DEST"
+
+# Releases other than the current and the previous one, once unchanged for an
+# hour: a cl-repo still running from one has had that long to finish, and an
+# install running beside this one is still writing its own.
+for d in "$store"/*/; do
+  d="$(physical "$d")" || continue
+  [[ "$d" == "$current" || "$d" == "$previous" ]] && continue
+  [[ -n "$(find "$d" -maxdepth 0 -mmin -60)" ]] && continue
+  rm -rf "$d"
+  drop_fasls_of "$d"
+done
 
 echo "Installed $BIN_DIR/cl-repo"
 case ":$PATH:" in
