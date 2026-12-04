@@ -5,7 +5,9 @@ description: >-
   The client tree is CL_REPOSITORY_DEST. Deps come from OCI; do not export
   CL_SOURCE_REGISTRY.
   Job containers are Linux-only; macOS/Windows always take the install path.
-  Client tree is cached on the resolved semver (never on the :latest alias).
+  The client is the prebuilt one (cl-repo-bin: client + deps + fasls, one
+  pull, cached by digest) when it exists for the Lisp's platform; otherwise
+  the source tree, cached on the resolved semver (never on the :latest alias).
 
 inputs:
   sbcl-version:
@@ -33,6 +35,13 @@ inputs:
   pull-deps:
     required: false
     default: "true"
+  prebuilt:
+    description: auto | true | false — see setup-client
+    required: false
+    default: auto
+  prebuilt-image:
+    required: false
+    default: ""
   oras-version:
     required: false
     default: "1.2.3"
@@ -46,13 +55,13 @@ inputs:
 outputs:
   client-dir:
     description: Client source directory
-    value: ${{ steps.image.outputs.image == 'true' && steps.image.outputs.client-dir || (steps.restore.outputs.valid == 'true' && steps.restore.outputs.client-dir || steps.client.outputs.client-dir) }}
+    value: ${{ steps.image.outputs.image == 'true' && steps.image.outputs.client-dir || (steps.bin.outputs.use == 'true' && steps.bin-install.outputs.client-dir) || (steps.restore.outputs.valid == 'true' && steps.restore.outputs.client-dir || steps.client.outputs.client-dir) }}
   client-version:
     description: Resolved client semver
-    value: ${{ steps.image.outputs.image == 'true' && steps.image.outputs.client-version || (steps.restore.outputs.valid == 'true' && steps.restore.outputs.client-version || steps.client.outputs.client-version) }}
+    value: ${{ steps.image.outputs.image == 'true' && steps.image.outputs.client-version || (steps.bin.outputs.use == 'true' && steps.bin-install.outputs.client-version) || (steps.restore.outputs.valid == 'true' && steps.restore.outputs.client-version || steps.client.outputs.client-version) }}
   dest:
     description: Client extract root
-    value: ${{ steps.image.outputs.image == 'true' && steps.image.outputs.dest || (steps.restore.outputs.valid == 'true' && steps.restore.outputs.dest || steps.client.outputs.dest) }}
+    value: ${{ steps.image.outputs.image == 'true' && steps.image.outputs.dest || (steps.bin.outputs.use == 'true' && steps.bin-install.outputs.dest) || (steps.restore.outputs.valid == 'true' && steps.restore.outputs.dest || steps.client.outputs.dest) }}
 
 runs:
   using: composite
@@ -124,14 +133,6 @@ runs:
         GITHUB_ACTOR: ${{ inputs.username }}
       run: bash "${GITHUB_ACTION_PATH}/resolve-client.sh"
 
-    - name: Cache cl-repository-client
-      if: steps.image.outputs.image != 'true'
-      id: client-cache
-      uses: actions/cache@v5
-      with:
-        path: ${{ inputs.dest }}
-        key: ${{ runner.os }}-${{ runner.arch }}-cl-repo-client-${{ steps.resolve.outputs.client-version }}-deps-${{ inputs.pull-deps }}-oras-${{ inputs.oras-version }}-${{ inputs.image }}-${{ inputs.systems }}-${{ inputs.dest }}
-
     # uses: cannot interpolate @${{ github.action_ref }}. Prefer the
     # checkout's setup-roswell when dogfooding this repo; consumers
     # have no such path and take @main.
@@ -166,8 +167,62 @@ runs:
         # ~/.roswell is cached above with the client tree's key.
         cache: "false"
 
+    # Prebuilt client (setup-client/prebuilt.sh): after Roswell, which
+    # names the Lisp's platform. Same ref as this action, so a branch tests it.
+    - name: Resolve prebuilt client
+      id: bin
+      if: steps.image.outputs.image != 'true'
+      shell: bash
+      env:
+        CL_REPOSITORY_CLIENT_IMAGE: ${{ inputs.image }}
+        CL_REPOSITORY_CLIENT_VERSION: ${{ steps.resolve.outputs.client-version }}
+        CL_REPOSITORY_DEST: ${{ inputs.dest }}
+        CL_REPOSITORY_PULL_DEPS: ${{ inputs.pull-deps }}
+        CL_REPO_PREBUILT_INPUT: ${{ inputs.prebuilt }}
+        CL_REPO_PREBUILT_IMAGE: ${{ inputs.prebuilt-image }}
+        GITHUB_TOKEN: ${{ inputs.token }}
+        GITHUB_ACTOR: ${{ inputs.username }}
+      run: bash "${GITHUB_ACTION_PATH}/../setup-client/prebuilt.sh" resolve
+
+    - name: Restore prebuilt client
+      id: bin-cache
+      if: steps.image.outputs.image != 'true' && steps.bin.outputs.use == 'true' && steps.bin.outputs.present != 'true'
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ steps.bin.outputs.cache-path }}
+        key: ${{ steps.bin.outputs.cache-key }}
+
+    - name: Pull prebuilt client
+      id: bin-install
+      if: steps.image.outputs.image != 'true' && steps.bin.outputs.use == 'true'
+      shell: bash
+      env:
+        CL_REPO_PREBUILT_REF: ${{ steps.bin.outputs.ref }}
+        CL_REPO_PREBUILT_DIGEST: ${{ steps.bin.outputs.digest }}
+        CL_REPO_PREBUILT_DIR: ${{ steps.bin.outputs.dir }}
+        CL_REPO_PREBUILT_VERSION: ${{ steps.bin.outputs.version }}
+        GITHUB_TOKEN: ${{ inputs.token }}
+        GITHUB_ACTOR: ${{ inputs.username }}
+      run: bash "${GITHUB_ACTION_PATH}/../setup-client/prebuilt.sh" install
+
+    - name: Save prebuilt client
+      if: steps.image.outputs.image != 'true' && steps.bin.outputs.use == 'true' && steps.bin.outputs.present != 'true' && steps.bin-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ steps.bin.outputs.cache-path }}
+        key: ${{ steps.bin.outputs.cache-key }}
+
+    - name: Cache cl-repository-client
+      if: steps.image.outputs.image != 'true' && steps.bin.outputs.use != 'true'
+      id: client-cache
+      uses: actions/cache@v5
+      with:
+        path: ${{ inputs.dest }}
+        key: ${{ runner.os }}-${{ runner.arch }}-cl-repo-client-${{ steps.resolve.outputs.client-version }}-deps-${{ inputs.pull-deps }}-oras-${{ inputs.oras-version }}-${{ inputs.image }}-${{ inputs.systems }}-${{ inputs.dest }}
+
     - name: Restore cached client
-      if: steps.image.outputs.image != 'true' && steps.client-cache.outputs.cache-hit == 'true'
+      if: steps.image.outputs.image != 'true' && steps.bin.outputs.use != 'true' && steps.client-cache.outputs.cache-hit == 'true'
       id: restore
       shell: bash
       env:
@@ -176,7 +231,7 @@ runs:
       run: bash "${GITHUB_ACTION_PATH}/restore-client.sh"
 
     - name: Setup cl-repository-client
-      if: steps.image.outputs.image != 'true' && (steps.client-cache.outputs.cache-hit != 'true' || steps.restore.outputs.valid != 'true')
+      if: steps.image.outputs.image != 'true' && steps.bin.outputs.use != 'true' && (steps.client-cache.outputs.cache-hit != 'true' || steps.restore.outputs.valid != 'true')
       id: client
       uses: egao1980/cl-repository/.github/actions/setup-client@main
       with:
@@ -185,6 +240,7 @@ runs:
         systems: ${{ inputs.systems }}
         dest: ${{ inputs.dest }}
         pull-deps: ${{ inputs.pull-deps }}
+        prebuilt: "false"
         oras-version: ${{ inputs.oras-version }}
         token: ${{ inputs.token }}
         username: ${{ inputs.username }}

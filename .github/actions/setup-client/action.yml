@@ -1,6 +1,9 @@
 name: Setup cl-repository-client
 description: >-
   Pull cl-repository-client (and its Lisp bootstrap deps) from OCI with oras.
+  By default the prebuilt client (cl-repo-bin: the client, its deps and
+  their fasls for this platform, one pull, cached by digest); the source
+  tree when there is no prebuilt one or prebuilt is "false".
   Defaults to the :latest system-name anchor — do not pin a git tag of
   cl-repository. Writes CL_REPOSITORY_DEST / CL_REPOSITORY_CLIENT_* for
   subsequent steps in this job; re-run the action in any other job that
@@ -28,6 +31,19 @@ inputs:
     description: Also oras-pull client qlfile deps from cl-systems (OCI only; fail if missing)
     required: false
     default: "true"
+  prebuilt:
+    description: >-
+      auto | true | false. auto (default) uses the prebuilt client
+      (<image namespace>/cl-repo-bin:<version>-<os>-<arch>) when it exists and
+      the source tree otherwise; true fails without one; false always pulls
+      the source tree (cl-repository's own client builds). The environment
+      variable CL_REPO_CLIENT_PREBUILT=false opts out as well.
+    required: false
+    default: auto
+  prebuilt-image:
+    description: Prebuilt client repository (empty → <image namespace>/cl-repo-bin)
+    required: false
+    default: ""
   oras-version:
     description: oras CLI version
     required: false
@@ -44,13 +60,16 @@ inputs:
 outputs:
   client-dir:
     description: Extracted client source directory (cl-oci-<ver>/)
-    value: ${{ steps.setup.outputs.client-dir }}
+    value: ${{ steps.bin.outputs.use == 'true' && steps.bin-install.outputs.client-dir || steps.setup.outputs.client-dir }}
   client-version:
     description: Resolved semver actually pulled
-    value: ${{ steps.setup.outputs.client-version }}
+    value: ${{ steps.bin.outputs.use == 'true' && steps.bin-install.outputs.client-version || steps.setup.outputs.client-version }}
   dest:
     description: Absolute extract root
-    value: ${{ steps.setup.outputs.dest }}
+  prebuilt:
+    description: '"true" when the prebuilt client was used'
+    value: ${{ steps.bin.outputs.use == 'true' }}
+    value: ${{ steps.bin.outputs.use == 'true' && steps.bin-install.outputs.dest || steps.setup.outputs.dest }}
 
 runs:
   using: composite
@@ -93,10 +112,59 @@ runs:
         command -v cygpath >/dev/null 2>&1 && d="$(cygpath -w "${d}")"
         echo "${d}" >> "$GITHUB_PATH"
 
-    - name: Pull cl-repository-client from OCI
-      id: setup
+    - name: Resolve prebuilt client
+      id: bin
       shell: bash
       env:
+        CL_REPOSITORY_CLIENT_IMAGE: ${{ inputs.image }}
+        CL_REPOSITORY_CLIENT_VERSION: ${{ inputs.version }}
+        CL_REPOSITORY_DEST: ${{ inputs.dest }}
+        CL_REPOSITORY_PULL_DEPS: ${{ inputs.pull-deps }}
+        CL_REPO_PREBUILT_INPUT: ${{ inputs.prebuilt }}
+        CL_REPO_PREBUILT_IMAGE: ${{ inputs.prebuilt-image }}
+        GITHUB_TOKEN: ${{ inputs.token }}
+        GITHUB_ACTOR: ${{ inputs.username }}
+      run: bash "${GITHUB_ACTION_PATH}/prebuilt.sh" resolve
+
+    # A self-hosted slot keeps the tree in its home (present); a hosted
+    # runner restores it by digest.
+    - name: Restore prebuilt client
+      id: bin-cache
+      if: steps.bin.outputs.use == 'true' && steps.bin.outputs.present != 'true'
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ steps.bin.outputs.cache-path }}
+        key: ${{ steps.bin.outputs.cache-key }}
+
+    - name: Pull prebuilt client
+      id: bin-install
+      if: steps.bin.outputs.use == 'true'
+      shell: bash
+      env:
+        CL_REPO_PREBUILT_REF: ${{ steps.bin.outputs.ref }}
+        CL_REPO_PREBUILT_DIGEST: ${{ steps.bin.outputs.digest }}
+        CL_REPO_PREBUILT_DIR: ${{ steps.bin.outputs.dir }}
+        CL_REPO_PREBUILT_VERSION: ${{ steps.bin.outputs.version }}
+        GITHUB_TOKEN: ${{ inputs.token }}
+        GITHUB_ACTOR: ${{ inputs.username }}
+      run: bash "${GITHUB_ACTION_PATH}/prebuilt.sh" install
+
+    # Saved before any Lisp writes to the tree: the cache holds the artefact.
+    - name: Save prebuilt client
+      if: steps.bin.outputs.use == 'true' && steps.bin.outputs.present != 'true' && steps.bin-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ steps.bin.outputs.cache-path }}
+        key: ${{ steps.bin.outputs.cache-key }}
+
+    - name: Pull cl-repository-client from OCI
+      id: setup
+      if: steps.bin.outputs.use != 'true'
+      shell: bash
+      env:
+        # The platform the prebuilt lookup already asked the Lisp for.
+        CL_REPOSITORY_PLATFORM: ${{ steps.bin.outputs.platform || env.CL_REPOSITORY_PLATFORM }}
         CL_REPOSITORY_CLIENT_IMAGE: ${{ inputs.image }}
         CL_REPOSITORY_CLIENT_VERSION: ${{ inputs.version }}
         CL_REPOSITORY_SYSTEMS: ${{ inputs.systems }}

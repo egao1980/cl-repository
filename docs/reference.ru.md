@@ -71,6 +71,8 @@ CL_REPOSITORY_DEST=$HOME/cl-repo-client CL_REPOSITORY_CLIENT_VERSION=$V bash set
 
 После этого в `~/cl-repo-client` лежат `cl-oci-$V/` и по каталогу `NAME-VERSION/` на каждую зависимость. Тот же скрипт есть в исходниках клиента, в `.github/actions/setup-client/`. Для обновления запустите его снова с новой версией.
 
+**Собранный клиент (CI).** В CI actions этих pull не делают. После каждого релиза `publish-client-bin.yml` публикует для каждой платформы скомпилированное дерево клиента одним слоем: `ghcr.io/egao1980/cl-repository/cl-repo-bin:<version>-<os>-<arch>` (неизменяемый) и `:latest-<os>-<arch>`, для `linux/amd64`, `linux/arm64`, `darwin/arm64` и `windows/amd64`. Дерево — то, что `setup-client.sh` распаковывает для этой платформы, плюс `_fasl/<implementation identifier>/` с fasl SBCL (`sbcl-bin` из Roswell на Linux и Windows, SBCL из Homebrew на macOS). `setup-client` и `setup-lisp` (вход `prebuilt`, по умолчанию `auto`) тянут его по digest в `~/.cache/cl-repo-ci/client-bin/<digest>/` и ставят туда `CL_REPOSITORY_DEST`. Self-hosted runner этот каталог сохраняет, hosted runner восстанавливает его из `actions/cache`. Action `ci` направляет дерево с `_fasl/` туда, так что SBCL загружает клиент без компиляции; другой Lisp или другая версия SBCL компилирует его один раз в свой подкаталог `_fasl/`. Дерево исходников тянется, если для версии клиента и платформы Lisp нет тега (клиент до первого собранного релиза, CCL `darwin/amd64` под Rosetta), если задан `prebuilt: "false"` или `CL_REPO_CLIENT_PREBUILT=false`, или если `pull-deps` равен `"false"`. `latest` и закреплённая `CL_REPOSITORY_CLIENT_VERSION` дают одну и ту же версию на обоих путях. С собранным клиентом выставляется `CL_REPOSITORY_CLIENT_DIGEST`.
+
 **Команда.** Лаунчер клиента, `roswell/cl-repo`, запускает CLI на Lisp, который в Roswell стоит по умолчанию, так же как `cl-repo`, который пишет `install.sh`. В tar-файле у него нет права на выполнение, поэтому запускайте его через `sh`:
 
 ```sh
@@ -353,5 +355,6 @@ cl-repo load alexandria --protect swank
 | `XDG_DATA_HOME`, `XDG_CACHE_HOME` | Где лежат хранилище и кэши |
 | `CL_REPOSITORY_DEST`, `CL_REPO_BIN_DIR`, `CL_REPOSITORY_CLIENT_VERSION`, `CL_REPOSITORY_REF` | `install.sh` ([Установка клиента](#установка-клиента)) |
 | `CL_REPOSITORY_PLATFORM`, `CL_REPOSITORY_LISP` | `setup-client.sh`: платформа нативных overlay или Lisp в Roswell, у которого её спросить ([Клиент через oras](#клиент-через-oras)) |
+| `CL_REPO_CLIENT_PREBUILT=false` | Actions `setup-client` / `setup-lisp` в CI: тянуть дерево исходников клиента, а не собранный клиент ([Клиент через oras](#клиент-через-oras)) |
 
 У action `ci` свои переменные (`CL_REPO_CI_PHASE`, `CL_REPO_SYSTEM`, `CL_REPO_CI_WITH`, …); см. [`.github/actions/ci`](../.github/actions/ci/).

@@ -26,6 +26,19 @@ Prefer the reusable workflow `test-system.yml` (no per-repo Lisp scripts). See [
 
 Use `@main` for the **action YAML**. The **artifact** still tracks GHCR `latest` unless you pass `version`.
 
+## Prebuilt client
+
+With `prebuilt: auto` (the default) the action pulls `ghcr.io/egao1980/cl-repository/cl-repo-bin:<version>-<os>-<arch>` when it exists. That is the client tree the source path would assemble (client, bootstrap deps, native overlays for the Lisp's platform) plus its fasls in `_fasl/<implementation identifier>/`, built by [publish-client-bin.yml](../../workflows/publish-client-bin.yml) after each release. It is one `oras pull` by digest into `~/.cache/cl-repo-ci/client-bin/<digest>/` (default `dest` only; another `dest` is used as given). A self-hosted runner keeps the directory; a hosted runner restores it from `actions/cache` by digest. The `ci` action loads it without a compile when the Lisp has the same implementation identifier; other Lisps compile once into their own `_fasl/` subdirectory.
+
+| Case | Path |
+|---|---|
+| tag exists for the version and the Lisp's platform | prebuilt |
+| no such tag (client older than the first prebuilt release, a platform with no build) | source, as before |
+| `prebuilt: "false"`, `CL_REPO_CLIENT_PREBUILT=false`, or `pull-deps: "false"` | source |
+| `prebuilt: "true"` and no tag | the step fails |
+
+`latest` resolves the client's `:latest` anchor first, so both paths give the same version; a pinned `version` (or `CL_REPOSITORY_CLIENT_VERSION` in `setup-lisp`) picks `<pin>-<os>-<arch>`. With the prebuilt client the action also exports `CL_REPOSITORY_CLIENT_DIGEST`.
+
 ## Other jobs
 
 GitHub does not share the runner disk across jobs. Call this action **in every job** that needs the client (same as `actions/setup-node`). Outputs exist so a setup job can forward the resolved version:

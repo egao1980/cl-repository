@@ -71,6 +71,8 @@ CL_REPOSITORY_DEST=$HOME/cl-repo-client CL_REPOSITORY_CLIENT_VERSION=$V bash set
 
 `~/cl-repo-client` then holds `cl-oci-$V/` and one `NAME-VERSION/` directory per dependency. The same script is in the client's source, under `.github/actions/setup-client/`. To upgrade, run it again with the new version.
 
+**The prebuilt client (CI).** In CI the actions do not run those pulls. After each release, `publish-client-bin.yml` publishes the client tree for each platform, compiled, as one layer: `ghcr.io/egao1980/cl-repository/cl-repo-bin:<version>-<os>-<arch>` (immutable) and `:latest-<os>-<arch>`, for `linux/amd64`, `linux/arm64`, `darwin/arm64` and `windows/amd64`. The tree is what `setup-client.sh` extracts for that platform, plus `_fasl/<implementation identifier>/` with SBCL's fasls (Roswell's `sbcl-bin` on Linux and Windows, Homebrew's SBCL on macOS). `setup-client` and `setup-lisp` (input `prebuilt`, default `auto`) pull it by digest into `~/.cache/cl-repo-ci/client-bin/<digest>/` and set `CL_REPOSITORY_DEST` there. A self-hosted runner keeps that directory; a hosted runner restores it from `actions/cache`. The `ci` action maps a tree with `_fasl/` there, so SBCL loads the client without a compile; another Lisp or SBCL version compiles it once into its own `_fasl/` subdirectory. They pull the source tree instead when there is no tag for the client version and the Lisp's platform (a client before the first prebuilt release, `darwin/amd64` CCL under Rosetta), when `prebuilt: "false"` is given or `CL_REPO_CLIENT_PREBUILT=false` is set, or when `pull-deps` is `"false"`. `latest` and a pinned `CL_REPOSITORY_CLIENT_VERSION` resolve the same version on both paths. `CL_REPOSITORY_CLIENT_DIGEST` is set when the prebuilt client is used.
+
 **The command.** The launcher in the client, `roswell/cl-repo`, runs the CLI on Roswell's default Lisp, the same way the `cl-repo` that `install.sh` writes does. The tar file does not mark it executable, so run it with `sh`:
 
 ```sh
@@ -353,5 +355,6 @@ Use `--force` to override all protection and force-update.
 | `XDG_DATA_HOME`, `XDG_CACHE_HOME` | Where the store and the caches live |
 | `CL_REPOSITORY_DEST`, `CL_REPO_BIN_DIR`, `CL_REPOSITORY_CLIENT_VERSION`, `CL_REPOSITORY_REF` | `install.sh` ([The client install](#the-client-install)) |
 | `CL_REPOSITORY_PLATFORM`, `CL_REPOSITORY_LISP` | `setup-client.sh`: the platform of the native overlays, or the Roswell Lisp to ask for it ([The client with oras](#the-client-with-oras)) |
+| `CL_REPO_CLIENT_PREBUILT=false` | CI actions `setup-client` / `setup-lisp`: pull the client source tree, not the prebuilt client ([The client with oras](#the-client-with-oras)) |
 
 The `ci` action reads its own variables (`CL_REPO_CI_PHASE`, `CL_REPO_SYSTEM`, `CL_REPO_CI_WITH`, …); see [`.github/actions/ci`](../.github/actions/ci/).

@@ -152,6 +152,8 @@ jobs:
       - name: Setup cl-repository-client from OCI
         id: cl-repo
         uses: ./.github/actions/setup-client
+        with:
+          prebuilt: "false"
 
       - name: Load client from OCI dest
         shell: bash
@@ -164,6 +166,43 @@ jobs:
           fi
           echo "Resolved client ${CL_REPOSITORY_CLIENT_VERSION}"
           ros -e '(asdf:initialize-source-registry (list :source-registry (list :tree (uiop:ensure-directory-pathname (uiop:getenv "CL_REPOSITORY_DEST"))) :ignore-inherited-configuration))' -e '(asdf:load-system "cl-repository-client")' -e '(format t "~&loaded cl-repository-client from ~a~%" (asdf:system-source-directory "cl-repository-client"))' -q
+
+      # The prebuilt client (cl-repo-bin, publish-client-bin.yml): one pull,
+      # outside the checkout, and the client loads with no compile.
+      - name: Setup the prebuilt client
+        id: bin
+        uses: ./.github/actions/setup-client
+        with:
+          prebuilt: "true"
+
+      - name: Prebuilt client loads without a compile
+        shell: bash
+        env:
+          PREBUILT: ${{ steps.bin.outputs.prebuilt }}
+        run: |
+          set -euo pipefail
+          [[ "${PREBUILT}" == true && -n "${CL_REPOSITORY_CLIENT_DIGEST:-}" ]] \
+            || { echo "::error::the prebuilt client was not used"; exit 1; }
+          case "${CL_REPOSITORY_DEST}" in
+            "${GITHUB_WORKSPACE//\\//}"*) echo "::error::prebuilt tree inside the checkout: ${CL_REPOSITORY_DEST}"; exit 1 ;;
+          esac
+          echo "client ${CL_REPOSITORY_CLIENT_VERSION} ${CL_REPOSITORY_CLIENT_DIGEST} in ${CL_REPOSITORY_DEST}"
+          mkdir -p "${RUNNER_TEMP}/bin-load"
+          log="${RUNNER_TEMP}/bin-load.log"
+          (cd "${RUNNER_TEMP}/bin-load" && CL_REPO_CI_PHASE=load-client \
+             ros dynamic-space-size=4096 -l "${GITHUB_WORKSPACE}/.github/actions/ci/run.lisp" -q) \
+            > "${log}" 2>&1 || { tail -40 "${log}"; exit 1; }
+          tail -2 "${log}"
+          if grep -q "; compiling file" "${log}"; then
+            grep "; compiling file" "${log}" | head -20
+            echo "::error::the prebuilt client compiled"
+            exit 1
+          fi
+
+      - name: A second setup finds the tree in place
+        uses: ./.github/actions/setup-client
+        with:
+          prebuilt: "true"
 
   checkout-client-ccl-macos:
     # This branch's client in CCL on the macOS leg: native arm64 CCL 1.14 on
@@ -204,6 +243,8 @@ jobs:
 
       - name: Client dependencies from OCI (for the Lisp's platform)
         uses: ./.github/actions/setup-client
+        with:
+          prebuilt: "false"
 
       - name: Install and test in CCL with this checkout's client
         run: |
@@ -271,8 +312,11 @@ jobs:
 
       - uses: ./.github/actions/setup-roswell
 
+      # The source tree: this job compiles the checkout's client.
       - name: Client dependencies from OCI
         uses: ./.github/actions/setup-client
+        with:
+          prebuilt: "false"
 
       - name: A cold start keeps stdout for the command (#194, #193)
         shell: bash
@@ -431,8 +475,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Setup Lisp (VM path — cache Roswell + client tree)
+      - name: Setup Lisp (VM path — cache Roswell, prebuilt client)
+        id: setup-lisp
         uses: ./.github/actions/setup-lisp
+
+      - name: setup-lisp took the prebuilt client
+        shell: bash
+        run: |
+          [[ -n "${CL_REPOSITORY_CLIENT_DIGEST:-}" ]] \
+            || { echo "::error::setup-lisp pulled the client from source"; exit 1; }
+          echo "prebuilt ${CL_REPOSITORY_CLIENT_VERSION} ${CL_REPOSITORY_CLIENT_DIGEST} in ${CL_REPOSITORY_DEST}"
 
       - name: Load client from OCI dest
         shell: bash
