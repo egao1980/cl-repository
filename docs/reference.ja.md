@@ -347,6 +347,7 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_REGISTRY_RETRIES` | 混雑したレジストリへの再試行回数（既定 4） |
 | `CL_REPO_REGISTRY_TOKEN`、`CL_REPO_REGISTRY_HOST`、`CL_REPO_REGISTRY_USERNAME` | 認証情報（[プライベートパッケージ](#プライベートパッケージ)） |
 | `CL_REPO_FORCE_ALIASES=1` | 公開: 別パッケージが入ったタグの提供名にもマウントする |
+| `CL_REPO_FULL_RESCAN` | 何か値を設定すると、0.27.74 より前と同じく、インストールのたびにストア全体を走査する（既定ではインストールした新しいディレクトリだけを登録する） |
 | `XDG_DATA_HOME`、`XDG_CACHE_HOME` | ストアとキャッシュの場所 |
 | `CL_REPOSITORY_DEST`、`CL_REPO_BIN_DIR`、`CL_REPOSITORY_CLIENT_VERSION`、`CL_REPOSITORY_REF` | `install.sh`（[クライアントのインストール](#クライアントのインストール)） |
 

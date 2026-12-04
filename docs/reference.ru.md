@@ -347,6 +347,7 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_REGISTRY_RETRIES` | Повторы для перегруженного реестра (по умолчанию 4) |
 | `CL_REPO_REGISTRY_TOKEN`, `CL_REPO_REGISTRY_HOST`, `CL_REPO_REGISTRY_USERNAME` | Учётные данные ([Приватные пакеты](#приватные-пакеты)) |
 | `CL_REPO_FORCE_ALIASES=1` | Публикация: монтировать в предоставленные имена, чей тег занят другим пакетом |
+| `CL_REPO_FULL_RESCAN` | Любое значение: после каждой установки сканировать всё хранилище, как до 0.27.74 (по умолчанию регистрируется только каталог новой установки) |
 | `XDG_DATA_HOME`, `XDG_CACHE_HOME` | Где лежат хранилище и кэши |
 | `CL_REPOSITORY_DEST`, `CL_REPO_BIN_DIR`, `CL_REPOSITORY_CLIENT_VERSION`, `CL_REPOSITORY_REF` | `install.sh` ([Установка клиента](#установка-клиента)) |
 
