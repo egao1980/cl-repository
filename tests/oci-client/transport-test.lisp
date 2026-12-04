@@ -296,3 +296,27 @@
                      (auth-error (e) (princ-to-string e)))))
        (ok (search "DENIED: requested access to the resource is denied" report))
        (ng (search "123" report))))))
+
+;;; The async stack's load failures (cl-repository#309)
+
+(define-condition fake-compiler-bug (simple-error) ())
+
+(deftest backend-load-failure-by-name
+  (testing "a type listed by name counts as a load failure"
+    (let ((cl-oci-client/http::*backend-load-failure-types*
+            '(("CL-OCI-CLIENT/TESTS/TRANSPORT-TEST" "FAKE-COMPILER-BUG"))))
+      (ok (cl-oci-client/http::%backend-load-failure-p
+           (make-condition 'fake-compiler-bug :format-control "x" :format-arguments '())))
+      (ng (cl-oci-client/http::%backend-load-failure-p
+           (make-condition 'simple-error :format-control "x" :format-arguments '())))))
+  (testing "a listed package missing from the image is skipped"
+    (let ((cl-oci-client/http::*backend-load-failure-types*
+            '(("NO-SUCH-PACKAGE-309" "COMPILER-BUG"))))
+      (ng (cl-oci-client/http::%backend-load-failure-p
+           (make-condition 'simple-error :format-control "x" :format-arguments '())))))
+  (testing "CCL's compiler giving up on the async stack falls back to dexador"
+    (ok (member '("CCL" "COMPILER-BUG") cl-oci-client/http::*backend-load-failure-types*
+                :test #'equal))
+    #+ccl
+    (ok (cl-oci-client/http::%backend-load-failure-p
+         (make-condition 'ccl::compiler-bug :format-control "x" :format-arguments '())))))

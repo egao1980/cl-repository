@@ -11,6 +11,21 @@ exec ros +Q -- $0 "$@"
 ;;; names uiop: symbols, which the reader needs before it runs.
 (ros:ensure-asdf)
 
+;;; An error that reaches the debugger exits 1. Roswell runs SBCL with
+;;; --disable-debugger, but CCL (and other Lisps) enter their break loop:
+;;; with stdin at EOF (CI, </dev/null) CCL reads EOF there and exits 0, so a
+;;; failed command looked like a success (cl-repository#310).
+#-sbcl
+(progn
+  #+ccl (setf ccl::*invoke-debugger-hook-on-interrupt* t)
+  (setf *debugger-hook*
+        (lambda (condition hook)
+          (declare (ignore hook))
+          (ignore-errors
+           (format *error-output* "~&cl-repo: ~a~%" condition)
+           (finish-output *error-output*))
+          (uiop:quit 1))))
+
 (progn
   (flet ((client-tree ()
            (or (uiop:getenv-absolute-directory "CL_REPOSITORY_CLIENT_DIR")
