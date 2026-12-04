@@ -24,7 +24,8 @@
   (:import-from :cl-repository-client/constraint-builder #:scan-installed-systems
                 #:installed-versions)
   (:import-from :cl-oci/system-names #:oci-package-name)
-  (:import-from :cl-repository-client/asdf-integration #:configure-asdf-source-registry)
+  (:import-from :cl-repository-client/asdf-integration
+                #:note-installed-system #:settle-source-registry)
   (:import-from :cl-repository-client/quickload #:*registries* #:find-system-in-registry)
   (:import-from :cl-repository-client/source-policy
                 #:system-denied-p #:registry-allowed-p
@@ -100,7 +101,7 @@
                  (load-digest-cache)
                  (record-installed-digest (install-result-index-digest result)
                                           (install-result-path result)))
-               (configure-asdf-source-registry)))))))))
+               (note-installed-system result)))))))))
 
 (defun explicit-tag-p (reference)
   "True when REFERENCE names a tag or digest after its last path segment."
@@ -330,10 +331,10 @@
               (handler-case
                   (progn
                     (verify-lockfile-entry-digest entry reg repo version)
-                    (install-system reg repo version)
-                    (configure-asdf-source-registry))
+                    (note-installed-system (install-system reg repo version)))
                 (error (e)
                   (msg "~&  Failed to restore ~a ~a: ~a~%" name version e)))))
+          (settle-source-registry)
           (msg "~&Restore complete.~%")))))
 
 (defun cmd-sync-qlot (&key qlfile-path

@@ -24,6 +24,7 @@
   (:export #:release-directory-name
            #:newest-release-directories
            #:client-tree-copies
+           #:client-tree-copy
            #:*client-tree-copies*
            #:client-tree-search
            #:install-client-tree-search
@@ -73,28 +74,37 @@
 (defun %truename-directory (dir)
   (and dir (uiop:truename* (uiop:ensure-directory-pathname dir))))
 
-(defun client-tree-copies (tree &key keep)
+(defun client-tree-copy (name entry tree-true keep-true)
+  "(NAME . namestring of NAME.asd in ENTRY's directory) when the current
+   source registry resolves NAME to another .asd inside TREE-TRUE, outside
+   the KEEP-TRUE directories; else NIL. ENTRY is NAME's (directory .
+   version) in NEWEST-RELEASE-DIRECTORIES of TREE-TRUE."
+  (let* ((own (probe-file (merge-pathnames (format nil "~a.asd" name) (car entry))))
+         (found (and own (asdf/source-registry:sysdef-source-registry-search name)))
+         (found-true (and found (uiop:truename* found))))
+    (when (and found-true
+               (uiop:subpathp found-true tree-true)
+               (notany (lambda (dir) (uiop:subpathp found-true dir)) keep-true)
+               (not (uiop:pathname-equal found-true own)))
+      (cons name (namestring own)))))
+
+(defun client-tree-copies (tree &key keep releases)
   "Alist primary system name → namestring of NAME.asd in NAME's newest
    NAME-VERSION directory of TREE, sorted by name, for each NAME the current
    source registry resolves to another .asd inside TREE: an older release or
    a bundled copy in another package. A system resolved outside TREE (a
    project checkout, an install tree) or inside one of the KEEP directories
    (the running client's own, which its other systems must match) is left
-   alone."
+   alone. RELEASES is TREE's NEWEST-RELEASE-DIRECTORIES when the caller has
+   it already."
   (let ((tree-true (%truename-directory tree))
         (keep-true (remove nil (mapcar #'%truename-directory keep))))
     (when tree-true
       (sort
-       (loop for name being the hash-keys of (newest-release-directories tree-true)
+       (loop for name being the hash-keys of (or releases (newest-release-directories tree-true))
                using (hash-value entry)
-             for own = (probe-file (merge-pathnames (format nil "~a.asd" name) (car entry)))
-             for found = (and own (asdf/source-registry:sysdef-source-registry-search name))
-             for found-true = (and found (uiop:truename* found))
-             when (and found-true
-                       (uiop:subpathp found-true tree-true)
-                       (notany (lambda (dir) (uiop:subpathp found-true dir)) keep-true)
-                       (not (uiop:pathname-equal found-true own)))
-               collect (cons name (namestring own)))
+             for copy = (client-tree-copy name entry tree-true keep-true)
+             when copy collect copy)
        #'string< :key #'car))))
 
 (defun %install-search-first (fn)

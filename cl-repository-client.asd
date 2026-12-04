@@ -30,6 +30,7 @@
                (:file "project-test")
                (:file "resolution-test")
                (:file "sync-lock-test")
+               (:file "source-registry-test")
                (:file "registry-auth-test")
                (:file "offline-test")
                (:file "client-tree-test")
