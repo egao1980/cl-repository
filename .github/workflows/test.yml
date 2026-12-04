@@ -416,8 +416,19 @@ jobs:
           IMAGE: ${{ steps.exit-image.outcome }}
           IN_PROCESS: ${{ steps.exit-in-process.outcome }}
         run: |
-          [[ "${IMAGE}" == failure && "${IN_PROCESS}" == failure ]] \
-            || { echo "an early exit 0 passed (fresh image: ${IMAGE}, in process: ${IN_PROCESS})"; exit 1; }
+          [[ "${IN_PROCESS}" == failure ]] \
+            || { echo "an early exit 0 passed in process (outcome ${IN_PROCESS})"; exit 1; }
+          # The fresh image is judged by the client (CI loads the published
+          # one): only a client with the completion marker catches it.
+          has=$(ros -e '(asdf:initialize-source-registry (list :source-registry (list :tree (uiop:ensure-directory-pathname (uiop:getenv "CL_REPOSITORY_DEST"))) :ignore-inherited-configuration))' \
+                    -e '(asdf:load-system "cl-repository-client")' \
+                    -e '(format t "~&marker=~a~%" (if (find-symbol "TEST-IMAGE-EXITED-EARLY" "CL-REPOSITORY-CLIENT/PROJECT") "yes" "no"))' -q \
+                | tr -d '\r' | sed -n 's/^marker=//p' | tail -1)
+          echo "client ${CL_REPOSITORY_CLIENT_VERSION} has the completion marker: ${has}"
+          if [[ "${has}" == yes ]]; then
+            [[ "${IMAGE}" == failure ]] \
+              || { echo "an early exit 0 passed in the fresh image (outcome ${IMAGE})"; exit 1; }
+          fi
 
       - name: Save dependency cache
         if: always() && steps.install.outcome == 'success'
