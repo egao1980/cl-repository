@@ -37,7 +37,7 @@ Quicklisp отлично подходит для старта с библиот�
 
 `install.sh` ставит клиент в `~/.cl-repository-client`, команду — в `~/.local/bin/cl-repo`. Для обновления запустите скрипт ещё раз. `~/.cl-repository-client` — символическая ссылка на каталог релиза в `~/.cl-repository-client.releases/`. Обновление собирает новый клиент в новом каталоге релиза, проверяет его через `cl-repo --version` и только потом одним переименованием направляет ссылку на него. Каждый `cl-repo` работает из того каталога релиза, с которым запустился, поэтому команда, запущенная во время обновления, сохраняет свой клиент, а неудачное обновление оставляет старый. Предыдущий релиз остаётся; более старые удаляются, когда не менялись час.
 
-`install.sh` читает `CL_REPOSITORY_DEST` (каталог клиента, абсолютный путь), `CL_REPO_BIN_DIR` (куда ставить `cl-repo`), `CL_REPOSITORY_CLIENT_VERSION` (OCI-тег, по умолчанию `latest`) и `CL_REPOSITORY_REF` (git-ref для `setup-client.sh`, когда скрипт идёт через pipe, по умолчанию `main`).
+`install.sh` читает `CL_REPOSITORY_DEST` (каталог клиента, абсолютный путь), `CL_REPO_BIN_DIR` (куда ставить `cl-repo`), `CL_REPOSITORY_CLIENT_VERSION` (OCI-тег, по умолчанию `latest`), `CL_REPOSITORY_REF` (git-ref для `setup-client.sh`, когда скрипт идёт через pipe, по умолчанию `main`) и `CL_REPOSITORY_PLATFORM` (`os/arch`, например `darwin/amd64`: платформа устанавливаемых нативных библиотек). По умолчанию нативные библиотеки ставятся для Lisp, который в Roswell стоит по умолчанию: его и запускает `cl-repo`.
 
 Сборка клиента ничего не печатает в stdout, где только вывод команды: `V=$(cl-repo --version)` получает строку версии и при первом запуске после обновления, который компилирует клиент. Вывод компилятора не показывается. `CL_REPO_VERBOSE=1` направляет его в stderr, а неудачная сборка выводит его в stderr перед ошибкой. Предупреждения самого cl-repo и библиотеки во время её загрузки по-прежнему идут в stderr.
 
@@ -62,7 +62,7 @@ oras pull $IMAGE:$V -o /tmp/cl-repo-pull
 mkdir -p ~/cl-repo-src && tar -xzf /tmp/cl-repo-pull/cl-oci-$V.tar.gz -C ~/cl-repo-src
 ```
 
-**Клиент с зависимостями.** `setup-client.sh`, скрипт, который запускают `install.sh` и CI-actions, делает pull через `oras`: клиент, затем каждый пакет из его `qlfile` с зависимостями, а для пакетов с нативным overlay — overlay этой машины. Нужны bash, `oras` и python3. Сначала скрипт очищает `CL_REPOSITORY_DEST`, поэтому дайте ему отдельный каталог.
+**Клиент с зависимостями.** `setup-client.sh`, скрипт, который запускают `install.sh` и CI-actions, делает pull через `oras`: клиент, затем каждый пакет из его `qlfile` с зависимостями, а для пакетов с нативным overlay — overlay для того Lisp, который будет загружать клиент. Платформу скрипт спрашивает у этого Lisp (по его `*features*`): у Lisp по умолчанию в Roswell или у того, который назван в `CL_REPOSITORY_LISP` (`ccl-bin`). `CL_REPOSITORY_PLATFORM=os/arch` задаёт платформу без вопроса. Пакет без overlay для этой платформы ставится без нативных библиотек, и скрипт об этом пишет: библиотеки тогда берутся из системы. Нужны bash, `oras` и python3. Сначала скрипт очищает `CL_REPOSITORY_DEST`, поэтому дайте ему отдельный каталог.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/.github/actions/setup-client/setup-client.sh -o setup-client.sh
@@ -132,11 +132,13 @@ CL_REPOSITORY_DEST=$HOME/cl-repo-client ros -L ccl-bin +Q -l sync.lisp -q </dev/
 
 Первая загрузка компилирует клиент и его зависимости в CCL и занимает несколько минут. Если нативные библиотеки клиента не загружаются, он предупреждает, что асинхронный HTTP-бэкенд недоступен, и использует dexador.
 
-**Apple Silicon.** Там `ccl-bin` из Roswell — сборка x86_64, которая работает через Rosetta. `setup-client.sh` выбирает нативные overlay по `uname -m`, то есть arm64, а CCL под x86_64 их загрузить не может (`incompatible architecture`). Запустите скрипт как x86_64: тогда клиент не получит библиотек arm64 и будет использовать системный OpenSSL ([#301](https://github.com/egao1980/cl-repository/issues/301)):
+**Apple Silicon.** Там `ccl-bin` из Roswell — сборка x86_64, которая работает через Rosetta, и ей нужны нативные библиотеки x86_64. До 0.27.75 `setup-client.sh` выбирал их по `uname -m` (arm64), и CCL не мог загрузить клиент (`incompatible architecture`, [#301](https://github.com/egao1980/cl-repository/issues/301)). Исправлено в 0.27.75: скрипт спрашивает сам Lisp, поэтому назовите CCL и запускайте скрипт как обычно:
 
 ```sh
-CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V arch -x86_64 bash setup-client.sh
+CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V CL_REPOSITORY_LISP=ccl-bin bash setup-client.sh
 ```
+
+У пакетов OpenSSL и libuv пока нет overlay для darwin/amd64, поэтому такой CCL использует системный OpenSSL и бэкенд dexador.
 
 ## Команды
 
@@ -350,5 +352,6 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_FULL_RESCAN` | Любое значение: после каждой установки сканировать всё хранилище, как до 0.27.74 (по умолчанию регистрируется только каталог новой установки) |
 | `XDG_DATA_HOME`, `XDG_CACHE_HOME` | Где лежат хранилище и кэши |
 | `CL_REPOSITORY_DEST`, `CL_REPO_BIN_DIR`, `CL_REPOSITORY_CLIENT_VERSION`, `CL_REPOSITORY_REF` | `install.sh` ([Установка клиента](#установка-клиента)) |
+| `CL_REPOSITORY_PLATFORM`, `CL_REPOSITORY_LISP` | `setup-client.sh`: платформа нативных overlay или Lisp в Roswell, у которого её спросить ([Клиент через oras](#клиент-через-oras)) |
 
 У action `ci` свои переменные (`CL_REPO_CI_PHASE`, `CL_REPO_SYSTEM`, `CL_REPO_CI_WITH`, …); см. [`.github/actions/ci`](../.github/actions/ci/).

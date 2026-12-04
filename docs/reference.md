@@ -37,7 +37,7 @@ If you're familiar with qlot, cl-repo shares the same per-project dependency phi
 
 `install.sh` puts the client in `~/.cl-repository-client` and the command in `~/.local/bin/cl-repo`. Run it again to upgrade. `~/.cl-repository-client` is a symlink to a release directory under `~/.cl-repository-client.releases/`. An upgrade builds the new client in a new release directory, checks it with `cl-repo --version`, and only then points the symlink at it with one rename. Each `cl-repo` runs from the release directory it started with, so a command that is running during an upgrade keeps its client, and a failed upgrade leaves the old one. The previous release stays; older ones are removed once they have been unchanged for an hour.
 
-`install.sh` reads `CL_REPOSITORY_DEST` (the client directory, absolute), `CL_REPO_BIN_DIR` (where `cl-repo` goes), `CL_REPOSITORY_CLIENT_VERSION` (the OCI tag, default `latest`) and `CL_REPOSITORY_REF` (the git ref of `setup-client.sh` when the script is piped, default `main`).
+`install.sh` reads `CL_REPOSITORY_DEST` (the client directory, absolute), `CL_REPO_BIN_DIR` (where `cl-repo` goes), `CL_REPOSITORY_CLIENT_VERSION` (the OCI tag, default `latest`), `CL_REPOSITORY_REF` (the git ref of `setup-client.sh` when the script is piped, default `main`) and `CL_REPOSITORY_PLATFORM` (`os/arch`, such as `darwin/amd64`: the platform of the native libraries to install). By default the native libraries are those of Roswell's default Lisp, the one `cl-repo` runs.
 
 Building the client prints nothing on stdout, which carries only the command's output: `V=$(cl-repo --version)` holds the version line even on the first run after an upgrade, which compiles the client. The compiler output is kept back. `CL_REPO_VERBOSE=1` sends it to stderr, and a failed build sends it to stderr before the error. Warnings from cl-repo itself and from a library as it loads still go to stderr.
 
@@ -62,7 +62,7 @@ oras pull $IMAGE:$V -o /tmp/cl-repo-pull
 mkdir -p ~/cl-repo-src && tar -xzf /tmp/cl-repo-pull/cl-oci-$V.tar.gz -C ~/cl-repo-src
 ```
 
-**The client with its dependencies.** `setup-client.sh`, the script that `install.sh` and the CI actions run, does the `oras` pulls: the client, then each package in its `qlfile` with their dependencies, with this machine's native overlay where a package has one. It needs bash, `oras` and python3. It empties `CL_REPOSITORY_DEST` first, so give it a directory of its own.
+**The client with its dependencies.** `setup-client.sh`, the script that `install.sh` and the CI actions run, does the `oras` pulls: the client, then each package in its `qlfile` with their dependencies, with the native overlay for the Lisp that will load the client, where a package has one. The script asks that Lisp for its platform (its `*features*`): Roswell's default Lisp, or the one `CL_REPOSITORY_LISP` names (`ccl-bin`). `CL_REPOSITORY_PLATFORM=os/arch` sets the platform without asking. A package with no overlay for that platform comes without native libraries, and the script says so: they come from the system. It needs bash, `oras` and python3. It empties `CL_REPOSITORY_DEST` first, so give it a directory of its own.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/.github/actions/setup-client/setup-client.sh -o setup-client.sh
@@ -132,11 +132,13 @@ The CLI itself runs in CCL too: `ros -L ccl-bin +Q -- $CL_REPOSITORY_DEST/cl-oci
 
 The first load compiles the client and its dependencies in CCL, which takes several minutes. The client warns that the async HTTP backend is unavailable when its native libraries do not load, and uses dexador instead.
 
-**Apple Silicon.** Roswell's `ccl-bin` there is an x86_64 build that runs under Rosetta. `setup-client.sh` picks native overlays for `uname -m`, arm64, and an x86_64 CCL cannot load those (`incompatible architecture`). Run the script as x86_64 instead, so the client gets no arm64 libraries and uses the system's OpenSSL ([#301](https://github.com/egao1980/cl-repository/issues/301)):
+**Apple Silicon.** Roswell's `ccl-bin` there is an x86_64 build that runs under Rosetta, and it needs x86_64 native libraries. Before 0.27.75, `setup-client.sh` chose them by `uname -m` (arm64), so CCL could not load the client (`incompatible architecture`, [#301](https://github.com/egao1980/cl-repository/issues/301)). Fixed in 0.27.75: the script asks the Lisp, so name CCL and run it as is:
 
 ```sh
-CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V arch -x86_64 bash setup-client.sh
+CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V CL_REPOSITORY_LISP=ccl-bin bash setup-client.sh
 ```
+
+The OpenSSL and libuv packages have no darwin/amd64 overlay yet, so this CCL uses the system's OpenSSL and the dexador backend.
 
 ## Commands
 
@@ -350,5 +352,6 @@ Use `--force` to override all protection and force-update.
 | `CL_REPO_FULL_RESCAN` | Set to anything: scan the whole store after every install, as before 0.27.74 (by default an install registers only its own new directory) |
 | `XDG_DATA_HOME`, `XDG_CACHE_HOME` | Where the store and the caches live |
 | `CL_REPOSITORY_DEST`, `CL_REPO_BIN_DIR`, `CL_REPOSITORY_CLIENT_VERSION`, `CL_REPOSITORY_REF` | `install.sh` ([The client install](#the-client-install)) |
+| `CL_REPOSITORY_PLATFORM`, `CL_REPOSITORY_LISP` | `setup-client.sh`: the platform of the native overlays, or the Roswell Lisp to ask for it ([The client with oras](#the-client-with-oras)) |
 
 The `ci` action reads its own variables (`CL_REPO_CI_PHASE`, `CL_REPO_SYSTEM`, `CL_REPO_CI_WITH`, …); see [`.github/actions/ci`](../.github/actions/ci/).

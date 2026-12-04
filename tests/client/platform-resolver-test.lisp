@@ -2,7 +2,9 @@
   (:use :cl :rove)
   (:import-from :cl-repository-client/platform-resolver
                 #:detect-local-platform #:resolve-manifests #:universal-manifest-p
-                #:choose-overlay-plists #:overlay-key)
+                #:choose-overlay-plists #:overlay-key
+                #:features-os #:features-arch #:index-platforms
+                #:missing-platform-overlay)
   (:import-from :cl-oci/annotations #:+cl-implementation+ #:+cl-overlay-name+)
   (:import-from :cl-oci/descriptor #:make-descriptor)
   (:import-from :cl-oci/digest #:parse-digest)
@@ -36,6 +38,60 @@
     (ok (stringp os) "OS detected")
     (ok (stringp arch) "Arch detected")
     (ok (stringp impl) "Implementation detected")))
+
+;;; #301: the platform is the Lisp's, from its *features*, never the machine's.
+
+(deftest features-to-platform
+  (testing "each Lisp's spelling"
+    (ok (equal '("darwin" "arm64")
+               (list (features-os '(:sbcl :arm64 :darwin :64-bit))
+                     (features-arch '(:sbcl :arm64 :darwin :64-bit)))))
+    (ok (equal '("linux" "amd64")
+               (list (features-os '(:ecl :x86_64 :linux))
+                     (features-arch '(:ecl :x86_64 :linux))))
+        "ECL :x86_64")
+    (ok (equal "arm64" (features-arch '(:ecl :aarch64 :linux))) "ECL :aarch64")
+    (ok (equal "windows" (features-os '(:sbcl :win32 :x86-64))) ":win32")
+    (ok (equal "amd64" (features-arch '(:ccl :x86 :x86-64 :x8664-target)))
+        "x86-64 wins over :x86"))
+  (testing "unknown"
+    (ok (null (features-os '(:sbcl))))
+    (ok (null (features-arch '(:sbcl))))))
+
+(deftest rosetta-lisp-gets-its-own-overlay
+  ;; Roswell's ccl-bin on Apple Silicon: x86_64 under Rosetta, uname -m arm64.
+  (let* ((features '(:clozure :ccl :x86-64 :x8664-target :darwin :darwinx86-target))
+         (os (features-os features))
+         (arch (features-arch features))
+         (arm (test-manifest "sha256:arm" :os "darwin" :arch "arm64"))
+         (idx (make-image-index
+               :manifests (list (test-manifest "sha256:univ") arm
+                                (test-manifest "sha256:lin" :os "linux" :arch "amd64")))))
+    (ok (equal "darwin/amd64" (format nil "~a/~a" os arch)))
+    (multiple-value-bind (univ overlays)
+        (resolve-manifests idx :os os :arch arch :implementation "ccl")
+      (ok univ)
+      (ok (null overlays) "no arm64 libraries for an x86_64 Lisp")
+      (ok (equal "darwin/amd64" (missing-platform-overlay idx overlays :os os :arch arch))
+          "names the missing platform"))
+    (multiple-value-bind (univ overlays)
+        (resolve-manifests idx :os "darwin" :arch "arm64" :implementation "sbcl")
+      (declare (ignore univ))
+      (ok (equal (list arm) overlays))
+      (ok (null (missing-platform-overlay idx overlays :os "darwin" :arch "arm64"))))))
+
+(deftest index-platform-list
+  (let ((idx (make-image-index
+              :manifests (list (test-manifest "sha256:u")
+                               (test-manifest "sha256:a" :os "darwin" :arch "arm64")
+                               (test-manifest "sha256:b" :os "linux" :arch "amd64")
+                               (test-manifest "sha256:c" :os "linux" :arch "amd64"
+                                                         :implementation "ecl")))))
+    (ok (equal '("darwin/arm64" "linux/amd64") (index-platforms idx))))
+  (let ((idx (make-image-index :manifests (list (test-manifest "sha256:u")))))
+    (ok (null (index-platforms idx)))
+    (ok (null (missing-platform-overlay idx nil :os "darwin" :arch "amd64"))
+        "a source-only package needs no note")))
 
 (deftest resolve-universal-only
   (let* ((universal (make-descriptor :media-type +oci-image-manifest-v1+

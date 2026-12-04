@@ -5,6 +5,10 @@
   (:import-from :cl-oci/annotations #:+cl-implementation+ #:+cl-overlay-name+)
   (:import-from :cl-oci/image-index #:image-index-manifests)
   (:export #:detect-local-platform
+           #:features-os
+           #:features-arch
+           #:index-platforms
+           #:missing-platform-overlay
            #:detect-local-os
            #:detect-local-arch
            #:detect-local-implementation
@@ -14,29 +18,40 @@
            #:choose-overlay-plists))
 (in-package :cl-repository-client/platform-resolver)
 
+(defun features-os (features)
+  "OCI platform os for a list of *FEATURES*, or NIL. FEATURES describe the
+   Lisp, not the machine: under Rosetta an x86_64 CCL has :X86-64 while
+   `uname -m` says arm64, and its native libraries must be x86_64 (#301)."
+  (flet ((has (&rest names) (some (lambda (name) (member name features)) names)))
+    (cond ((has :darwin) "darwin")
+          ((has :linux) "linux")
+          ((has :windows :win32 :mswindows) "windows")
+          ((has :freebsd) "freebsd")
+          ((has :openbsd) "openbsd")
+          ((has :netbsd) "netbsd")
+          (t nil))))
+
+(defun features-arch (features)
+  "OCI platform architecture for a list of *FEATURES*, or NIL. Accepts each
+   Lisp's own spelling (ECL :X86_64 and :AARCH64), not only trivial-features'.
+   setup-client.sh asks the Lisp the same way before it chooses overlays."
+  (flet ((has (&rest names) (some (lambda (name) (member name features)) names)))
+    (cond ((has :x86-64 :x86_64 :amd64) "amd64")
+          ((has :arm64 :aarch64) "arm64")
+          ((has :x86 :i386 :i486 :i586 :i686) "386")
+          ((has :arm) "arm")
+          ((has :ppc64) "ppc64")
+          ((has :ppc) "ppc")
+          (t nil))))
+
 (defun detect-local-os ()
-  "Detect local OS using *features*. Returns OCI platform os string."
-  (cond
-    #+linux ((member :linux *features*) "linux")
-    #+darwin ((member :darwin *features*) "darwin")
-    #+windows ((member :windows *features*) "windows")
-    #+freebsd ((member :freebsd *features*) "freebsd")
-    #+openbsd ((member :openbsd *features*) "openbsd")
-    (t (cond ((member :linux *features*) "linux")
-             ((member :darwin *features*) "darwin")
-             ((member :windows *features*) "windows")
-             (t nil)))))
+  "OCI platform os of the running Lisp, from its *FEATURES*."
+  (features-os *features*))
 
 (defun detect-local-arch ()
-  "Detect local CPU architecture using *features*. Returns OCI platform architecture string."
-  (cond
-    ((member :x86-64 *features*) "amd64")
-    ((member :x86 *features*) "386")
-    ((member :arm64 *features*) "arm64")
-    ((member :arm *features*) "arm")
-    ((member :ppc64 *features*) "ppc64")
-    ((member :ppc *features*) "ppc")
-    (t nil)))
+  "OCI platform architecture of the running Lisp, from its *FEATURES*: the
+   architecture of the natives it can load, whatever the machine runs."
+  (features-arch *features*))
 
 (defun detect-local-implementation ()
   "Detect current CL implementation name."
@@ -211,3 +226,23 @@
                      (and entry-name (string-equal entry-name name))))
                  (order automatic)))
             (order automatic))))))
+
+(defun index-platforms (index)
+  "The os/arch strings of INDEX's platform overlays, in manifest order, once each."
+  (let ((seen '()))
+    (dolist (desc (image-index-manifests index) (nreverse seen))
+      (let ((os (descriptor-os desc))
+            (arch (descriptor-arch desc)))
+        (when (and os arch)
+          (pushnew (format nil "~a/~a" os arch) seen :test #'string-equal))))))
+
+(defun missing-platform-overlay (index overlay-descs &key (os (detect-local-os))
+                                                          (arch (detect-local-arch)))
+  "The os/arch string of this Lisp when INDEX has platform overlays (natives)
+   but OVERLAY-DESCS, the ones resolved for it, hold none for a platform.
+   NIL otherwise. The package then installs from its universal manifest, and
+   its native libraries have to come from the system."
+  (let ((platforms (index-platforms index)))
+    (when (and platforms
+               (notany (lambda (desc) (descriptor-os desc)) overlay-descs))
+      (format nil "~a/~a" (or os "unknown") (or arch "unknown")))))
