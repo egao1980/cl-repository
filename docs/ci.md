@@ -28,6 +28,10 @@ rebuilt after every client release, with that version baked in and tagged `clien
 See [docker/ci-base](../docker/ci-base/README.md) for its tags and local builds.
 macOS / Windows cannot use a job container; they install on the VM (cached).
 
+**The client is prebuilt.** On the VM (macOS, Windows, Ubuntu without `ci-image`) `setup-lisp` pulls the prebuilt client, `cl-repo-bin:<version>-<os>-<arch>`: the client, its bootstrap dependencies and their fasls, in one pull, cached by digest. Only cl-repository's own jobs that build the client pull the source tree (`prebuilt: "false"`). Other Lisps get the same tree and compile the client once. Details: [The client with oras](reference.md#the-client-with-oras).
+
+**Dependency cache.** `test-system.yml` and `test-system-impl.yml` cache the installed systems with their fasls ([dep-cache](../.github/actions/dep-cache/README.md)). A job that misses its exact key restores the newest cache of the same OS, architecture, Lisp version and ci-base image: from the same day, an earlier day, or an earlier client version.
+
 ## Other implementations
 
 Other implementations (ECL / CCL / ABCL) use `test-system-impl.yml` — same

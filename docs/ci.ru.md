@@ -28,6 +28,10 @@ Ubuntu-джобы в `test-system.yml` / `publish-source.yml` идут в
 локальная сборка — [docker/ci-base](../docker/ci-base/README.md)).
 macOS / Windows job container не поддерживают — ставят тулчейн на VM (с кэшем).
 
+**Клиент собран заранее.** На VM (macOS, Windows, Ubuntu без `ci-image`) `setup-lisp` тянет собранный клиент `cl-repo-bin:<version>-<os>-<arch>`: клиент, его bootstrap-зависимости и их fasl одним pull, с кэшем по digest. Дерево исходников тянут только jobs самого cl-repository, которые собирают клиент (`prebuilt: "false"`). Другие Lisp получают то же дерево и компилируют клиент один раз. Подробнее: [Клиент через oras](reference.ru.md#клиент-через-oras).
+
+**Кэш зависимостей.** `test-system.yml` и `test-system-impl.yml` кэшируют установленные системы вместе с fasl ([dep-cache](../.github/actions/dep-cache/README.md)). Job без точного совпадения ключа восстанавливает самый новый кэш той же ОС, архитектуры, версии Lisp и образа ci-base: того же дня, более раннего дня или более ранней версии клиента.
+
 ## Другие реализации
 
 Другие реализации (ECL / CCL / ABCL) — через `test-system-impl.yml`: те же

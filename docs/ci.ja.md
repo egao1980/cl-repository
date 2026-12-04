@@ -27,6 +27,10 @@ jobs:
 クライアントのリリースごとにそのバージョンで再ビルドされ、`client-<version>` タグが付く（タグとローカルビルドは [docker/ci-base](../docker/ci-base/README.md)）。
 macOS / Windows は job container 非対応なので VM 上でインストールします（キャッシュあり）。
 
+**クライアントはビルド済み。** VM 上（macOS、Windows、`ci-image` なしの Ubuntu）では `setup-lisp` がビルド済みクライアント `cl-repo-bin:<version>-<os>-<arch>` を pull します。クライアント、その bootstrap 依存、それらの fasl を 1 回の pull で取り、digest でキャッシュします。ソースツリーを pull するのは、クライアントをビルドする cl-repository 自身のジョブだけです（`prebuilt: "false"`）。他の Lisp も同じツリーを使い、クライアントを一度だけコンパイルします。詳細：[oras でクライアントを入れる](reference.ja.md#oras-でクライアントを入れる)。
+
+**依存キャッシュ。** `test-system.yml` と `test-system-impl.yml` はインストール済みシステムを fasl ごとキャッシュします（[dep-cache](../.github/actions/dep-cache/README.md)）。完全一致のキーがないジョブは、同じ OS、アーキテクチャ、Lisp バージョン、ci-base イメージの最新キャッシュを復元します。同じ日、それ以前の日、それ以前のクライアントバージョンの順です。
+
 ## 他の処理系
 
 他の処理系（ECL / CCL / ABCL）は `test-system-impl.yml` を使います。同じ

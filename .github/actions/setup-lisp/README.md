@@ -3,9 +3,10 @@
 One entry point for consumer jobs:
 
 1. **Job is in `ci-base`** (`/opt/cl-ci/ok`) — symlink `$HOME/.roswell` (GHA remaps `HOME` to `/github/home`) and export `CL_*`. No download.
-2. **Otherwise** (macOS / Windows / Ubuntu without `container:`) — `setup-roswell` + `setup-client`, with two caches:
-   - `~/.roswell` keyed on Roswell/SBCL versions (do **not** mix the client tag in — a `:latest` bump must not reinstall SBCL).
-   - `inputs.dest` (default `.cl-repository`) keyed on the **resolved client semver**. `:latest` is resolved with a cheap `oras manifest fetch` *before* the cache lookup. A hit skips `setup-client` (no dest wipe / oras walk) and only exports `CL_*`.
+2. **Otherwise** (macOS / Windows / Ubuntu without `container:`) — `setup-roswell`, then the client:
+   - `~/.roswell` is cached on Roswell/SBCL versions (do **not** mix the client tag in — a `:latest` bump must not reinstall SBCL).
+   - **The prebuilt client** (input `prebuilt`, default `auto`): `cl-repo-bin:<version>-<os>-<arch>`, one pull by digest, cached by digest ([setup-client](../setup-client/README.md#prebuilt-client)). `:latest` is resolved with a cheap `oras manifest fetch` first; the platform is the Lisp's, asked after Roswell is set up.
+   - **Otherwise the source tree**: `inputs.dest` (default `.cl-repository`) cached on the **resolved client semver**. A hit skips `setup-client` (no dest wipe / oras walk) and only exports `CL_*`.
 
 Do **not** use a Docker container action (`runs.using: docker`) for this. That runs in an isolated sibling; only the workspace is shared, so SBCL would vanish before `ci`.
 

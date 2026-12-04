@@ -71,6 +71,8 @@ CL_REPOSITORY_DEST=$HOME/cl-repo-client CL_REPOSITORY_CLIENT_VERSION=$V bash set
 
 これで `~/cl-repo-client` に `cl-oci-$V/` と、依存ごとの `NAME-VERSION/` ディレクトリができる。同じスクリプトはクライアントのソースの `.github/actions/setup-client/` にもある。アップグレードは新しいバージョンでもう一度実行する。
 
+**ビルド済みクライアント（CI）。** CI の action はこれらの pull を行わない。リリースのたびに `publish-client-bin.yml` が、プラットフォームごとにコンパイル済みのクライアントツリーを 1 レイヤーで公開する：`ghcr.io/egao1980/cl-repository/cl-repo-bin:<version>-<os>-<arch>`（不変）と `:latest-<os>-<arch>`、対象は `linux/amd64`、`linux/arm64`、`darwin/arm64`、`windows/amd64`。ツリーは `setup-client.sh` がそのプラットフォーム用に展開するものと同じで、加えて `_fasl/<implementation identifier>/` に SBCL の fasl が入る（Linux と Windows は Roswell の `sbcl-bin`、macOS は Homebrew の SBCL）。`setup-client` と `setup-lisp`（入力 `prebuilt`、既定 `auto`）はそれを digest 指定で `~/.cache/cl-repo-ci/client-bin/<digest>/` に pull し、`CL_REPOSITORY_DEST` をそこに設定する。self-hosted ランナーはこのディレクトリを保持し、hosted ランナーは `actions/cache` から復元する。`ci` action は `_fasl/` のあるツリーをそこへ対応付けるので、SBCL はコンパイルなしでクライアントを読み込む。別の Lisp や SBCL のバージョンは、自分の `_fasl/` サブディレクトリに一度だけコンパイルする。次の場合はソースツリーを pull する：そのクライアントのバージョンと Lisp のプラットフォームのタグがない（最初のビルド済みリリースより前のクライアント、Rosetta 上の `darwin/amd64` の CCL）、`prebuilt: "false"` を指定した、`CL_REPO_CLIENT_PREBUILT=false` を設定した、`pull-deps` が `"false"`。`latest` と固定した `CL_REPOSITORY_CLIENT_VERSION` は、どちらの経路でも同じバージョンに解決される。ビルド済みクライアントを使うと `CL_REPOSITORY_CLIENT_DIGEST` が設定される。
+
 **コマンド。** クライアントに入っているランチャー `roswell/cl-repo` は、`install.sh` が書く `cl-repo` と同じように、Roswell の既定の Lisp で CLI を動かす。tar ファイルでは実行属性が付いていないので `sh` で実行する。
 
 ```sh
@@ -353,5 +355,6 @@ cl-repo load alexandria --protect swank
 | `XDG_DATA_HOME`、`XDG_CACHE_HOME` | ストアとキャッシュの場所 |
 | `CL_REPOSITORY_DEST`、`CL_REPO_BIN_DIR`、`CL_REPOSITORY_CLIENT_VERSION`、`CL_REPOSITORY_REF` | `install.sh`（[クライアントのインストール](#クライアントのインストール)） |
 | `CL_REPOSITORY_PLATFORM`、`CL_REPOSITORY_LISP` | `setup-client.sh`：ネイティブ overlay のプラットフォーム、またはそれを尋ねる Roswell の Lisp（[oras でクライアントを入れる](#oras-でクライアントを入れる)） |
+| `CL_REPO_CLIENT_PREBUILT=false` | CI の action `setup-client` / `setup-lisp`：ビルド済みクライアントではなくクライアントのソースツリーを pull する（[oras でクライアントを入れる](#oras-でクライアントを入れる)） |
 
 `ci` アクションは独自の変数（`CL_REPO_CI_PHASE`、`CL_REPO_SYSTEM`、`CL_REPO_CI_WITH` など）を読みます。[`.github/actions/ci`](../.github/actions/ci/) を参照してください。
