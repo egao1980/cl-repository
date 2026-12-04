@@ -26,6 +26,8 @@ curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install
 
 Клиент ставится в `~/.cl-repository-client`, команда — в `~/.local/bin/cl-repo`. Для обновления запустите ту же строку ещё раз: новый релиз собирается и проверяется рядом со старым, а при неудаче остаётся старый. `cl-repo --version` печатает установленный релиз.
 
+**Другие способы установки.** Клиент — публичный OCI-образ, поэтому `oras` может скачать его без `install.sh`, а Lisp может загрузить его как обычную систему ASDF. Он работает и на других Lisp, кроме SBCL. См. [Клиент через oras](docs/reference.ru.md#клиент-через-oras) и [Другие Lisp: CCL](docs/reference.ru.md#другие-lisp-ccl).
+
 ## Первые шаги
 
 В каталоге с `.asd`:

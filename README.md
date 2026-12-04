@@ -26,6 +26,8 @@ curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install
 
 This puts the client in `~/.cl-repository-client` and the command in `~/.local/bin/cl-repo`. Run the same line again to upgrade: the new release is built and checked beside the old one, and a failed upgrade keeps the old one. `cl-repo --version` prints the installed release.
 
+**Other ways to install.** The client is a public OCI image, so `oras` can fetch it without `install.sh`, and you can load it into a Lisp as an ordinary ASDF system. It also works with Lisps other than SBCL. See [The client with oras](docs/reference.md#the-client-with-oras) and [Other Lisps: CCL](docs/reference.md#other-lisps-ccl).
+
 ## Getting started
 
 In a directory with a `.asd`:

@@ -6,6 +6,8 @@
 
 - [なぜ cl-repo か](#なぜ-cl-repo-か)
 - [クライアントのインストール](#クライアントのインストール)
+- [oras でクライアントを入れる](#oras-でクライアントを入れる)
+- [他の Lisp: CCL](#他の-lisp-ccl)
 - [コマンド](#コマンド)
 - [プロジェクト](#プロジェクト)
 - [sync とストア](#sync-とストア)
@@ -40,6 +42,101 @@ qlot を使っている場合、`cl-repo` も「プロジェクト単位で依�
 クライアントのビルドは stdout に何も書かない。stdout はコマンドの出力だけで、アップグレード後の最初の実行（クライアントをコンパイルする）でも `V=$(cl-repo --version)` はバージョンの行を受け取る。コンパイラの出力は表示しない。`CL_REPO_VERBOSE=1` で stderr に出し、ビルドが失敗したときはエラーの前に stderr に出す。cl-repo 自身の警告と、ロード中のライブラリの警告はこれまでどおり stderr に出る。
 
 `cl-repo` コマンドは CI の `sbcl-dynamic-space-mb` と同じ 4096 MB のヒープで SBCL を起動する（macOS の SBCL の既定は 1 GB で、大きなテストスイートのコールドコンパイルで使い切ることがある）。テスト用イメージも同じサイズになる。`CL_REPO_DYNAMIC_SPACE_MB=<MB>` で別のサイズを指定し、空または `0` なら Roswell と SBCL に任せる。
+
+## oras でクライアントを入れる
+
+クライアントは普通の OCI イメージなので、`install.sh` を使わずに `oras` で取ってこられる。バージョンを固定したいとき、好きなディレクトリに置きたいとき、自分の Lisp に読み込みたいときに使う。
+
+**イメージ。** `ghcr.io/egao1980/cl-repository/cl-repository-client` は公開パッケージで、pull にログインは要らない。リリースごとにバージョン名のタグがある。`latest` はファイルを持たない小さなアンカーで、`org.opencontainers.image.version` アノテーションが最新のリリースを指す。リリースは image index で、全プラットフォーム共通のマニフェストが 1 つ、レイヤーが 1 つ（`cl-oci-<version>.tar.gz`）。レイヤーを展開すると `cl-oci-<version>/` になり、`cl-oci`、`cl-oci-client`、`cl-repository-client`、`cl-repository-packager`、`cl-repository-ql-exporter` の `.asd` とソース、`roswell/` のランチャー、クライアントの依存を並べた `qlfile` が入っている。依存（約 50 パッケージ）はイメージに入っていない。`ghcr.io/egao1980/cl-systems` の別パッケージである。
+
+```sh
+IMAGE=ghcr.io/egao1980/cl-repository/cl-repository-client
+oras repo tags $IMAGE                                                  # すべてのリリースと latest
+V=$(oras repo tags $IMAGE | grep -v '^latest$' | sort -V | tail -1)   # 最新のリリース（執筆時は 0.27.73）
+```
+
+**クライアントのソースだけ。** リリースのタグを `oras pull` するとレイヤーがファイルとして保存されるので、好きな場所に展開する。`latest` を pull しても何も保存されない。アンカーにはレイヤーがないからである。
+
+```sh
+oras pull $IMAGE:$V -o /tmp/cl-repo-pull
+mkdir -p ~/cl-repo-src && tar -xzf /tmp/cl-repo-pull/cl-oci-$V.tar.gz -C ~/cl-repo-src
+```
+
+**依存も含めたクライアント。** `install.sh` と CI の action が実行する `setup-client.sh` が `oras` の pull を行う。クライアント、続いて `qlfile` の各パッケージとその依存を取り、ネイティブ overlay があるパッケージはこのマシン用のものも取る。bash、`oras`、python3 が必要。最初に `CL_REPOSITORY_DEST` を空にするので、専用のディレクトリを指定する。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/.github/actions/setup-client/setup-client.sh -o setup-client.sh
+CL_REPOSITORY_DEST=$HOME/cl-repo-client CL_REPOSITORY_CLIENT_VERSION=$V bash setup-client.sh
+```
+
+これで `~/cl-repo-client` に `cl-oci-$V/` と、依存ごとの `NAME-VERSION/` ディレクトリができる。同じスクリプトはクライアントのソースの `.github/actions/setup-client/` にもある。アップグレードは新しいバージョンでもう一度実行する。
+
+**コマンド。** クライアントに入っているランチャー `roswell/cl-repo` は、`install.sh` が書く `cl-repo` と同じように、Roswell の既定の Lisp で CLI を動かす。tar ファイルでは実行属性が付いていないので `sh` で実行する。
+
+```sh
+export CL_REPOSITORY_DEST=$HOME/cl-repo-client
+sh $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo --version
+sh $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo sync
+```
+
+**Lisp から使う。** ディレクトリを ASDF のソースレジストリに入れ、`cl-repository-client` をロードする。パッケージ名は `cl-repo`。`cl-repo` パッケージはクライアントをロードしてから存在するので、各フォームは別々のトップレベルフォームにしておく。
+
+```lisp
+(require "asdf")
+(asdf:initialize-source-registry
+ `(:source-registry (:tree ,(namestring (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")))
+                    :ignore-inherited-configuration))
+(asdf:load-system "cl-repository-client")
+(cl-repo:ensure-default-registry)           ; ghcr.io / egao1980/cl-systems
+(cl-repo:cmd-install "alexandria")          ; ストアに入れる（`cl-repo install alexandria` と同じ）
+(cl-repo:configure-asdf-source-registry)    ; ASDF がストアを見るようになる
+(asdf:load-system "alexandria")
+```
+
+プロジェクトでは `(cl-repo:cmd-sync :directory #p"/path/to/project/")` がそこでの `cl-repo sync` と同じことをする。依存を入れ、`cl-repo.lock` を書き、プロジェクトと依存をソースレジストリに入れるので、続けて `(asdf:load-system "my-project")` できる。パッケージは `install.sh` のときと同じストア（`$XDG_DATA_HOME/cl-repository/systems/`）に入る。
+
+## 他の Lisp: CCL
+
+cl-repo の CI は SBCL のほかに CCL、ECL、ABCL もテストしている（[ci.ja.md](ci.ja.md#他の処理系)）。ここでは Roswell の Clozure CL（CCL、`ros install ccl-bin`）を使う。ECL や ABCL では Roswell での名前（`ecl`、`abcl-bin`）に置き換える。
+
+**クライアントは SBCL、プロジェクトは CCL。** いちばん簡単な方法。`cl-repo ros` は sync してから、指定した Lisp をプロジェクトのソースレジストリ付きで起動する。`-L ccl-bin` でその Lisp が CCL になる。
+
+```sh
+cl-repo ros -L ccl-bin -e '(asdf:load-system "my-project")' -q
+```
+
+**クライアントを CCL で動かす。** [oras](#oras-でクライアントを入れる) でクライアントを用意し、「Lisp から使う」のフォームで CCL にロードする。スクリプトではエラーで終了するようにしておく。CCL のデバッガは入力を待つので、端末のないスクリプトはそこで何時間も止まることがある。たとえば `sync.lisp`:
+
+```lisp
+(require "asdf")
+(setf *debugger-hook*
+      (lambda (condition hook)
+        (declare (ignore hook))
+        (format *error-output* "~&ERROR: ~a~%" condition)
+        (uiop:quit 1)))
+(asdf:initialize-source-registry
+ `(:source-registry (:tree ,(namestring (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")))
+                    :ignore-inherited-configuration))
+(asdf:load-system "cl-repository-client")
+(cl-repo:cmd-sync :directory (uiop:getcwd))
+(asdf:load-system "my-project")
+(uiop:quit 0)
+```
+
+```sh
+cd my-project
+CL_REPOSITORY_DEST=$HOME/cl-repo-client ros -L ccl-bin +Q -l sync.lisp -q </dev/null
+```
+
+CLI そのものも CCL で動く: `ros -L ccl-bin +Q -- $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo.ros sync`。ランチャー `roswell/cl-repo` と `install.sh` が書く `cl-repo` は常に Roswell の既定の Lisp を使う。`ros use ccl-bin` で、すべての `ros` コマンドの既定が CCL になる。
+
+最初のロードではクライアントと依存を CCL でコンパイルするので数分かかる。ネイティブライブラリが読み込めないとき、クライアントは非同期 HTTP バックエンドが使えないと警告し、代わりに dexador を使う。
+
+**Apple Silicon。** そこでの Roswell の `ccl-bin` は Rosetta で動く x86_64 ビルドである。`setup-client.sh` は `uname -m`（arm64）に合わせてネイティブ overlay を選ぶが、x86_64 の CCL はそれを読み込めない（`incompatible architecture`）。代わりにスクリプトを x86_64 で実行すると、クライアントは arm64 のライブラリを取らず、システムの OpenSSL を使う（[#301](https://github.com/egao1980/cl-repository/issues/301)）。
+
+```sh
+CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V arch -x86_64 bash setup-client.sh
+```
 
 ## コマンド
 
