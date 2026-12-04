@@ -49,7 +49,7 @@ S 式。エントリ（`:system`、`:version`、`:index-digest`、`:registry` �
 
 ## ストア
 
-`~/.local/share/cl-repository/`（`XDG_DATA_HOME` があれば `$XDG_DATA_HOME/cl-repository/`）の下に `systems/`、`staging/`、`replaced/` がある。各インストールは index digest を `.cl-repo-digest` に記録する。古いツリーは `staging/` に展開した新しいツリーと 2 回の rename で差し替え、古いものは `replaced/NAME/VERSION-STAMP/` に移す。
+`~/.local/share/cl-repository/`（`XDG_DATA_HOME` があれば `$XDG_DATA_HOME/cl-repository/`）の下に `systems/`、`staging/`、`replaced/` がある。各インストールは index digest を `.cl-repo-digest` に記録する。古いツリーは `staging/` に展開した新しいツリーと 2 回の rename で差し替え、古いものは `replaced/NAME/VERSION-STAMP/` に移す。インストールのたびに、クライアントは新しいインストールのディレクトリだけを ASDF の source registry に加える。ストア全体を走査し直すのは、それができないとき（別のコードが registry を初期化し直したときなど）と、一連のインストールの最後に registry が古くなっているときだけ。`CL_REPO_FULL_RESCAN` に何か値を設定すると、0.27.74 より前と同じく、インストールのたびにストア全体を走査する。
 
 ## 注意
 

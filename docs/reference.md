@@ -347,6 +347,7 @@ Use `--force` to override all protection and force-update.
 | `CL_REPO_REGISTRY_RETRIES` | Retries for a busy registry (default 4) |
 | `CL_REPO_REGISTRY_TOKEN`, `CL_REPO_REGISTRY_HOST`, `CL_REPO_REGISTRY_USERNAME` | Credentials ([Private packages](#private-packages)) |
 | `CL_REPO_FORCE_ALIASES=1` | Publish: mount into provided names whose tag holds another package |
+| `CL_REPO_FULL_RESCAN` | Set to anything: scan the whole store after every install, as before 0.27.74 (by default an install registers only its own new directory) |
 | `XDG_DATA_HOME`, `XDG_CACHE_HOME` | Where the store and the caches live |
 | `CL_REPOSITORY_DEST`, `CL_REPO_BIN_DIR`, `CL_REPOSITORY_CLIENT_VERSION`, `CL_REPOSITORY_REF` | `install.sh` ([The client install](#the-client-install)) |
 
