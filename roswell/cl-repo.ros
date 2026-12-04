@@ -127,6 +127,7 @@ exec ros +Q -- $0 "$@"
                 #:ensure-default-registry #:discover-project-system #:command-system
                 #:register-project #:ensure-defsystem-depends-on)
   (:import-from :cl-repository-client/asd-rewrite #:cmd-add-overlay)
+  (:import-from :cl-repository-client/prune #:cmd-prune)
   (:import-from :cl-repository-client/asd-version #:cmd-version)
   (:import-from :cl-repository-client/platform-resolver
                 #:choose-overlay-plists #:detect-local-platform)
@@ -165,6 +166,10 @@ exec ros +Q -- $0 "$@"
   (format t "  lock                  Generate/update lockfile from installed systems~%")
   (format t "  restore               Install every cl-repo.lock entry, current or not~%")
   (format t "  verify [name]         Verify installed systems against file manifests~%")
+  (format t "  prune [--delete]      List superseded versions in the systems store; --delete removes them.~%")
+  (format t "                        Keeps each system's newest and last-installed versions, what ./cl-repo.lock,~%")
+  (format t "                        qlfile.lock, qlfile and each --lock <file|dir> name, and the client's own~%")
+  (format t "                        releases. Also drops their provides links and fasls. (alias: gc)~%")
   (format t "  config init           Generate default cl-repo.conf in current directory~%")
   (format t "  config show           Print effective merged configuration~%")
   (format t "~%Options:~%")
@@ -176,6 +181,8 @@ exec ros +Q -- $0 "$@"
   (format t "  --namespace <ns>      Repository namespace (default: egao1980/cl-systems)~%")
   (format t "  --quiet               Suppress informational output~%")
   (format t "  --dry-run             Show what would be done without doing it~%")
+  (format t "  --delete              For 'prune': delete what it lists (default: only list)~%")
+  (format t "  --lock <path>         For 'prune': also keep what this lock file or project names (repeatable)~%")
   (format t "  --remote              For 'list': query registries instead of local~%")
   (format t "  --force               For 'load': re-resolve deps, allow upgrades~%")
   (format t "  --os <os>             Target OS for add-overlay (e.g. linux, darwin, windows)~%")
@@ -203,9 +210,9 @@ exec ros +Q -- $0 "$@"
   (let ((cmd-args nil)
         (options nil)
         (boolean-flags '("quiet" "dry-run" "incremental" "remote" "force" "skip-catalog"
-                         "locked" "no-lock" "all-systems"))
+                         "locked" "no-lock" "all-systems" "delete"))
         (optional-flags '("os" "arch" "lisp" "overlay"))
-        (accumulate-flags '("protect" "with" "deny" "deny-from" "allow-from" "source")))
+        (accumulate-flags '("protect" "lock" "with" "deny" "deny-from" "allow-from" "source")))
     (loop with i = 0
           while (< i (length args))
           for arg = (nth i args)
@@ -462,6 +469,9 @@ exec ros +Q -- $0 "$@"
 
             ((string-equal command "verify")
              (cmd-verify :system-name (first cmd-args)))
+
+            ((or (string-equal command "prune") (string-equal command "gc"))
+             (cmd-prune :delete (getf opts :delete) :locks (getf opts :lock)))
 
             ((string-equal command "config")
              (cond

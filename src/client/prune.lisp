@@ -1,0 +1,348 @@
+;;;; cl-repo prune (cl-repository#245).
+;;;;
+;;;; The systems store (~/.local/share/cl-repository/systems/NAME/VERSION/)
+;;;; keeps every version ever installed: on one machine 139 of 516 systems
+;;;; had several, 828 MB of 1.2 GB. PRUNE-PLAN works out which version
+;;;; directories nothing uses any more; CMD-PRUNE reports them, and deletes
+;;;; them only when asked (--delete). With them go the provides links only
+;;;; those versions needed, the digest cache entries for their directories,
+;;;; and their fasls under cl-repo's fasl root.
+;;;;
+;;;; The client's own release store (~/.cl-repository-client.releases/,
+;;;; which install.sh prunes) is a different tree and is never touched here.
+
+(defpackage :cl-repository-client/prune
+  (:use :cl)
+  (:import-from :cl-oci/runtime #:*dry-run*)
+  (:import-from :cl-repository-client/installer
+                #:systems-root #:provides-link-target #:remove-directory-link
+                #:safe-path-component-p)
+  (:import-from :cl-repository-client/version-utils #:select-preferred-version)
+  (:import-from :cl-repository-client/lockfile
+                #:read-lockfile #:lockfile-entry-system #:lockfile-entry-version)
+  (:import-from :cl-repository-client/qlot-integration
+                #:read-qlfile #:read-qlfile-lock #:qlot-entry-name #:qlot-entry-ref)
+  (:import-from :cl-repository-client/client-tree #:release-directory-name)
+  (:import-from :cl-repository-client/digest-cache
+                #:*installed-digests* #:load-digest-cache #:save-digest-cache)
+  (:import-from :cl-repository-client/project #:client-source-tree)
+  (:export #:keep-reason
+           #:locked-versions-in
+           #:client-release-versions
+           #:prune-plan
+           #:prune-plan-versions
+           #:prune-plan-links
+           #:prune-plan-fasls
+           #:prune-plan-kept
+           #:pruned-version
+           #:pruned-version-system
+           #:pruned-version-version
+           #:pruned-version-path
+           #:pruned-version-bytes
+           #:fasl-directories
+           #:*fasl-root*
+           #:apply-prune-plan
+           #:cmd-prune))
+(in-package :cl-repository-client/prune)
+
+;;; The rule
+
+(defun keep-reason (system version &key newest recent locked client)
+  "Why SYSTEM VERSION stays in the store, or NIL when prune may delete it.
+   NEWEST is SYSTEM's newest installed version (what ASDF prefers, so what a
+   project with no lock loads: :depends-on gives minimums only). RECENT is
+   the version installed last: for commit versions (cl+ssl d7a92f9…, e9de2ca…)
+   \"newest\" says little, and the last install is what the last sync wanted.
+   LOCKED and
+   CLIENT are lists of (system . version): what lock files and qlfiles name,
+   and the releases the running client is made of.
+   This is the whole keep/delete rule. Rules belong in the logic family
+   (policy-protocol); cl-repository's move there is deferred, so the rule is
+   kept small and in this one function."
+  (let ((pair (cons system version)))
+    (cond ((equal version newest) :newest)
+          ((equal version recent) :recent)
+          ((member pair locked :test #'equalp) :locked)
+          ((member pair client :test #'equalp) :client)
+          (t nil))))
+
+;;; What is in use
+
+(defun %lock-pairs (path)
+  (ignore-errors
+    (mapcar (lambda (e) (cons (lockfile-entry-system e) (lockfile-entry-version e)))
+            (read-lockfile path))))
+
+(defun %qlot-pairs (entries)
+  "(name . ref) for each qlot entry with a ref, and the ref without a
+   leading v (a tag v1.2 installs as 1.2)."
+  (loop for e in entries
+        for name = (qlot-entry-name e)
+        for ref = (qlot-entry-ref e)
+        when (and (stringp name) (stringp ref) (plusp (length ref)))
+          collect (cons name ref)
+          and when (and (> (length ref) 1) (char-equal (char ref 0) #\v)
+                        (digit-char-p (char ref 1)))
+                collect (cons name (subseq ref 1))))
+
+(defun locked-versions-in (place)
+  "The (system . version) pairs PLACE pins: PLACE is a lock file (cl-repo.lock
+   or qlfile.lock) or a project directory (its cl-repo.lock, qlfile.lock and
+   qlfile). A file that does not parse pins nothing."
+  (let* ((path (uiop:probe-file* place)))
+    (cond
+      ((null path) nil)
+      ((uiop:directory-pathname-p path)
+       (flet ((at (name) (uiop:probe-file* (merge-pathnames name path))))
+         (append (let ((f (at "cl-repo.lock"))) (and f (%lock-pairs f)))
+                 (let ((f (at "qlfile.lock")))
+                   (and f (%qlot-pairs (ignore-errors (read-qlfile-lock f)))))
+                 (let ((f (at "qlfile")))
+                   (and f (%qlot-pairs (ignore-errors (read-qlfile f))))))))
+      ((string-equal (file-namestring path) "qlfile.lock")
+       (%qlot-pairs (ignore-errors (read-qlfile-lock path))))
+      ((string-equal (file-namestring path) "qlfile")
+       (%qlot-pairs (ignore-errors (read-qlfile path))))
+      (t (%lock-pairs path)))))
+
+(defun client-release-versions ()
+  "(name . version) of each NAME-VERSION directory beside the running client
+   (its release directory) and in CL_REPOSITORY_DEST."
+  (let ((dirs (remove-duplicates
+               (remove nil
+                       (list (let ((tree (ignore-errors (client-source-tree))))
+                               (and tree (uiop:pathname-parent-directory-pathname
+                                          (uiop:ensure-directory-pathname tree))))
+                             (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")))
+               :test #'uiop:pathname-equal)))
+    (loop for dir in dirs
+          append (loop for sub in (ignore-errors (uiop:subdirectories dir))
+                       for leaf = (car (last (pathname-directory sub)))
+                       for (name version) = (and (stringp leaf)
+                                                 (multiple-value-list
+                                                  (release-directory-name leaf sub)))
+                       when version collect (cons name version)))))
+
+;;; The store
+
+(defstruct pruned-version system version path bytes)
+
+(defstruct prune-plan
+  versions   ; PRUNED-VERSION list, to delete
+  links      ; (link-name . package-name), provides links only they needed
+  fasls      ; fasl directories of the deleted versions
+  kept)      ; alist reason -> count
+
+(defun %leaf (dir) (car (last (pathname-directory dir))))
+
+(defun %visible-name-p (name)
+  (and (stringp name) (safe-path-component-p name) (char/= (char name 0) #\.)))
+
+(defun directory-bytes (dir)
+  "Total size of the files under DIR. Links to directories are not followed."
+  (let ((total 0))
+    (labels ((walk (d)
+               (dolist (f (ignore-errors (uiop:directory-files d)))
+                 (incf total (or (ignore-errors
+                                  (with-open-file (s f :element-type '(unsigned-byte 8))
+                                    (file-length s)))
+                                 0)))
+               (dolist (sub (ignore-errors (uiop:subdirectories d)))
+                 (when (%real-directory-p sub (merge-pathnames (format nil "~a/" (%leaf sub)) d))
+                   (walk sub)))))
+      (walk dir))
+    total))
+
+(defun %real-directory-p (dir expected)
+  "DIR's truename is EXPECTED's own (DIR is no link to elsewhere)."
+  (let ((true (uiop:truename* dir))
+        (parent (uiop:truename* (uiop:pathname-parent-directory-pathname
+                                 (uiop:ensure-directory-pathname expected)))))
+    (and true parent
+         (uiop:pathname-equal true (merge-pathnames (format nil "~a/" (%leaf expected)) parent)))))
+
+(defun package-directories (root)
+  "(name . directory) of each package directory of ROOT: real directories,
+   not provides links."
+  (loop for dir in (ignore-errors (uiop:subdirectories root))
+        for name = (%leaf dir)
+        when (and (%visible-name-p name) (null (provides-link-target name)))
+          collect (cons name (merge-pathnames (format nil "~a/" name) root))))
+
+(defun version-directories (package-dir)
+  "(version . directory) of the version directories of PACKAGE-DIR."
+  (loop for dir in (ignore-errors (uiop:subdirectories package-dir))
+        for version = (%leaf dir)
+        for path = (merge-pathnames (format nil "~a/" version) package-dir)
+        when (and (%visible-name-p version) (%real-directory-p dir path))
+          collect (cons version path)))
+
+(defun %asd-names (dir)
+  (mapcar (lambda (p) (string-downcase (pathname-name p)))
+          (ignore-errors (directory (merge-pathnames "*.asd" dir)))))
+
+(defvar *fasl-root* nil
+  "cl-repo's fasl root, <XDG_CACHE_HOME>/common-lisp/cl-repo/, one directory
+   per implementation below it. NIL: that default.")
+
+(defun %fasl-root ()
+  (uiop:ensure-directory-pathname (or *fasl-root* (uiop:xdg-cache-home "common-lisp" "cl-repo"))))
+
+(defun fasl-directories (dir)
+  "Existing fasl directories of source directory DIR, one per implementation
+   under the fasl root. The path below the implementation's directory is
+   what this image's output translations give DIR; when they send fasls
+   elsewhere (ASDF_OUTPUT_TRANSLATIONS, a Quicklisp image) the fasls are
+   not ours and NIL is returned."
+  (let* ((root (%fasl-root))
+         (own (merge-pathnames (format nil "~a/" (uiop:implementation-identifier)) root))
+         (mapped (ignore-errors (asdf:apply-output-translations
+                                 (or (uiop:truename* dir)
+                                     (uiop:ensure-directory-pathname dir)))))
+         (below (and mapped (uiop:subpathp mapped own))))
+    (when below
+      (loop for impl in (ignore-errors (uiop:subdirectories root))
+            for fasl = (merge-pathnames below impl)
+            when (uiop:directory-exists-p fasl)
+              collect fasl))))
+
+(defun prune-plan (&key (root (systems-root)) locked (client (client-release-versions)))
+  "What prune would delete in the store at ROOT, a PRUNE-PLAN. LOCKED and
+   CLIENT are (system . version) lists (KEEP-REASON)."
+  (let* ((root (uiop:ensure-directory-pathname root))
+         ;; PROVIDES-LINK-TARGET looks under the installer's root.
+         (cl-repository-client/installer::*systems-root* root)
+         (doomed '()) (links '()) (fasls '()) (kept '()))
+    (when (uiop:directory-exists-p root)
+      (dolist (pkg (package-directories root))
+        (destructuring-bind (name . pkg-dir) pkg
+          (let* ((versions (version-directories pkg-dir))
+                 (newest (select-preferred-version (mapcar #'car versions)))
+                 (recent (car (first (sort (copy-list versions) #'>
+                                           :key (lambda (v)
+                                                  (or (ignore-errors (file-write-date (cdr v)))
+                                                      0))))))
+                 (gone '()) (stay '()))
+            (dolist (v versions)
+              (let ((reason (keep-reason name (car v) :newest newest :recent recent
+                                                      :locked locked
+                                                      :client client)))
+                (if reason
+                    (progn (push (cdr v) stay)
+                           (let ((cell (assoc reason kept)))
+                             (if cell (incf (cdr cell)) (push (cons reason 1) kept))))
+                    (push v gone))))
+            (when gone
+              (dolist (v gone)
+                (push (make-pruned-version :system name :version (car v) :path (cdr v)
+                                           :bytes (directory-bytes (cdr v)))
+                      doomed)
+                (dolist (f (fasl-directories (cdr v))) (push f fasls)))
+              ;; Provides links (systems/X -> systems/NAME/) only gone versions
+              ;; had an X.asd for.
+              (let* ((before (reduce #'union (mapcar (lambda (v) (%asd-names (cdr v))) versions)
+                                     :initial-value '()))
+                     (after (reduce #'union (mapcar #'%asd-names stay) :initial-value '()))
+                     (lost (set-difference (set-difference before after :test #'string=)
+                                           (list (string-downcase name)) :test #'string=))
+                     (true (uiop:truename* pkg-dir)))
+                (dolist (x lost)
+                  (let ((target (and (%visible-name-p x) (provides-link-target x))))
+                    (when (and target true (uiop:pathname-equal target true))
+                      (push (cons x name) links))))))))))
+    (make-prune-plan :versions (sort doomed (lambda (a b)
+                                              (or (string< (pruned-version-system a)
+                                                           (pruned-version-system b))
+                                                  (and (string= (pruned-version-system a)
+                                                                (pruned-version-system b))
+                                                       (cl-repository-client/version-utils:version<
+                                                        (pruned-version-version a)
+                                                        (pruned-version-version b))))))
+                     :links (nreverse links)
+                     :fasls (nreverse fasls)
+                     :kept (sort kept #'string< :key #'car))))
+
+;;; Deleting
+
+(defun %delete-tree (dir under)
+  (uiop:delete-directory-tree (uiop:ensure-directory-pathname dir)
+                              :validate (lambda (p) (uiop:subpathp p under))
+                              :if-does-not-exist :ignore))
+
+(defun apply-prune-plan (plan &key (root (systems-root)))
+  "Delete what PLAN names: its version directories (only under ROOT), its
+   provides links, the digest cache entries of those directories, its fasl
+   directories (only under the fasl root)."
+  (let* ((root (uiop:ensure-directory-pathname root))
+         (cl-repository-client/installer::*systems-root* root)
+         (fasl-root (%fasl-root))
+         (paths '()))
+    (dolist (v (prune-plan-versions plan))
+      (push (namestring (pruned-version-path v)) paths)
+      (%delete-tree (pruned-version-path v) root))
+    (dolist (link (prune-plan-links plan))
+      (ignore-errors (remove-directory-link (car link))))
+    (dolist (f (prune-plan-fasls plan))
+      (%delete-tree f fasl-root))
+    (progn
+      (load-digest-cache)
+      (let ((stale (loop for digest being the hash-keys of *installed-digests*
+                           using (hash-value where)
+                         when (member where paths :test #'equal) collect digest)))
+        (when stale
+          (dolist (d stale) (remhash d *installed-digests*))
+          (save-digest-cache))))
+    plan))
+
+;;; The command
+
+(defun %size (bytes)
+  (cond ((>= bytes (expt 1024 3)) (format nil "~,1f GB" (/ bytes (expt 1024.0 3))))
+        ((>= bytes (expt 1024 2)) (format nil "~,1f MB" (/ bytes (expt 1024.0 2))))
+        ((>= bytes 1024) (format nil "~,1f KB" (/ bytes 1024.0)))
+        (t (format nil "~d B" bytes))))
+
+(defun %fasl-bytes (plan)
+  (reduce #'+ (prune-plan-fasls plan) :key #'directory-bytes))
+
+(defun report-prune-plan (plan deleting &optional (stream *standard-output*))
+  (let* ((versions (prune-plan-versions plan))
+         (bytes (reduce #'+ versions :key #'pruned-version-bytes))
+         (systems (remove-duplicates (mapcar #'pruned-version-system versions) :test #'string=))
+         (fasl-bytes (%fasl-bytes plan)))
+    (dolist (name systems)
+      (let ((mine (remove name versions :key #'pruned-version-system :test-not #'string=)))
+        (format stream "~&  ~a: ~{~a~^ ~}  (~a)~%" name
+                (mapcar #'pruned-version-version mine)
+                (%size (reduce #'+ mine :key #'pruned-version-bytes)))))
+    (dolist (link (prune-plan-links plan))
+      (format stream "~&  provides link ~a -> ~a~%" (car link) (cdr link)))
+    (format stream "~&~:[Would remove~;Removed~] ~d version~:p of ~d system~:p (~a)~
+                    ~@[, ~d provides link~:p~]~@[, ~a of fasls~].~%"
+            deleting (length versions) (length systems) (%size bytes)
+            (let ((n (length (prune-plan-links plan)))) (and (plusp n) n))
+            (and (plusp fasl-bytes) (%size fasl-bytes)))
+    (format stream "~&Kept:~{ ~a ~(~a~)~^,~}.~%"
+            (loop for (reason . n) in (prune-plan-kept plan) append (list n reason)))
+    (unless (or deleting (null versions))
+      (format stream "~&Run cl-repo prune --delete to remove them.~%"))))
+
+(defun cmd-prune (&key delete locks (directory (uiop:getcwd)) (stream *standard-output*))
+  "cl-repo prune: report the store's superseded versions, delete them with
+   DELETE (never under --dry-run). Kept: each system's newest version, the
+   versions DIRECTORY's cl-repo.lock / qlfile.lock / qlfile and each of
+   LOCKS (files or project directories) name, and the running client's
+   releases."
+  (let* ((directory (uiop:ensure-directory-pathname directory))
+         (locked (loop for place in (cons directory
+                                          (mapcar (lambda (p)
+                                                    (merge-pathnames (uiop:parse-native-namestring p)
+                                                                     directory))
+                                                  locks))
+                       append (locked-versions-in place)))
+         (plan (prune-plan :locked locked))
+         (deleting (and delete (not *dry-run*))))
+    (when deleting
+      (apply-prune-plan plan))
+    (report-prune-plan plan deleting stream)
+    plan))

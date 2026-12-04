@@ -49,6 +49,8 @@
            #:create-provides-symlinks
            #:drop-sibling-asds
            #:provides-link-target
+           #:remove-directory-link
+           #:safe-path-component-p
            #:claim-system-directory
            #:drop-stale-provides-links
            #:parse-ocicl-layer-info
