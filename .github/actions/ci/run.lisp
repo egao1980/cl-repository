@@ -198,7 +198,20 @@
          (lambda ()
            (cl-repo:cmd-test :directory (uiop:getcwd) :system system)))))
     (%maybe-load-hook "post-test")
+    (%write-test-marker)
     (format t "~&; ci: tests ok~%")))
+
+(defun %write-test-marker ()
+  "Write \"done\" to CL_REPO_CI_TEST_MARKER once the test phase has returned.
+   On CCL, ECL and ABCL the suite runs in this process: one that exits 0
+   midway (CCL's kernel once a thread-0 hand-off removed the toplevel,
+   cl-repository#276) leaves no marker, and action.yml fails the step."
+  (let ((marker (%env "CL_REPO_CI_TEST_MARKER")))
+    (when marker
+      (with-open-file (s marker :direction :output :if-exists :supersede
+                                :if-does-not-exist :create)
+        (write-string "done" s)
+        (finish-output s)))))
 
 (defun %hide-bootstrap (source-dir)
   "Move .cl-repository out of SOURCE-DIR so packager 0.16.0 does not ship it."

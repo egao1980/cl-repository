@@ -104,5 +104,21 @@ runs:
             echo "; ci: sbcl = ${runtime} (SBCL_HOME=${SBCL_HOME})"
           fi
         fi
+        # Phase test passes only with exit 0 and the marker run.lisp writes
+        # after the suite returned: a Lisp that exits 0 midway (CCL, #276)
+        # leaves none.
+        marker=""
+        if [[ "${CL_REPO_CI_PHASE}" == test ]]; then
+          marker="${RUNNER_TEMP:-/tmp}/cl-repo-test-done.$$"
+          rm -f "${marker}"
+          export CL_REPO_CI_TEST_MARKER="${marker}"
+        fi
         # shellcheck disable=SC2086
         ros ${heap} -l "${GITHUB_ACTION_PATH}/run.lisp" -q
+        if [[ -n "${marker}" ]]; then
+          if ! [[ -f "${marker}" && "$(tr -d '\r\n' < "${marker}")" == done ]]; then
+            echo "::error::cl-repo test: the Lisp exited 0 before the test phase finished (no completion marker)"
+            exit 1
+          fi
+          rm -f "${marker}"
+        fi
