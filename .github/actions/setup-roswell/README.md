@@ -17,7 +17,14 @@ macOS: Homebrew `roswell` + `sbcl`, then pin `sbcl-bin/system` (PATH SBCL). Do *
   with: { phase: test }
 ```
 
-Prefer `test-system.yml` for the 90% case. ECL/CCL jobs: `install-sbcl: "false"`, then `ros install ecl` / `ccl-bin` as today.
+Prefer `test-system.yml` for the 90% case. ECL/CCL jobs: `install-sbcl: "false"` and `lisp: ccl-bin/1.14` (a Roswell name
+with its version). The action probes `ros -L <lisp>`; a GitHub-hosted runner
+installs it when missing (`~/.roswell/archives` cached, default Lisp kept). A
+self-hosted runner only probes: Roswell keeps impls and config in the runner
+account's `~/.roswell` (it honours `ROSWELL_HOME`, not a per-job `HOME`), so an
+install there would change the default Lisp of every `ros` on the machine.
+Install the Lisp there once, outside CI. Name the version in `ros -L` too:
+plain `ros -L ccl-bin` reads `ccl-bin.version` from that shared config.
 
 Native `publish-oci.yml` uses setup-client + setup-roswell + `ci` (`phase: install`), not a second QL bootstrap.
 
