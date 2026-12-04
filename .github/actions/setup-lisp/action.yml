@@ -169,6 +169,8 @@ runs:
 
     # Prebuilt client (setup-client/prebuilt.sh): after Roswell, which
     # names the Lisp's platform. Same ref as this action, so a branch tests it.
+    # actions/cache only on hosted runners: a self-hosted slot keeps the tree
+    # in its home.
     - name: Resolve prebuilt client
       id: bin
       if: steps.image.outputs.image != 'true'
@@ -186,7 +188,7 @@ runs:
 
     - name: Restore prebuilt client
       id: bin-cache
-      if: steps.image.outputs.image != 'true' && steps.bin.outputs.use == 'true' && steps.bin.outputs.present != 'true'
+      if: steps.image.outputs.image != 'true' && steps.bin.outputs.use == 'true' && steps.bin.outputs.present != 'true' && runner.environment == 'github-hosted'
       uses: actions/cache/restore@v5
       with:
         path: ${{ steps.bin.outputs.cache-path }}
@@ -206,7 +208,7 @@ runs:
       run: bash "${GITHUB_ACTION_PATH}/../setup-client/prebuilt.sh" install
 
     - name: Save prebuilt client
-      if: steps.image.outputs.image != 'true' && steps.bin.outputs.use == 'true' && steps.bin.outputs.present != 'true' && steps.bin-cache.outputs.cache-hit != 'true'
+      if: steps.image.outputs.image != 'true' && steps.bin.outputs.use == 'true' && steps.bin.outputs.present != 'true' && steps.bin-cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
       continue-on-error: true
       uses: actions/cache/save@v5
       with:

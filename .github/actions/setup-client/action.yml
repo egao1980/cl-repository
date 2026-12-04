@@ -126,11 +126,12 @@ runs:
         GITHUB_ACTOR: ${{ inputs.username }}
       run: bash "${GITHUB_ACTION_PATH}/prebuilt.sh" resolve
 
-    # A self-hosted slot keeps the tree in its home (present); a hosted
-    # runner restores it by digest.
+    # A self-hosted slot keeps the tree in its home (present, or pulled
+    # once): no actions/cache there, whose save took 30 s on the Mac. A
+    # hosted runner restores it by digest.
     - name: Restore prebuilt client
       id: bin-cache
-      if: steps.bin.outputs.use == 'true' && steps.bin.outputs.present != 'true'
+      if: steps.bin.outputs.use == 'true' && steps.bin.outputs.present != 'true' && runner.environment == 'github-hosted'
       uses: actions/cache/restore@v5
       with:
         path: ${{ steps.bin.outputs.cache-path }}
@@ -151,7 +152,7 @@ runs:
 
     # Saved before any Lisp writes to the tree: the cache holds the artefact.
     - name: Save prebuilt client
-      if: steps.bin.outputs.use == 'true' && steps.bin.outputs.present != 'true' && steps.bin-cache.outputs.cache-hit != 'true'
+      if: steps.bin.outputs.use == 'true' && steps.bin.outputs.present != 'true' && steps.bin-cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
       continue-on-error: true
       uses: actions/cache/save@v5
       with:
