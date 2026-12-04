@@ -165,6 +165,95 @@ jobs:
           echo "Resolved client ${CL_REPOSITORY_CLIENT_VERSION}"
           ros -e '(asdf:initialize-source-registry (list :source-registry (list :tree (uiop:ensure-directory-pathname (uiop:getenv "CL_REPOSITORY_DEST"))) :ignore-inherited-configuration))' -e '(asdf:load-system "cl-repository-client")' -e '(format t "~&loaded cl-repository-client from ~a~%" (asdf:system-source-directory "cl-repository-client"))' -q
 
+  checkout-client-ccl-macos:
+    # This branch's client in CCL on the macOS leg: native arm64 CCL 1.14 on
+    # the self-hosted Mac (Roswell HEAD), whatever ccl-bin Roswell installs on
+    # a hosted runner. Overlays for the Lisp's platform (#301), the dexador
+    # fallback when CCL 1.14 arm64 cannot compile http-backend-async (#309),
+    # and an error while cl-repo.ros loads exits non-zero (#310).
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.map)['macos-latest'] || 'macos-latest' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CL_REPOSITORY_LISP: ccl-bin
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup-roswell
+        with:
+          install-sbcl: "false"
+
+      # Never `ros install` or `ros use` where Roswell's config is shared
+      # (the self-hosted Mac): both change the default Lisp for every ros.
+      - name: CCL
+        run: |
+          set -euo pipefail
+          probe() { ros -L ccl-bin -e '(format t "~&lisp ~A ~A~%features ~S~%" (lisp-implementation-type) (lisp-implementation-version) (remove-if-not (lambda (f) (member f (quote (:arm64 :x86-64 :darwin))))  *features*))' -q </dev/null; }
+          if ! probe; then
+            [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] \
+              || { echo "::error::no ccl-bin on this self-hosted runner"; exit 1; }
+            ros install ccl-bin
+            probe
+          fi
+
+      - name: Client dependencies from OCI (for the Lisp's platform)
+        uses: ./.github/actions/setup-client
+
+      - name: Install and test in CCL with this checkout's client
+        run: |
+          set -euo pipefail
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          cli() { ros -L ccl-bin +Q -- "$GITHUB_WORKSPACE/roswell/cl-repo.ros" "$@" </dev/null; }
+          mkdir -p ccl-demo
+          cat > ccl-demo/ccl-demo.asd <<'ASD'
+          (defsystem "ccl-demo" :version "0.0.1" :depends-on ("alexandria" "cl-stack-zstd")
+            :perform (test-op (o c)
+                       (let ((in (make-array 4096 :element-type '(unsigned-byte 8) :initial-element 7)))
+                         (unless (equalp in (uiop:symbol-call :cl-stack-zstd :decompress
+                                                              (uiop:symbol-call :cl-stack-zstd :compress in)))
+                           (error "zstd round trip failed"))
+                         (format t "~&ccl-demo: zstd round trip ok in ~A~%" (lisp-implementation-version)))))
+          ASD
+          cd ccl-demo
+          cli install cl-stack-zstd 2>&1 | tee "$RUNNER_TEMP/ccl-install.log"
+          cli test 2>&1 | tee "$RUNNER_TEMP/ccl-test.log"
+          grep -q "zstd round trip ok" "$RUNNER_TEMP/ccl-test.log" \
+            || { echo "::error::the test-op did not run"; exit 1; }
+          cd "$GITHUB_WORKSPACE"
+          ros -L ccl-bin +Q -e '(require "asdf")' -e '(progn
+              (setf *debugger-hook* (lambda (c h) (declare (ignore h)) (format t "~&error: ~A~%" c) (uiop:quit 1)))
+              (asdf:initialize-source-registry
+               `(:source-registry (:directory ,(uiop:getcwd))
+                                  (:tree ,(uiop:getenv-absolute-directory "CL_REPOSITORY_DEST"))
+                                  :ignore-inherited-configuration))
+              (asdf:load-system "cl-repository-client")
+              (uiop:symbol-call :cl-oci-client/http :ensure-http-backend)
+              (format t "~&platform ~{~A~^ ~}~%backend ~A~%"
+                      (multiple-value-list (uiop:symbol-call :cl-repository-client/platform-resolver :detect-local-platform))
+                      (uiop:symbol-call :cl-oci-client/http :http-backend-kind))
+              (uiop:quit 0))' </dev/null 2>"$RUNNER_TEMP/ccl-backend.err" | tee "$RUNNER_TEMP/ccl-backend.log"
+          grep -q "^backend " "$RUNNER_TEMP/ccl-backend.log" \
+            || { tail -20 "$RUNNER_TEMP/ccl-backend.err"; echo "::error::no backend"; exit 1; }
+          echo "::notice::CCL $(grep -E '^(platform|backend) ' "$RUNNER_TEMP/ccl-backend.log" | tr '\n' ' ')"
+
+      - name: An error while cl-repo.ros loads exits non-zero (#310)
+        run: |
+          unset CL_REPOSITORY_CLIENT_DIR
+          if CL_REPO_HTTP_BACKEND=no-such-backend \
+               ros -L ccl-bin +Q -- "$GITHUB_WORKSPACE/roswell/cl-repo.ros" list </dev/null > "$RUNNER_TEMP/ccl-err.log" 2>&1; then
+            tail -20 "$RUNNER_TEMP/ccl-err.log"
+            echo "::error::an error while loading exited 0"
+            exit 1
+          fi
+          grep -q "CL_REPO_HTTP_BACKEND must be" "$RUNNER_TEMP/ccl-err.log" \
+            || { tail -20 "$RUNNER_TEMP/ccl-err.log"; echo "::error::no error message"; exit 1; }
+
   checkout-client-async:
     # This branch's client (not the published one) on every OS with the
     # default HTTP backend: async over libuv + cl-stack-ssl, against GHCR.

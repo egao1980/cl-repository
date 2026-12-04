@@ -86,23 +86,36 @@
           ((string-equal v "dexador") :dexador)
           (t (error "CL_REPO_HTTP_BACKEND must be async, dexador or auto, not ~S" v)))))
 
+(defparameter *backend-load-failure-types*
+  '(("CFFI" "LOAD-FOREIGN-LIBRARY-ERROR")
+    ;; event-backend-libuv's (:native-library "uv") with no libuv anywhere
+    ("ASDF-NATIVE" "NATIVE-LIBRARY-NOT-FOUND")
+    ("CFFI-GROVEL" "GROVEL-ERROR")
+    ;; The Lisp's compiler gives up on the async stack's source. CCL 1.14's
+    ;; arm64 compiler cannot compile a closure over 30 or more values
+    ;; ("vinsn immediate 260 (shift 0) out of range for operand class
+    ;; :SIMM9"), and http-backend-async's SEND-ASYNC is one; fixed in CCL
+    ;; after 1.14 (Clozure/ccl 873d392). The client falls back to dexador
+    ;; instead of failing every command (cl-repository#309).
+    ("CCL" "COMPILER-BUG"))
+  "(package name) of condition types that also mean the async stack cannot
+   load here. Looked up by name: those packages need not exist in this image.")
+
 (defun %backend-load-failure-p (condition)
   "Failures that mean the async stack cannot be loaded here (missing system,
 missing native library, a grovel or compile step that cannot run, e.g. a git
-checkout of event-backend-libuv without its grovel cache or headers), as
-opposed to bugs in it at run time."
+checkout of event-backend-libuv without its grovel cache or headers, or a
+compiler that cannot compile it), as opposed to bugs in it at run time."
   (or (typep condition 'asdf:missing-component)
       (typep condition 'asdf:missing-dependency)
       (typep condition 'asdf:load-system-definition-error)
       (typep condition 'uiop:compile-file-error)
       (typep condition 'uiop:compile-warned-error)
-      (flet ((named-type-p (package name)
-               (let ((type (and (find-package package) (find-symbol name package))))
-                 (and type (typep condition type)))))
-        (or (named-type-p "CFFI" "LOAD-FOREIGN-LIBRARY-ERROR")
-            ;; event-backend-libuv's (:native-library "uv") with no libuv anywhere
-            (named-type-p "ASDF-NATIVE" "NATIVE-LIBRARY-NOT-FOUND")
-            (named-type-p "CFFI-GROVEL" "GROVEL-ERROR")))))
+      (some (lambda (entry)
+              (destructuring-bind (package name) entry
+                (let ((type (and (find-package package) (find-symbol name package))))
+                  (and type (typep condition type)))))
+            *backend-load-failure-types*)))
 
 (defun %make-async-backend ()
   ;; cl-stack-ssl first: it pins cl+ssl to its own OpenSSL when present
