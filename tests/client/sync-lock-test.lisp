@@ -412,6 +412,9 @@
                                   e))
                             (read-lockfile (merge-pathnames "cl-repo.lock" dir)))
                     (merge-pathnames "cl-repo.lock" dir))
+    ;; the fake registry answers the pinned digest too, with content that
+    ;; hashes to another one: no install of it (#324 pulls a moved release
+    ;; tag's pin only when its content matches)
     (ok (signals (sync dir) 'lockfile-digest-mismatch))
     (ok (null (calls-installs *calls*)))))
 
@@ -898,12 +901,11 @@
                    'lockfile-tag-moved)
           "the locked digest is gone: LOCKFILE-TAG-MOVED")
       (setf served t)
-      (ok (signals (cl-repository-client/sync-lock::entry-reference
-                    (make-instance 'lockfile-entry :system "cl-repo-ml-fiasco" :version "1.0"
-                                                   :index-digest locked :registry "https://fake.test")
-                    nil "ns/cl-repo-ml-fiasco" "1.0")
-                   'lockfile-digest-mismatch)
-          "a release tag published again is still a mismatch"))))
+      (ok (equal locked (cl-repository-client/sync-lock::entry-reference
+                         (make-instance 'lockfile-entry :system "cl-repo-ml-fiasco" :version "1.0"
+                                                        :index-digest locked :registry "https://fake.test")
+                         nil "ns/cl-repo-ml-fiasco" "1.0"))
+          "a release tag published again: the locked digest is pulled (#324)"))))
 
 (deftest issue-222-a-lock-whose-latest-tag-moved-away-is-resolved-again
   (with-fake-registry (dir)
@@ -1375,6 +1377,55 @@
             (ok (equal pinned (cl-repository-client/installer:installed-index-digest old)))
             (ok (probe-file (merge-pathnames "cl-repo-rp-sib.asd" (sib-dir)))
                 "cl-repo-rp-sib is installed from its own package")))))))
+
+;;; #324: cffi:0.24.1 was published again (the old image was cffi-grovel's).
+;;; A stale lock kept the old pin, pulled it back over the fixed tree, and
+;;; wrote it to the new lock; `cl-repo sbcl` then failed on the mismatch.
+
+(deftest issue-324-a-republished-tag-wins-over-the-old-pin
+  "The tree holds what the tag serves now, the stale lock pins an older
+   image of the same release: nothing is pulled, the new lock records the
+   served digest."
+  (with-repair-registry (dir routes requests)
+    (multiple-value-bind (car-digest car-routes) (scripted-image "cl-repo-rp-car" "1.0" *car-files*)
+      (let ((sib-routes (nth-value 1 (scripted-image "cl-repo-rp-sib" "1.0" *sib-files*))))
+        (setf routes (append car-routes sib-routes))
+        (with-stubs ((cl-oci-client/registry:registry-request-batch
+                      (batch-over (lambda () routes) requests)))
+          (let ((tree (write-tree "cl-repo-rp-car" "1.0" *car-files* :digest car-digest)))
+            (stale-lock dir '(("cl-repo-rp-car" "1.0" "sha256:0ld-image")))
+            (ok (null (handler-case (progn (sync dir) nil)
+                        (error (e) (princ-to-string e))))
+                "sync succeeds")
+            (ng (find-if (lambda (r) (search "sha256:0ld-image" (second r))) (car requests))
+                "the old pin is not pulled")
+            (ok (equal car-digest (cl-repository-client/installer:installed-index-digest tree))
+                "the tree keeps the served image")
+            (ok (equal car-digest
+                       (third (find "cl-repo-rp-car" (lock-of dir) :key #'first :test #'string=)))
+                "the lock records the served digest")))))))
+
+(deftest issue-324-a-tree-off-both-gets-the-served-image
+  "The tree holds neither the old pin nor what the tag serves: the served
+   image is pulled by the tag."
+  (with-repair-registry (dir routes requests)
+    (multiple-value-bind (car-digest car-routes) (scripted-image "cl-repo-rp-car" "1.0" *car-files*)
+      (let ((sib-routes (nth-value 1 (scripted-image "cl-repo-rp-sib" "1.0" *sib-files*))))
+        (setf routes (append car-routes sib-routes))
+        (with-stubs ((cl-oci-client/registry:registry-request-batch
+                      (batch-over (lambda () routes) requests)))
+          (let ((old (old-car-tree "sha256:0ther")))
+            (stale-lock dir '(("cl-repo-rp-car" "1.0" "sha256:0ld-image")))
+            (ok (null (handler-case (progn (sync dir) nil)
+                        (error (e) (princ-to-string e))))
+                "sync succeeds")
+            (ok (member '(:get "/v2/ns/cl-repo-rp-car/manifests/1.0") (car requests)
+                        :test #'equal)
+                "pulled by the tag")
+            (ok (equal car-digest (cl-repository-client/installer:installed-index-digest old)))
+            (ok (equal car-digest
+                       (third (find "cl-repo-rp-car" (lock-of dir) :key #'first :test #'string=)))
+                "the lock records the served digest")))))))
 
 ;;; Imports that share a checkout (cl-stack-systems#96) each ship it whole:
 ;;; clack-handler-woo's image carries woo.asd and woo's sources, byte for

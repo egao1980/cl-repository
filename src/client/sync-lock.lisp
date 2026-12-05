@@ -261,7 +261,8 @@
 (defun lock-entry (package version &key installs previous)
   "The lock entry of PACKAGE VERSION, with the first digest known of: this
    sync's install of it (INSTALLS, INSTALL-RESULTs), the old lock's entry
-   (PREVIOUS), the digest cache or config store (LOCAL-DIGEST). Only a
+   (PREVIOUS), or the digest its installed tree records when that is
+   another one, the digest cache or config store (LOCAL-DIGEST). Only a
    package the old lock did not have at VERSION is asked of a registry
    (REMOTE-DIGEST); with no answer its digest is \"\"."
   (let ((installed (find-if (lambda (r)
@@ -287,8 +288,13 @@
                        :overlay-digest (install-result-overlay-digest installed)
                        :overlay-digests (install-result-overlay-digests installed)
                        :registry (or (install-result-registry-url installed) "")))
+       ;; the old pin, while the tree still holds it: a tree that records
+       ;; another digest took a republished tag (#324)
        ((and old (plusp (length (lockfile-entry-index-digest old))))
-        old)
+        (let ((have (installed-index-digest (system-install-path package version))))
+          (if (or (null have) (equal have (lockfile-entry-index-digest old)))
+              old
+              (entry have (lockfile-entry-registry old)))))
        (t
         (multiple-value-bind (digest url) (local-digest package version)
           (cond (digest (entry digest url))
@@ -639,7 +645,10 @@
    from (CLOSURE-PACKAGES) that records an index digest other than the one
    it should hold: the digest of PREVIOUS's entry (the old cl-repo.lock) at
    that version, pulled by that digest, else what the registry serves for
-   the tag (SERVED-DIGESTS). Trees this sync installed (INSTALLS), those that
+   the tag (SERVED-DIGESTS). A release tag the registry now serves at
+   another digest than PREVIOUS pins was published again: what it serves
+   wins, as for a tag the old lock lacks (#324: the old cffi 0.24.1 pin was
+   the cffi-grovel image). Trees this sync installed (INSTALLS), those that
    record no digest, and mutable tags (latest) without a lock pin are left
    alone. CHECKED, an EQUAL hash table, holds the trees already compared;
    each is compared once. → the packages whose trees were replaced."
@@ -663,22 +672,45 @@
                (cond (old (unless (equal have (lockfile-entry-index-digest old))
                             (push (cons key old) locked)))
                      ((not (mutable-tag-p version-string)) (push key asked))))
-    (setf asked (nreverse asked))
-    (append
-     (loop for ((package . version) . entry) in (nreverse locked)
-           when (multiple-value-bind (url repository type) (entry-source entry)
-                  (let ((digest (lockfile-entry-index-digest entry)))
-                    (pull-tree-again package version digest url repository digest type
-                                     :why "is locked at")))
-             collect package)
-     (loop for (package . version) in asked
-           for served in (served-digests asked)
-           when (and served
-                     (not (equal (first served) (installed-index-digest
-                                                 (system-install-path package version))))
-                     (destructuring-bind (digest url repository type) served
-                       (pull-tree-again package version digest url repository version type)))
-             collect package))))
+    (setf asked (nreverse asked)
+          locked (nreverse locked))
+    (let* ((release (remove-if (lambda (k) (mutable-tag-p (cdr k)))
+                               (mapcar #'car locked)))
+           (served-release (and release (served-digests release))))
+      (flet ((republished (key entry)
+               ;; what the registry serves for KEY's release tag, when that
+               ;; is not the digest ENTRY pins
+               (let* ((at (position key release :test #'equal))
+                      (served (and at (nth at served-release))))
+                 (and served
+                      (not (equal (first served) (lockfile-entry-index-digest entry)))
+                      served))))
+        (append
+         (loop for (key . entry) in locked
+               for (package . version) = key
+               for served = (republished key entry)
+               when (if served
+                        (destructuring-bind (digest url repository type) served
+                          (msg "~&; cl-repo: ~a ~a was published again (~a); ~
+                                taking it over the locked ~a~%"
+                               package version digest (lockfile-entry-index-digest entry))
+                          (and (not (equal digest (installed-index-digest
+                                                   (system-install-path package version))))
+                               (pull-tree-again package version digest url repository
+                                                version type)))
+                        (multiple-value-bind (url repository type) (entry-source entry)
+                          (let ((digest (lockfile-entry-index-digest entry)))
+                            (pull-tree-again package version digest url repository digest type
+                                             :why "is locked at"))))
+                 collect package)
+         (loop for (package . version) in asked
+               for served in (served-digests asked)
+               when (and served
+                         (not (equal (first served) (installed-index-digest
+                                                     (system-install-path package version))))
+                         (destructuring-bind (digest url repository type) served
+                           (pull-tree-again package version digest url repository version type)))
+                 collect package))))))
 
 ;;; Installing a lock
 
@@ -711,8 +743,7 @@
 (defun mutable-tag-p (version)
   "True when VERSION is a tag that moves by design: latest, which a package
    whose .asd has no :version is published and installed as (fiasco). A
-   release tag (1.0.2) that names another digest was published again, which
-   LOCKFILE-DIGEST-MISMATCH reports."
+   release tag (1.0.2) that names another digest was published again."
   (string-equal (princ-to-string version) "latest"))
 
 (define-condition lockfile-tag-moved (error)
@@ -721,17 +752,18 @@
    (expected :initarg :expected :reader lockfile-tag-moved-expected)
    (actual :initarg :actual :reader lockfile-tag-moved-actual))
   (:documentation
-   "A cl-repo.lock entry at a mutable tag (MUTABLE-TAG-P) records a digest
-    the tag no longer names, and the registry no longer serves that digest:
-    the lock cannot be installed as written. A sync resolves again; --locked
-    reports the lock not current (#222: http2's lock pinned fiasco latest).")
+   "A cl-repo.lock entry records a digest its tag no longer names (latest,
+    or a release published again), and the registry no longer serves that
+    digest: the lock cannot be installed as written. A sync resolves again;
+    --locked reports the lock not current (#222: http2's lock pinned fiasco
+    latest; #324).")
   (:report (lambda (c s)
              (format s "~a ~a was published again (~a); the locked ~a is gone"
                      (lockfile-tag-moved-system c) (lockfile-tag-moved-version c)
                      (lockfile-tag-moved-actual c) (lockfile-tag-moved-expected c)))))
 
 (defun locked-digest-reference (entry registry repository moved)
-  "The digest ENTRY records, to pull ENTRY by now that its mutable tag names
+  "The digest ENTRY records, to pull ENTRY by now that its tag names
    another one (MOVED, the LOCKFILE-DIGEST-MISMATCH): the locked manifest
    when the registry still serves it and its content hashes to that digest,
    so the install is still the locked one. A digest the registry no longer
@@ -762,9 +794,9 @@
    (LOCKFILE-DIGEST-MISMATCH otherwise). When the registry has no such tag and
    ENTRY records a digest, the digest itself: a package whose .asd has no
    :version is installed as \"latest\", which need not be a tag (#163).
-   A mutable tag (latest) that moved is no mismatch: the locked digest is
-   pulled while the registry serves it (LOCKED-DIGEST-REFERENCE), and
-   LOCKFILE-TAG-MOVED says when it does not (#222)."
+   A tag that moved, latest (#222) or a release published again (#324), is
+   no mismatch: the locked digest is pulled while the registry serves it
+   (LOCKED-DIGEST-REFERENCE), and LOCKFILE-TAG-MOVED says when it does not."
   (let ((digest (or (lockfile-entry-index-digest entry) "")))
     (block found
       (handler-bind ((not-found-error
@@ -776,7 +808,9 @@
                           (return-from found digest))))
                      (lockfile-digest-mismatch
                       (lambda (e)
-                        (when (and (mutable-tag-p version) (plusp (length digest)))
+                        ;; a release tag published again too (#324): the
+                        ;; lock pins the old image, pulled by its digest
+                        (when (plusp (length digest))
                           (return-from found
                             (locked-digest-reference entry registry repository e))))))
         (verify-lockfile-entry-digest entry registry repository version)
@@ -785,8 +819,8 @@
 (defun install-lockfile-entries (entries)
   "Install each entry of ENTRIES whose version is not in the install tree, by
    its tag, once the registry has shown that the tag still names the digest
-   the entry records (LOCKFILE-DIGEST-MISMATCH otherwise), or by the digest
-   when there is no such tag (ENTRY-REFERENCE). Nothing is resolved and no
+   the entry records, else by that digest: when the tag moved or is missing
+   (ENTRY-REFERENCE). Nothing is resolved and no
    tag is listed. A registry that gives no answer (REGISTRY-TRANSPORT-ERROR,
    such as REGISTRY-UNREACHABLE) signals LOCKFILE-ENTRY-UNAVAILABLE naming
    the entry. → the INSTALL-RESULTs."
