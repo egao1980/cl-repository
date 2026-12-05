@@ -177,7 +177,7 @@ exec ros +Q -- $0 "$@"
   (format t "  update                Update all installed systems~%")
   (format t "  list                  List installed systems~%")
   (format t "  search <query>        Search for systems~%")
-  (format t "  info <ref>            Show system info~%")
+  (format t "  info <refs...>        Show system info~%")
   (format t "  lock                  Generate/update lockfile from installed systems~%")
   (format t "  restore               Install every cl-repo.lock entry, current or not~%")
   (format t "  verify [name]         Verify installed systems against file manifests~%")
@@ -435,7 +435,9 @@ exec ros +Q -- $0 "$@"
              (unless cmd-args
                (format *error-output* "~&Error: info requires a reference~%")
                (ros:quit 1))
-             (cmd-info (first cmd-args) :registry-url registry-url :namespace namespace))
+             ;; several names in one process: one sbcl per name exhausted RAM (#325)
+             (dolist (ref cmd-args)
+               (cmd-info ref :registry-url registry-url :namespace namespace)))
 
             ((string-equal command "sync")
              (cmd-sync :directory (uiop:getcwd)
