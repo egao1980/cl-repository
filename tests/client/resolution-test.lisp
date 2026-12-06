@@ -19,7 +19,11 @@
   (cdr (assoc name (fake-spec fake) :test #'string=)))
 
 (defun fake-config (name version deps)
-  (make-instance 'cl-system-config :system-name name :version version :depends-on deps))
+  "DEPS may hold (:image . other): the tag holds OTHER's image (an alias mount)."
+  (let ((image (cdr (assoc :image (remove-if-not #'consp deps)))))
+    (make-instance 'cl-system-config :system-name (or image name) :version version
+                                     :depends-on (remove :image deps
+                                                         :key (lambda (d) (and (consp d) (car d)))))))
 
 (defun count-of (name calls)
   (count name calls :key (lambda (c) (if (consp c) (car c) c)) :test #'string=))
@@ -184,6 +188,21 @@
                      ("x149" ("0.3.0") ("0.4.0") ("0.5.0")))
                    :installed '(("x149" . "0.3.0")))
     (ok (equal '(("app149" . "1.0") ("x149" . "0.5.0")) (plan "app149")))))
+
+(deftest installed-alias-mount-is-no-pin
+  "A tree installed from an alias mount before #287 (avro-protocol 0.1.2 =
+   schema-protocol-avro) is not held: the package's own newest is planned."
+  (with-fake (fake '(("app" ("1.0" "avro"))
+                     ("avro" ("0.1.0") ("0.1.2" (:image . "schema-avro")) ("0.1.3")))
+                   :installed '(("avro" . "0.1.2")))
+    (ok (equal '(("app" . "1.0") ("avro" . "0.1.3")) (plan "app")))))
+
+(deftest installed-own-release-is-still-a-pin
+  (with-fake (fake '(("app" ("1.0" "avro"))
+                     ("avro" ("0.1.0") ("0.1.2") ("0.1.3")))
+                   :installed '(("avro" . "0.1.2")))
+    (ok (equal '(("app" . "1.0")) (plan "app")))
+    (ok (not (fetched-p fake "avro" "0.1.3")) "a held pin is not looked up")))
 
 (deftest installed-pin-is-released-when-a-later-dependent-outgrows-it
   "x149 is pinned when first reached (a149 asks for any), then b149 a level
