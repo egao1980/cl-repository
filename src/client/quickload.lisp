@@ -20,7 +20,7 @@
                 #:install-result-overlay-digest #:install-result-overlay-digests
                 #:install-result-registry-url
                 #:systems-root #:system-install-path #:installed-package
-                #:client-tree-package)
+                #:client-tree-package #:provides-link-target)
   (:import-from :cl-repository-client/digest-cache
                 #:digest-already-installed-p #:record-installed-digest #:load-digest-cache)
   (:import-from :cl-repository-client/constraint-builder
@@ -507,8 +507,8 @@
    hold (*LOCKED-VERSIONS*) and those named in KEEP (qlfile entries, installed
    at the reference they give). The version lists come in one batch. When no
    registry can be asked (SYSTEM-LOOKUP-ERROR), the installed versions stay.
-   A name found in another package's install tree (a provides link,
-   systems/avro-protocol -> schema-protocol-avro/, from an alias mount
+   A name found in another package's install tree through a provides link
+   (systems/avro-protocol -> schema-protocol-avro/, from an alias mount
    installed before #287) whose own package publishes its own image as its
    newest release is that package at its newest (#333): a fresh store
    resolves the name so."
@@ -529,7 +529,12 @@
                         (values package version "in the client's tree"))))
               (let ((own (and package (equal where "installed")
                               (oci-package-name (asdf-primary-system-name name)))))
+                ;; only behind a provides link systems/OWN -> PACKAGE/, and
+                ;; not when the lock holds PACKAGE: a pinned tree that ships
+                ;; OWN's .asd stays as locked (#295)
                 (when (and own (string/= own package) (not (held-p own))
+                           (not (held-p package))
+                           (provides-link-target own)
                            (not (assoc own foreign :test #'string=)))
                   (push (list own package version) foreign)))
               (when (and package
