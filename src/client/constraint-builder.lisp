@@ -846,23 +846,49 @@
     (let ((newest (first (unloaded-candidates state minimum))))
       (and newest (list newest)))))
 
+(defun alias-mount-p (name version registries)
+  "True when NAME:VERSION holds another package's image: an alias mount
+   (cl-repository#287). A tree installed from one before the packager fix
+   (avro-protocol 0.1.2 = schema-protocol-avro) is not NAME's release."
+  (let ((config (fetch-config name version registries)))
+    (and (typep config 'cl-system-config)
+         (config-system-name config)
+         (string/= (oci-package-name (config-system-name config))
+                   (oci-package-name name)))))
+
+(defun own-installed-pins (names requests installed force registries)
+  "((name . pin) ...): the INSTALLED-PIN of each of NAMES that holds NAME's
+   own image. The pins' configs are fetched in one batch; a pin that is an
+   alias mount (ALIAS-MOUNT-P) is dropped, logged, and NAME resolved again."
+  (let ((pins (loop for name in names
+                    for pin = (installed-pin name requests installed force)
+                    when pin collect (cons name pin))))
+    (fetch-configs-batch pins registries)
+    (remove-if (lambda (pair)
+                 (when (alias-mount-p (car pair) (cdr pair) registries)
+                   (msg "~&; cl-repo: installed ~a ~a is another package's image; resolving it again~%"
+                        (car pair) (cdr pair))
+                   t))
+               pins)))
+
 (defun expand-universe (states requests registries installed force)
   "Add the packages of REQUESTS ((name . minimum) ...) and everything they
    reach to STATES, one candidate each, level by level: the version lists of
    a level are fetched in one batch, then the configs of their candidates.
    A request asking more of a pinned package than its installed version
-   releases the pin (RELEASE-PIN)."
+   releases the pin (RELEASE-PIN). An installed alias mount is no pin
+   (OWN-INSTALLED-PINS)."
   (loop while requests
-        do (let ((outgrown (outgrown-pins states requests))
-                 (fresh (remove-duplicates
-                         (remove-if (lambda (r) (gethash (car r) states)) requests)
-                         :key #'car :test #'string= :from-end t))
-                 (level requests))
+        do (let* ((outgrown (outgrown-pins states requests))
+                  (fresh (remove-duplicates
+                          (remove-if (lambda (r) (gethash (car r) states)) requests)
+                          :key #'car :test #'string= :from-end t))
+                  (pins (own-installed-pins (mapcar #'car fresh) requests installed force registries)))
              (setf requests nil)
              (fetch-versions-batch
               (nconc (mapcar (lambda (o) (pkg-state-name (car o))) outgrown)
                      (loop for (name) in fresh
-                           unless (installed-pin name level installed force)
+                           unless (assoc name pins :test #'string=)
                              collect name))
               registries)
              (let ((plan nil))
@@ -870,7 +896,7 @@
                      do (let ((versions (release-pin state minimum registries)))
                           (when versions (push (cons state versions) plan))))
                (loop for (name . minimum) in fresh
-                     do (let* ((pinned (installed-pin name level installed force))
+                     do (let* ((pinned (cdr (assoc name pins :test #'string=)))
                                (versions (cond (pinned (list pinned))
                                                ((fetch-available-versions name registries))
                                                (minimum (list minimum))))
