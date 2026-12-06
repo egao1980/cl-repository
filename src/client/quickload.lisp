@@ -27,7 +27,8 @@
                 #:build-install-plan #:find-missing-deps #:dependency-resolution-error
                 #:list-tags/retry #:system-lookup-error #:report-lookup-failure-p
                 #:fetch-available-versions #:fetch-versions-batch #:with-resolution-cache
-                #:*resolution-cache* #:make-resolution-cache #:choosable-tags)
+                #:*resolution-cache* #:make-resolution-cache #:choosable-tags
+                #:fetch-configs-batch #:own-image-p)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version #:version<)
   (:import-from :cl-repository-client/dep-satisfy
                 #:asdf-dep-spec #:system-direct-dep-specs #:system-satisfied-p #:note-minimum
@@ -505,39 +506,65 @@
    into the lock. Left out: the packages cl-repo.lock or this sync's installs
    hold (*LOCKED-VERSIONS*) and those named in KEEP (qlfile entries, installed
    at the reference they give). The version lists come in one batch. When no
-   registry can be asked (SYSTEM-LOOKUP-ERROR), the installed versions stay."
-  (let ((found '()))
-    (dolist (name names)
-      (unless (implementation-system-p name)
-        (let ((file (cl-repository-client/asdf-integration:registry-search name)))
-          (multiple-value-bind (package version where)
-              (multiple-value-bind (package version) (installed-package file)
-                (if package
-                    (values package version "installed")
-                    (multiple-value-bind (package version) (client-tree-package file)
-                      (values package version "in the client's tree"))))
-            (when (and package
-                       ;; latest: a package with no :version (cl+ssl, cl-utilities) installed
-                       ;; by an older client. Its tags are commits, which no minimum orders,
-                       ;; and its copy has no :version to compare: resolving it "again" at
-                       ;; the newest commit could never be met (0.27.49). It stays; the lock
-                       ;; records the digest the anchor names (REMOTE-DIGEST, #216).
-                       (not (string-equal version "latest"))
-                       (not (assoc package cl-repository-client/asdf-integration:*locked-versions*
-                                   :test #'string-equal))
-                       (not (member package keep :test #'string-equal))
-                       (not (assoc package found :test #'string=)))
-              (push (list package version where) found))))))
-    (when found
-      (setf found (nreverse found))
+   registry can be asked (SYSTEM-LOOKUP-ERROR), the installed versions stay.
+   A name found in another package's install tree (a provides link,
+   systems/avro-protocol -> schema-protocol-avro/, from an alias mount
+   installed before #287) whose own package publishes its own image as its
+   newest release is that package at its newest (#333): a fresh store
+   resolves the name so."
+  (let ((found '())
+        (foreign '()))
+    (flet ((held-p (package)
+             (or (assoc package cl-repository-client/asdf-integration:*locked-versions*
+                        :test #'string-equal)
+                 (member package keep :test #'string-equal))))
+      (dolist (name names)
+        (unless (implementation-system-p name)
+          (let ((file (cl-repository-client/asdf-integration:registry-search name)))
+            (multiple-value-bind (package version where)
+                (multiple-value-bind (package version) (installed-package file)
+                  (if package
+                      (values package version "installed")
+                      (multiple-value-bind (package version) (client-tree-package file)
+                        (values package version "in the client's tree"))))
+              (let ((own (and package (equal where "installed")
+                              (oci-package-name (asdf-primary-system-name name)))))
+                (when (and own (string/= own package) (not (held-p own))
+                           (not (assoc own foreign :test #'string=)))
+                  (push (list own package version) foreign)))
+              (when (and package
+                         ;; latest: a package with no :version (cl+ssl, cl-utilities) installed
+                         ;; by an older client. Its tags are commits, which no minimum orders,
+                         ;; and its copy has no :version to compare: resolving it "again" at
+                         ;; the newest commit could never be met (0.27.49). It stays; the lock
+                         ;; records the digest the anchor names (REMOTE-DIGEST, #216).
+                         (not (string-equal version "latest"))
+                         (not (held-p package))
+                         (not (assoc package found :test #'string=)))
+                (push (list package version where) found)))))))
+    (when (or found foreign)
+      (setf found (nreverse found)
+            foreign (nreverse foreign))
       (with-resolution-cache ()
         (let ((outdated '()))
           (handler-case
               (progn
-                (fetch-versions-batch (mapcar #'first found) *registries*)
+                (fetch-versions-batch (append (mapcar #'first found) (mapcar #'first foreign))
+                                      *registries*)
+                (let ((newest (loop for (own) in foreign
+                                    for v = (newest-published-version own)
+                                    when v collect (cons own v))))
+                  (fetch-configs-batch newest *registries*)
+                  (loop for (own nil version) in foreign
+                        for v = (cdr (assoc own newest :test #'string=))
+                        when (and v (own-image-p own v *registries*))
+                          do (msg "~&; cl-repo: installed ~a ~a is another package's image; ~
+                                   resolving it again~%" own version)
+                             (push (cons own v) outdated)))
                 (loop for (package version where) in found
                       for newest = (newest-published-version package)
-                      when (and newest (version< version newest))
+                      when (and newest (version< version newest)
+                                (not (assoc package outdated :test #'string=)))
                         do (msg "~&; cl-repo: ~a ~a is ~a and ~a is published; ~
                                  resolving the newest~%" package version where newest)
                            (push (cons package newest) outdated)))

@@ -36,6 +36,8 @@
            #:choosable-tags
            #:fetch-available-versions
            #:fetch-versions-batch
+           #:fetch-configs-batch
+           #:own-image-p
            #:list-tags/retry
            #:*tag-list-attempts*
            #:scan-installed-systems
@@ -855,6 +857,14 @@
          (config-system-name config)
          (string/= (oci-package-name (config-system-name config))
                    (oci-package-name name)))))
+
+(defun own-image-p (name version registries)
+  "True when NAME:VERSION's config is readable and names NAME's own package."
+  (let ((config (fetch-config name version registries)))
+    (and (typep config 'cl-system-config)
+         (config-system-name config)
+         (string= (oci-package-name (config-system-name config))
+                  (oci-package-name name)))))
 
 (defun own-installed-pins (names requests installed force registries)
   "((name . pin) ...): the INSTALLED-PIN of each of NAMES that holds NAME's
