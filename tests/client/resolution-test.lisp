@@ -197,6 +197,64 @@
                    :installed '(("avro" . "0.1.2")))
     (ok (equal '(("app" . "1.0") ("avro" . "0.1.3")) (plan "app")))))
 
+;;; #333 in a real store: the alias mount avro-protocol:0.1.2 installed as
+;;; systems/schema-protocol-avro/0.1.2/ (with avro-protocol.asd) and the
+;;; provides link systems/avro-protocol -> schema-protocol-avro/. A sync finds
+;;; avro-protocol.asd there, so the walk never resolves avro-protocol;
+;;; OUTDATED-INSTALLS saw only schema-protocol-avro 0.1.2, up to date.
+
+(defun call-with-provides-store (fake thunk)
+  "Lay out the store in FAKE's install tree, put it on the source registry and
+   call THUNK with the log of OUTDATED-INSTALLS of avro333 and its value."
+  (declare (ignore fake))
+  (let* ((root (cl-repository-client/installer:systems-root))
+         (tree (merge-pathnames "schema-avro333/0.1.2/" root))
+         (saved asdf:*source-registry-parameter*))
+    (ensure-directories-exist tree)
+    (dolist (name '("avro333" "schema-avro333"))
+      (with-open-file (o (merge-pathnames (format nil "~a.asd" name) tree)
+                         :direction :output :if-exists :supersede)
+        (format o "(defsystem ~s :version \"0.1.2\")~%" name)))
+    (cl-repository-client/installer::make-directory-link
+     (merge-pathnames "avro333" root) (merge-pathnames "schema-avro333/" root))
+    (unwind-protect
+         (let ((cl-repository-client/quickload:*registries* *registries*)
+               (cl-repository-client/asdf-integration:*locked-versions* nil)
+               (cl-repository-client/asdf-integration:*own-copies* nil))
+           (asdf:initialize-source-registry
+            `(:source-registry (:tree ,(namestring root)) :ignore-inherited-configuration))
+           (let* ((result nil)
+                  (log (with-output-to-string (*standard-output*)
+                         (let ((cl-oci/runtime:*quiet* nil))
+                           (setf result (cl-repository-client/quickload:outdated-installs
+                                         '("avro333")))))))
+             (funcall thunk result log)))
+      (asdf:clear-system "avro333")
+      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry)))))
+
+(deftest installed-provides-link-to-an-alias-mount-is-resolved-again
+  (with-fake (fake '(("avro333" ("0.1.1" (:image . "schema-avro333"))
+                                ("0.1.2" (:image . "schema-avro333"))
+                                ("0.1.3"))
+                     ("schema-avro333" ("0.1.2"))))
+    (call-with-provides-store
+     fake
+     (lambda (outdated log)
+       (ok (equal '(("avro333" . "0.1.3")) outdated) (format nil "~s" outdated))
+       (ok (search "installed avro333 0.1.2 is another package's image; resolving it again" log)
+           log)))))
+
+(deftest installed-provides-link-with-no-own-release-stays
+  "cffi-toolchain -> cffi/: the provided name's tags are all the provider's."
+  (with-fake (fake '(("avro333" ("0.1.1" (:image . "schema-avro333"))
+                                ("0.1.2" (:image . "schema-avro333")))
+                     ("schema-avro333" ("0.1.2"))))
+    (call-with-provides-store
+     fake
+     (lambda (outdated log)
+       (ok (null outdated) (format nil "~s" outdated))
+       (ok (not (search "another package's image" log)) log)))))
+
 (deftest installed-own-release-is-still-a-pin
   (with-fake (fake '(("app" ("1.0" "avro"))
                      ("avro" ("0.1.0") ("0.1.2") ("0.1.3")))
