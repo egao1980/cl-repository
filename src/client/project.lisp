@@ -36,6 +36,10 @@
   (:import-from :cl-repository-client/platform-resolver
                 #:choose-overlay-plists #:detect-local-platform #:overlay-key)
   (:import-from :cl-repository-client/asd-rewrite #:read-system-overlays)
+  (:import-from :cl-repository-client/coverage
+                #:check-coverage-supported #:coverage-source #:read-lcov
+                #:read-expression-counts #:add-expression-counts
+                #:print-coverage-summary #:check-coverage-minimum)
   (:export #:client-source-tree
            #:*sync-with*
            #:*use-lockfile*
@@ -1148,7 +1152,28 @@ install tree, since the project's .asd is read in this image."
                                  (uiop:read-file-string marker))
               token)))
 
-(defun test-image-forms (name extras pre-test-file &optional own-directories marker token)
+(defun coverage-setup-form (name coverage)
+  "The test image form that loads roswell/coverage.lisp and instruments
+   NAME's code in the checkout (COVERAGE: CMD-TEST's plist, plus :checkout
+   and :exclude)."
+  (format nil "(progn (load ~S :verbose nil :print nil) ~
+                       (funcall (find-symbol \"SETUP\" \"CL-REPO-COVERAGE\") ~S ~S '~S))"
+          (uiop:native-namestring (coverage-source))
+          name
+          (uiop:native-namestring (getf coverage :checkout))
+          (mapcar #'uiop:native-namestring (getf coverage :exclude))))
+
+(defun coverage-test-form (name coverage)
+  "ASDF:TEST-SYSTEM of NAME, then the coverage reports, written even when the
+   suite fails."
+  (format nil "(unwind-protect (asdf:test-system ~S) ~
+                 (funcall (find-symbol \"FINISH\" \"CL-REPO-COVERAGE\") ~S ~S ~S))"
+          name
+          (uiop:native-namestring (getf coverage :lcov-file))
+          (and (getf coverage :html) (uiop:native-namestring (getf coverage :html)))
+          (uiop:native-namestring (getf coverage :counts-file))))
+
+(defun test-image-forms (name extras pre-test-file &optional own-directories marker token coverage)
   "The --eval forms of the test image, as strings. Each is read only when the
    one before has run, so the ASDF package exists by the second. With MARKER
    (a file) and TOKEN, a last form writes TOKEN there after ASDF:TEST-SYSTEM
@@ -1156,7 +1181,9 @@ install tree, since the project's .asd is read in this image."
    lock (FASL-LOCK-FORM) is in place before anything compiles (#162), and so
    is the quieting of the dependencies' compiles: files outside
    OWN-DIRECTORIES print no notes or style-warnings (QUIET-DEPS-FORM, #248).
-   Printed portably (WITH-PORTABLE-PRINT-SYNTAX, #190)."
+   Printed portably (WITH-PORTABLE-PRINT-SYNTAX, #190). COVERAGE (see
+   RUN-TEST-IMAGE) instruments the project before it loads and writes the
+   coverage reports after the suite (#320)."
   (with-portable-print-syntax
       (remove nil
               (list (asdf-require-form)
@@ -1168,39 +1195,101 @@ install tree, since the project's .asd is read in this image."
                     (format nil "(asdf:initialize-source-registry '~S)"
                             (namestrings asdf/source-registry:*source-registry-parameter*))
                     (cl-repository-client/asdf-integration:own-copies-form)
+                    (when coverage
+                      (coverage-setup-form name coverage))
                     (when extras
                       (format nil "(dolist (s '~S) (asdf:load-system s))" extras))
                     (when pre-test-file
                       (format nil "(load ~S)" (uiop:native-namestring pre-test-file)))
                     (format nil "(asdf:load-system ~S)" name)
-                    (format nil "(asdf:test-system ~S)" name)
+                    (if coverage
+                        (coverage-test-form name coverage)
+                        (format nil "(asdf:test-system ~S)" name))
                     (when marker
                       (completion-marker-form marker token))))))
 
-(defun run-test-image (command name extras pre-test-file &optional own-directories)
+(defun coverage-exclude-directories (directory)
+  "The registry trees other than the checkout DIRECTORY: their systems are
+   never instrumented, even when one lies inside the checkout."
+  (remove-if (lambda (dir) (uiop:pathname-equal dir (uiop:ensure-directory-pathname directory)))
+             (project-registry-directories directory)))
+
+(defun call-with-coverage-files (coverage directory thunk)
+  "Call THUNK with COVERAGE completed for the test image: :checkout,
+   :exclude, :lcov-file (the one asked for, else a temporary file) and
+   :counts-file (sb-cover's expression counts). Temporary files are removed
+   afterwards."
+  (let* ((stamp (format nil "~36R" (random (expt 2 64) (make-random-state t))))
+         (own-lcov (getf coverage :lcov))
+         (lcov (if own-lcov
+                   (uiop:parse-native-namestring own-lcov)
+                   (merge-pathnames (format nil "cl-repo-coverage-~a.info" stamp)
+                                    (uiop:temporary-directory))))
+         (counts (merge-pathnames (format nil "cl-repo-coverage-~a.sexp" stamp)
+                                  (uiop:temporary-directory))))
+    (unwind-protect
+         (progn
+           (when (probe-file lcov) (delete-file lcov))
+           (funcall thunk (list* :checkout (uiop:ensure-directory-pathname directory)
+                                 :exclude (coverage-exclude-directories directory)
+                                 :lcov-file lcov
+                                 :counts-file counts
+                                 coverage)))
+      (uiop:delete-file-if-exists counts)
+      (unless own-lcov
+        (uiop:delete-file-if-exists lcov)))))
+
+(defun report-coverage (coverage)
+  "Print the summary of the LCOV file the test image wrote and check
+   --coverage-min. Without the file (an image that died before the suite
+   ended), say so; a minimum then fails."
+  (let ((lcov (getf coverage :lcov-file)))
+    (if (probe-file lcov)
+        (let ((records (add-expression-counts
+                        (read-lcov lcov)
+                        (read-expression-counts (getf coverage :counts-file)))))
+          (print-coverage-summary records :directory (getf coverage :checkout))
+          (when (getf coverage :lcov)
+            (format t "~&; cl-repo: LCOV in ~a~%" (uiop:native-namestring (truename lcov))))
+          (let ((index (and (getf coverage :html)
+                            (probe-file (merge-pathnames "cover-index.html"
+                                                         (uiop:ensure-directory-pathname
+                                                          (getf coverage :html)))))))
+            (when index
+              (format t "~&; cl-repo: HTML report in ~a~%" (uiop:native-namestring index))))
+          records)
+        (format *error-output* "~&; cl-repo: the test image wrote no coverage data~%"))))
+
+(defun run-test-image (command name extras pre-test-file &optional own-directories coverage)
   "Run the suite of NAME in a fresh image (COMMAND). It passes only with exit
    code 0 and the completion marker the image's last form writes after
    ASDF:TEST-SYSTEM returns: an image that exits 0 midway signals
-   TEST-IMAGE-EXITED-EARLY (#276), any other exit code TESTS-FAILED."
+   TEST-IMAGE-EXITED-EARLY (#276), any other exit code TESTS-FAILED.
+   COVERAGE (see CALL-WITH-COVERAGE-FILES) prints the coverage summary once
+   the image exits, and a total under its :min signals COVERAGE-BELOW-MINIMUM
+   after the suite passed (#320)."
   (msg "~&; cl-repo: testing ~a in a fresh image~%" name)
   (let ((token (format nil "cl-repo-test-done-~36R"
                        (random (expt 2 64) (make-random-state t)))))
     (uiop:with-temporary-file (:pathname marker :prefix "cl-repo-test-done-"
                                :type "txt")
-      (let ((code (nth-value 2 (uiop:run-program
-                                (append command
-                                        (loop for form in (test-image-forms name extras pre-test-file
-                                                                            own-directories
-                                                                            marker token)
-                                              append (list "--eval" form)))
-                                :ignore-error-status t
-                                :output :interactive
-                                :error-output :interactive
-                                :input :interactive))))
+      (let* ((code (nth-value 2 (uiop:run-program
+                                 (append command
+                                         (loop for form in (test-image-forms name extras pre-test-file
+                                                                             own-directories
+                                                                             marker token coverage)
+                                               append (list "--eval" form)))
+                                 :ignore-error-status t
+                                 :output :interactive
+                                 :error-output :interactive
+                                 :input :interactive)))
+             (records (and coverage (report-coverage coverage))))
         (unless (zerop code)
           (error 'tests-failed :system name :exit-code code))
         (unless (completion-marker-written-p marker token)
-          (error 'test-image-exited-early :system name :exit-code code))))
+          (error 'test-image-exited-early :system name :exit-code code))
+        (when coverage
+          (check-coverage-minimum records (getf coverage :min)))))
     name))
 
 ;;; The launcher's completion marker (#280). roswell/cl-repo, for a command
@@ -1254,7 +1343,7 @@ install tree, since the project's .asd is read in this image."
             (write-test-marker marker "done"))))))
 
 (defun cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file
-                      locked (lock t))
+                      locked (lock t) coverage)
   "Sync, then asdf:test-system (%CMD-TEST). Run from the cl-repo launcher, the
    launcher's completion marker reads \"done\" once the suite has returned
    (CALL-WITH-TEST-MARKER, #280)."
@@ -1262,10 +1351,10 @@ install tree, since the project's .asd is read in this image."
    (lambda ()
      (%cmd-test :directory directory :system system :overlay overlay :sync sync
                 :pre-test pre-test :pre-test-file pre-test-file
-                :locked locked :lock lock))))
+                :locked locked :lock lock :coverage coverage))))
 
 (defun %cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file
-                       locked (lock t))
+                       locked (lock t) coverage)
   "Sync, then asdf:test-system. A system with no test-op still exits 0.
    The suite runs in a fresh image (*TEST-IN-SUBPROCESS*); a failure signals
    TESTS-FAILED. PRE-TEST-FILE is loaded there once the install tree is on
@@ -1273,10 +1362,17 @@ install tree, since the project's .asd is read in this image."
    function of no arguments, runs at that point too, but a function cannot
    cross into another image: passing one runs the suite in this image.
    LOCKED and LOCK are the sync's (--locked, --no-lock): with a current
-   cl-repo.lock the sync installs from it and resolves nothing."
+   cl-repo.lock the sync installs from it and resolves nothing.
+   COVERAGE, a plist (:min :html :lcov, see COVERAGE-REQUEST) or NIL:
+   compile the project's own code with sb-cover, print its line and branch
+   coverage, write the reports asked for, and fail under :min (#320). SBCL
+   2.6.0+ and the fresh image only; elsewhere COVERAGE-UNSUPPORTED, before
+   the sync."
   (let ((command (and *test-in-subprocess* (not pre-test) (test-image-command)))
         (checkout (list (uiop:ensure-directory-pathname directory)))
         (*use-lockfile* (and *use-lockfile* lock)))
+    (when coverage
+      (check-coverage-supported (and command t)))
     (if command
         (progn
           (when sync
@@ -1285,7 +1381,12 @@ install tree, since the project's .asd is read in this image."
               (cmd-sync :directory directory :system system :overlay overlay
                         :locked locked :lock lock)))
           (multiple-value-bind (name extras) (test-setup directory system :synced sync)
-            (run-test-image command name extras pre-test-file checkout)))
+            (if coverage
+                (call-with-coverage-files
+                 coverage directory
+                 (lambda (coverage)
+                   (run-test-image command name extras pre-test-file checkout coverage)))
+                (run-test-image command name extras pre-test-file checkout))))
         ;; Systems this image already runs (the client's cl+ssl, cl-stack-ssl, ...)
         ;; stay where they were loaded from: a second copy from the install tree
         ;; re-ran cl+ssl's reload.lisp, which unloads the live libcrypto, and SBCL

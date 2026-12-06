@@ -218,6 +218,32 @@ cl-repo が起動するイメージ（クライアント、テストイメージ
 
 test-op のないシステムは終了コード 0 で終わる。
 
+### カバレッジ
+
+```sh
+cl-repo test --coverage
+cl-repo test --coverage-min 80 --coverage-html coverage/html --coverage-lcov coverage/lcov.info
+```
+
+`--coverage` はプロジェクト自身のコードを sb-cover でコンパイルし、ファイルごとと合計のカバレッジを出す: 式（sb-cover 自身の尺度で、HTML レポートと同じ）、分岐、行（LCOV ファイルから）:
+
+```
+; cl-repo: coverage
+  file                           expressions          branches             lines
+  src/codec.lisp                   82.0% (415/506)      78.1% (50/64)        81.1% (167/206)
+  src/cjk/big5-table.lisp           0.0% (0/2)             - (0/0)           0.0% (0/1070)
+  src/percent.lisp                 94.4% (337/357)      93.5% (43/46)        92.2% (94/102)
+  total                            79.0% (2666/3374)    73.0% (273/374)      16.8% (1184/7032)
+```
+
+プロジェクト自身のコードとは、テスト対象のシステムまたはそのテストシステムがロードする、checkout 内のすべてのシステムである。テストシステムは数えない: システムの `test-op` の対象（`:in-order-to ((test-op (test-op "foo/tests"))))`）と、`foo/tests` や `foo-test` のような名前。checkout の外の依存は計測しない。カバレッジ用のイメージは専用の fasl ルート `$XDG_CACHE_HOME/common-lisp/cl-repo-coverage/<impl>/` にコンパイルし、checkout は毎回コンパイルし直す。共有の fasl ルートに計測用 fasl は入らない。
+
+見るべき数字は式である。Lisp では行数は粗い: 一つのフォームが多くの行にまたがるので、sb-cover が印を付けなかった 1070 行のテーブルリテラルは 1070 行、式では 2 つになる。ロード時にだけ実行される一部のトップレベルフォーム（`defpackage`、テーブルリテラル）には sb-cover は印を付けない。
+
+`--coverage-min N` は合計の式カバレッジが N パーセント未満ならコマンドを失敗させる（コンディション `coverage-below-minimum`、リスタート `continue`）。`--coverage-html DIR` は sb-cover の HTML レポート（`DIR/cover-index.html`）を、`--coverage-lcov FILE` は Codecov、Coveralls、`genhtml` 用の LCOV ファイルを書く。どれを付けてもカバレッジが有効になる。テストが失敗してもレポートは書かれる。
+
+カバレッジには SBCL 2.6.0 以降（`sb-cover:lcov-report`）と新しいテストイメージが必要である。他の Lisp、古い SBCL、`CL_REPO_TEST_IN_PROCESS=1` では「test --coverage is not supported here: …」（コンディション `coverage-unsupported`）ですぐに失敗する。CI では `test-system.yml` に `coverage: "true"` か `coverage-min` を渡す（[ci.ja.md](ci.ja.md#カバレッジ)）。
+
 ## Lisp の実行
 
 `cl-repo run -- <command…>` は sync してからコマンドを実行する。Lisp（ros、sbcl、ccl、ecl、abcl）は source registry を設定済みの状態で起動し、`CL_SOURCE_REGISTRY` はエクスポートしない。`cl-repo ros …` は `cl-repo run -- ros …` の短縮形（他の Lisp も同様）。先頭の `--system NAME` / `--overlay NAME` は cl-repo のオプションで、それ以降は `--help` や `ros run` も含めてそのまま Lisp に渡す。`cl-repo ros` は Roswell を `+Q`（Quicklisp なし）で起動する。プロジェクトのレジストリにないシステムは Roswell の Quicklisp dist から読み込まれず、ロードに失敗する。引数に `-Q` を入れると Quicklisp が再び有効になる。

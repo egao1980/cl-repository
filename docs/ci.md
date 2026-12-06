@@ -32,6 +32,19 @@ macOS / Windows cannot use a job container; they install on the VM (cached).
 
 **Dependency cache.** `test-system.yml` and `test-system-impl.yml` cache the installed systems with their fasls ([dep-cache](../.github/actions/dep-cache/README.md)). A job that misses its exact key restores the newest cache of the same OS, architecture, Lisp version and ci-base image: from the same day, an earlier day, or an earlier client version.
 
+## Coverage
+
+```yaml
+jobs:
+  test:
+    uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+    with:
+      coverage: "true"      # summary in the log, coverage-<os> artifact
+      coverage-min: "80"    # optional: fail under 80% total expression coverage
+```
+
+The test step runs `cl-repo test --coverage` (SBCL 2.6+, client 0.28.0+). Each leg prints the coverage summary and uploads `coverage/lcov.info` and `coverage/html/` as the artifact `coverage-<os>` (Linux, macOS, Windows). `coverage-min` alone turns coverage on. A job of your own passes `coverage` / `coverage-min` to the `ci` action's test phase. Details: [reference.md](reference.md#coverage).
+
 ## Other implementations
 
 Other implementations (ECL / CCL / ABCL) use `test-system-impl.yml` — same

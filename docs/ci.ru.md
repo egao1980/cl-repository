@@ -32,6 +32,19 @@ macOS / Windows job container не поддерживают — ставят т�
 
 **Кэш зависимостей.** `test-system.yml` и `test-system-impl.yml` кэшируют установленные системы вместе с fasl ([dep-cache](../.github/actions/dep-cache/README.md)). Job без точного совпадения ключа восстанавливает самый новый кэш той же ОС, архитектуры, версии Lisp и образа ci-base: того же дня, более раннего дня или более ранней версии клиента.
 
+## Покрытие
+
+```yaml
+jobs:
+  test:
+    uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+    with:
+      coverage: "true"      # сводка в логе, артефакт coverage-<os>
+      coverage-min: "80"    # по желанию: ошибка, если покрытие выражений меньше 80%
+```
+
+Шаг тестов вызывает `cl-repo test --coverage` (SBCL 2.6+, клиент 0.28.0+). Каждая ОС печатает сводку покрытия и выгружает `coverage/lcov.info` и `coverage/html/` как артефакт `coverage-<os>` (Linux, macOS, Windows). `coverage-min` сам по себе включает покрытие. Свой job передаёт `coverage` / `coverage-min` в фазу test action `ci`. Подробности: [reference.ru.md](reference.ru.md#покрытие).
+
 ## Другие реализации
 
 Другие реализации (ECL / CCL / ABCL) — через `test-system-impl.yml`: те же

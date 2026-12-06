@@ -218,6 +218,32 @@ Lock, в котором смешаны линии пакетов, тоже не 
 
 Система без test-op завершается с кодом 0.
 
+### Покрытие
+
+```sh
+cl-repo test --coverage
+cl-repo test --coverage-min 80 --coverage-html coverage/html --coverage-lcov coverage/lcov.info
+```
+
+`--coverage` компилирует собственный код проекта с sb-cover и печатает покрытие по каждому файлу и в сумме: выражения (мера самого sb-cover, как в его HTML-отчёте), ветвления и строки (из файла LCOV):
+
+```
+; cl-repo: coverage
+  file                           expressions          branches             lines
+  src/codec.lisp                   82.0% (415/506)      78.1% (50/64)        81.1% (167/206)
+  src/cjk/big5-table.lisp           0.0% (0/2)             - (0/0)           0.0% (0/1070)
+  src/percent.lisp                 94.4% (337/357)      93.5% (43/46)        92.2% (94/102)
+  total                            79.0% (2666/3374)    73.0% (273/374)      16.8% (1184/7032)
+```
+
+Собственный код проекта — это все системы из checkout, которые загружает тестируемая система или её тестовые системы. Тестовые системы не считаются: цели её `test-op` (`:in-order-to ((test-op (test-op "foo/tests"))))`) и имена вроде `foo/tests` или `foo-test`. Зависимости вне checkout не инструментируются. Образ с покрытием компилирует в свой корень fasl, `$XDG_CACHE_HOME/common-lisp/cl-repo-coverage/<impl>/`, и перекомпилирует checkout при каждом запуске, так что в общем корне fasl инструментированных fasl не бывает.
+
+Смотреть стоит на выражения. Счёт строк в Lisp грубый: одна форма занимает много строк, поэтому литерал-таблица на 1070 строк, которую sb-cover не отметил, весит 1070 строк и 2 выражения. Некоторые top-level формы, которые выполняются только при загрузке (`defpackage`, литерал-таблица), sb-cover не отмечает.
+
+`--coverage-min N` завершает команду ошибкой, если общее покрытие выражений меньше N процентов (условие `coverage-below-minimum`, рестарт `continue`). `--coverage-html DIR` пишет HTML-отчёт sb-cover (`DIR/cover-index.html`), `--coverage-lcov FILE` — файл LCOV для Codecov, Coveralls или `genhtml`. Каждый из этих флагов включает покрытие. Отчёты пишутся и когда тесты падают.
+
+Покрытию нужен SBCL 2.6.0 или новее (`sb-cover:lcov-report`) и свежий тестовый образ. На другом Lisp, на более старом SBCL или с `CL_REPO_TEST_IN_PROCESS=1` команда сразу завершается с ошибкой «test --coverage is not supported here: …» (условие `coverage-unsupported`). В CI задайте `coverage: "true"` или `coverage-min` для `test-system.yml` ([ci.ru.md](ci.ru.md#покрытие)).
+
 ## Запуск Lisp
 
 `cl-repo run -- <команда…>` делает sync и запускает команду. Lisp (ros, sbcl, ccl, ecl, abcl) стартует с уже настроенным source registry; `CL_SOURCE_REGISTRY` не экспортируется. `cl-repo ros …` — краткая форма `cl-repo run -- ros …` (то же для остальных Lisp). Ведущие `--system NAME` / `--overlay NAME` относятся к cl-repo; всё остальное уходит в Lisp без изменений, включая `--help` и `ros run`. `cl-repo ros` запускает Roswell с `+Q`, без Quicklisp: система, которой нет в реестре проекта, не загружается, а не приходит из дистрибутива Quicklisp в Roswell. `-Q` среди аргументов снова включает Quicklisp.

@@ -7,7 +7,9 @@
 #       uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
 #
 # Optional inputs: system, os-json, extra-with, sbcl-version, client-version, ci-image,
-# sbcl-dynamic-space-mb (default 4096; macOS SBCL defaults to 1 GB).
+# sbcl-dynamic-space-mb (default 4096; macOS SBCL defaults to 1 GB),
+# coverage ("true": sb-cover summary + coverage-<os> artifact with
+# lcov.info and html/), coverage-min (percent; fails under it, implies coverage).
 # Optional secret: registry-token (a read:packages token for private GHCR
 # dependencies the job's GITHUB_TOKEN cannot read; README "Private packages").
 # Caller does not copy ci-install.lisp / ci-test.lisp.
@@ -56,6 +58,18 @@ on:
         required: false
         type: number
         default: 4096
+      coverage:
+        description: >-
+          "true" runs the tests with `cl-repo test --coverage`: a coverage
+          summary in the log, LCOV + HTML as the coverage-<os> artifact.
+        required: false
+        type: string
+        default: "false"
+      coverage-min:
+        description: Fail under this total expression coverage percent (implies coverage). Empty → none.
+        required: false
+        type: string
+        default: ""
       dep-cache:
         description: >-
           Cache installed systems + fasls between runs (cl-repository#136; a
@@ -161,6 +175,15 @@ jobs:
           phase: test
           system: ${{ inputs.system }}
           sbcl-dynamic-space-mb: ${{ inputs.sbcl-dynamic-space-mb }}
+          coverage: ${{ inputs.coverage }}
+          coverage-min: ${{ inputs.coverage-min }}
+
+      - uses: actions/upload-artifact@v6
+        if: always() && (inputs.coverage == 'true' || inputs.coverage-min != '')
+        with:
+          name: coverage-${{ runner.os }}
+          path: coverage/
+          if-no-files-found: ignore
 
       - uses: egao1980/cl-repository/.github/actions/dep-cache@main
         if: always() && steps.install.outcome == 'success'

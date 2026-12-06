@@ -31,6 +31,19 @@ macOS / Windows は job container 非対応なので VM 上でインストール
 
 **依存キャッシュ。** `test-system.yml` と `test-system-impl.yml` はインストール済みシステムを fasl ごとキャッシュします（[dep-cache](../.github/actions/dep-cache/README.md)）。完全一致のキーがないジョブは、同じ OS、アーキテクチャ、Lisp バージョン、ci-base イメージの最新キャッシュを復元します。同じ日、それ以前の日、それ以前のクライアントバージョンの順です。
 
+## カバレッジ
+
+```yaml
+jobs:
+  test:
+    uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+    with:
+      coverage: "true"      # ログに集計、coverage-<os> アーティファクト
+      coverage-min: "80"    # 任意: 合計の式カバレッジが 80% 未満なら失敗
+```
+
+テストのステップは `cl-repo test --coverage` を実行する（SBCL 2.6+、クライアント 0.28.0+）。各 OS がカバレッジの集計を出し、`coverage/lcov.info` と `coverage/html/` をアーティファクト `coverage-<os>`（Linux、macOS、Windows）としてアップロードする。`coverage-min` だけでもカバレッジが有効になる。自分のジョブでは `ci` アクションの test フェーズに `coverage` / `coverage-min` を渡す。詳細: [reference.ja.md](reference.ja.md#カバレッジ)。
+
 ## 他の処理系
 
 他の処理系（ECL / CCL / ABCL）は `test-system-impl.yml` を使います。同じ

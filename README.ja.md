@@ -103,6 +103,8 @@ jobs:
 
 この workflow は `cl-repo sync` と `cl-repo test` を実行します。`ci-install.lisp` / `ci-test.lisp` / `publish-checkout.lisp` を自分のリポジトリにコピーしないでください。CI の追加設定は `.asd` に書きます。ソースのみの公開は `publish-source.yml`、ネイティブパッケージは `publish-native-package.yml` です。他の処理系、独自ジョブ、macOS の振り分け: [docs/ci.ja.md](docs/ci.ja.md)。
 
+`cl-repo test --coverage`（SBCL 2.6+）はプロジェクト自身のコードの式、分岐、行のカバレッジを出します。`--coverage-min N` は N パーセント未満で失敗し、`--coverage-html` / `--coverage-lcov` はレポートを書きます。CI では `with: { coverage: "true" }`。詳細: [docs/reference.ja.md](docs/reference.ja.md#カバレッジ)。
+
 ### プライベートパッケージ
 
 `cl-repo` は認証情報が見つからない限り匿名で pull します。順番は `CL_REPO_REGISTRY_TOKEN`、GitHub Actions の `GITHUB_TOKEN`、`docker login` の `config.json` です。

@@ -103,6 +103,8 @@ jobs:
 
 The workflow runs `cl-repo sync` and `cl-repo test`. Do not copy `ci-install.lisp` / `ci-test.lisp` / `publish-checkout.lisp` into your repository; CI extras go in the `.asd`. Source-only publish uses `publish-source.yml`, native packages `publish-native-package.yml`. Other Lisps, composing your own jobs and macOS routing: [docs/ci.md](docs/ci.md).
 
+`cl-repo test --coverage` (SBCL 2.6+) prints expression, branch and line coverage of the project's own code; `--coverage-min N` fails under N percent, `--coverage-html` / `--coverage-lcov` write reports. In CI: `with: { coverage: "true" }`. Details: [docs/reference.md](docs/reference.md#coverage).
+
 ### Private packages
 
 `cl-repo` pulls anonymously unless it finds credentials: `CL_REPO_REGISTRY_TOKEN`, then `GITHUB_TOKEN` in GitHub Actions, then `docker login`'s `config.json`.

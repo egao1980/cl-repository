@@ -48,6 +48,18 @@ inputs:
     description: Publish namespace
     required: false
     default: "egao1980/cl-systems"
+  coverage:
+    description: >-
+      phase test: "true" runs `cl-repo test --coverage` (SBCL 2.6+): a summary
+      in the log, coverage/lcov.info and coverage/html/ in the project.
+    required: false
+    default: "false"
+  coverage-min:
+    description: >-
+      phase test: fail when the total expression coverage is under this percent.
+      Turns coverage on. Empty → no minimum.
+    required: false
+    default: ""
   sbcl-dynamic-space-mb:
     description: >-
       SBCL dynamic-space-size (MB) for the ros process. "0" or empty → SBCL
@@ -77,6 +89,8 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
         GITHUB_ACTOR: ${{ github.actor }}
         SBCL_DYNAMIC_SPACE_MB: ${{ inputs.sbcl-dynamic-space-mb }}
+        CL_REPO_COVERAGE: ${{ inputs.coverage }}
+        CL_REPO_COVERAGE_MIN: ${{ inputs.coverage-min }}
       run: |
         heap=""
         if [[ -n "${SBCL_DYNAMIC_SPACE_MB}" && "${SBCL_DYNAMIC_SPACE_MB}" != 0 ]]; then

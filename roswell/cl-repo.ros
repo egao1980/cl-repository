@@ -149,6 +149,8 @@ exec ros +Q -- $0 "$@"
   (:import-from :cl-repository-client/quickload #:add-registry)
   (:import-from :cl-repository-client/protected-systems
                 #:*protected-system-prefixes*)
+  (:import-from :cl-repository-client/coverage
+                #:coverage-request)
   (:import-from :cl-repository-client/config
                 #:load-merged-config #:generate-default-config)
   (:import-from :cl-repository-client/source-policy
@@ -190,6 +192,11 @@ exec ros +Q -- $0 "$@"
   (format t "~%Options:~%")
   (format t "  --locked              sync, test: install cl-repo.lock; fail if it is not current~%")
   (format t "  --no-lock             sync, test: resolve; neither read nor write cl-repo.lock~%")
+  (format t "  --coverage            test: compile the project's code with sb-cover (SBCL 2.6+),~%")
+  (format t "                        print expression, branch and line coverage per file and in total~%")
+  (format t "  --coverage-min <pct>  test: fail when the total expression coverage is under <pct>~%")
+  (format t "  --coverage-html <dir> test: write sb-cover's HTML report to <dir>~%")
+  (format t "  --coverage-lcov <file> test: write the LCOV tracefile to <file>~%")
   (format t "  --overlay [name]      publish only this overlay~%")
   (format t "  --os [--arch] [--lisp]  add-overlay key. A bare flag means this machine.~%")
   (format t "  --registry <url>      Registry URL (default: https://ghcr.io)~%")
@@ -225,7 +232,7 @@ exec ros +Q -- $0 "$@"
   (let ((cmd-args nil)
         (options nil)
         (boolean-flags '("quiet" "dry-run" "incremental" "remote" "force" "skip-catalog"
-                         "locked" "no-lock" "all-systems" "delete"))
+                         "locked" "no-lock" "all-systems" "delete" "coverage"))
         (optional-flags '("os" "arch" "lisp" "overlay"))
         (accumulate-flags '("protect" "lock" "with" "deny" "deny-from" "allow-from" "source")))
     (loop with i = 0
@@ -450,7 +457,11 @@ exec ros +Q -- $0 "$@"
              (cmd-test :directory (uiop:getcwd) :system (command-system cmd-args (getf opts :system))
                        :overlay (overlay-opt opts)
                        :locked (getf opts :locked)
-                       :lock (not (getf opts :no-lock))))
+                       :lock (not (getf opts :no-lock))
+                       :coverage (coverage-request :coverage (getf opts :coverage)
+                                                   :min (getf opts :coverage-min)
+                                                   :html (getf opts :coverage-html)
+                                                   :lcov (getf opts :coverage-lcov))))
 
             ((string-equal command "run")
              (unless cmd-args
