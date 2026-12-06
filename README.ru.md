@@ -103,6 +103,8 @@ jobs:
 
 Workflow вызывает `cl-repo sync` и `cl-repo test`. Не копируйте в свой репозиторий `ci-install.lisp` / `ci-test.lisp` / `publish-checkout.lisp`; настройки CI лежат в `.asd`. Публикация только исходников — `publish-source.yml`, нативных пакетов — `publish-native-package.yml`. Другие Lisp, свои job и маршрутизация macOS: [docs/ci.ru.md](docs/ci.ru.md).
 
+`cl-repo test --coverage` (SBCL 2.6+) печатает покрытие выражений, ветвлений и строк собственного кода проекта; `--coverage-min N` — ошибка, если меньше N процентов, `--coverage-html` / `--coverage-lcov` пишут отчёты. В CI: `with: { coverage: "true" }`. Подробности: [docs/reference.ru.md](docs/reference.ru.md#покрытие).
+
 ### Приватные пакеты
 
 `cl-repo` скачивает анонимно, пока не найдёт учётные данные: `CL_REPO_REGISTRY_TOKEN`, затем `GITHUB_TOKEN` в GitHub Actions, затем `config.json` от `docker login`.

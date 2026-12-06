@@ -218,6 +218,32 @@ The test image passes only when it exits 0 and has written a completion marker a
 
 A system with no test-op exits 0.
 
+### Coverage
+
+```sh
+cl-repo test --coverage
+cl-repo test --coverage-min 80 --coverage-html coverage/html --coverage-lcov coverage/lcov.info
+```
+
+`--coverage` compiles the project's own code with sb-cover and prints its coverage per file and in total: expressions (sb-cover's measure, as in its HTML report), branches, and lines (from the LCOV file):
+
+```
+; cl-repo: coverage
+  file                           expressions          branches             lines
+  src/codec.lisp                   82.0% (415/506)      78.1% (50/64)        81.1% (167/206)
+  src/cjk/big5-table.lisp           0.0% (0/2)             - (0/0)           0.0% (0/1070)
+  src/percent.lisp                 94.4% (337/357)      93.5% (43/46)        92.2% (94/102)
+  total                            79.0% (2666/3374)    73.0% (273/374)      16.8% (1184/7032)
+```
+
+The project's own code is every system in the checkout that the system under test or its test systems load. The test systems are not counted: the targets of the system's `test-op` (`:in-order-to ((test-op (test-op "foo/tests"))))`) and names such as `foo/tests` or `foo-test`. Dependencies outside the checkout are not instrumented. The coverage image compiles into its own fasl root, `$XDG_CACHE_HOME/common-lisp/cl-repo-coverage/<impl>/`, and compiles the checkout again on every run, so the shared fasl root never holds an instrumented fasl.
+
+Expressions are the number to read. A line count is rough in Lisp: one form spans many lines, so a 1070-line table literal sb-cover did not mark weighs 1070 lines and 2 expressions. sb-cover does not mark some top-level forms that only run at load time (a `defpackage`, a table literal).
+
+`--coverage-min N` fails the command when the total expression coverage is under N percent (condition `coverage-below-minimum`, restart `continue`). `--coverage-html DIR` writes sb-cover's HTML report (`DIR/cover-index.html`), `--coverage-lcov FILE` the LCOV tracefile, for Codecov, Coveralls or `genhtml`. Each of them turns coverage on. The reports are written when the suite fails too.
+
+Coverage needs SBCL 2.6.0 or newer (`sb-cover:lcov-report`) and the fresh test image. On another Lisp, an older SBCL or with `CL_REPO_TEST_IN_PROCESS=1` the command fails at once with "test --coverage is not supported here: …" (condition `coverage-unsupported`). In CI, set `coverage: "true"` or `coverage-min` on `test-system.yml` ([ci.md](ci.md#coverage)).
+
 ## Run a Lisp
 
 `cl-repo run -- <command…>` syncs, then runs the command. A Lisp (ros, sbcl, ccl, ecl, abcl) starts with the source registry already set; `CL_SOURCE_REGISTRY` is not exported. `cl-repo ros …` is short for `cl-repo run -- ros …`, and the same goes for the other Lisps. Leading `--system NAME` / `--overlay NAME` are cl-repo's; everything after goes to the Lisp unchanged, `--help` and `ros run` included. `cl-repo ros` starts Roswell with `+Q`, without Quicklisp: a system the project registry lacks fails to load instead of coming from Roswell's Quicklisp dist. A `-Q` among the arguments turns Quicklisp on again.

@@ -2,7 +2,8 @@
 ;;;; Env: CL_REPO_CI_PHASE, optional CL_REPO_SYSTEM / PKG_SYSTEM, CL_REPO_CI_WITH,
 ;;;;      CL_REPO_RUN_ARGV_FILE (phase run: NUL-separated argv, from action.yml),
 ;;;;      PKG_VERSION, PACKAGER_VERSION, OCI_NAMESPACE, OCI_REGISTRY,
-;;;;      GITHUB_TOKEN, GITHUB_ACTOR, GITHUB_ENV.
+;;;;      GITHUB_TOKEN, GITHUB_ACTOR, GITHUB_ENV,
+;;;;      CL_REPO_COVERAGE / CL_REPO_COVERAGE_MIN (phase test, #320).
 ;;;;
 ;;;; Load client FIRST (below), then this file's cl-repo: forms.
 ;;;; Packager / oci-client package-qualified symbols belong in publish.lisp
@@ -174,6 +175,22 @@
     (%maybe-load-hook "post-install")
     (format t "~&; ci: install phase done~%")))
 
+(defun %coverage-args ()
+  "(:coverage <plist>) for CMD-TEST when CL_REPO_COVERAGE is true or
+   CL_REPO_COVERAGE_MIN is set: LCOV in coverage/lcov.info, HTML in
+   coverage/html/. NIL otherwise. COVERAGE-REQUEST through FIND-SYMBOL: older
+   clients lack it (#320)."
+  (let ((on (member (string-downcase (%env "CL_REPO_COVERAGE" "")) '("true" "1" "yes")
+                    :test #'string=))
+        (min (%env "CL_REPO_COVERAGE_MIN")))
+    (when (or on min)
+      (let ((request (find-symbol "COVERAGE-REQUEST" :cl-repo)))
+        (unless request
+          (error "coverage needs cl-repository-client 0.28.0 or newer"))
+        (list :coverage (funcall request :coverage t :min min
+                                         :lcov "coverage/lcov.info"
+                                         :html "coverage/html/"))))))
+
 (defun %run-test ()
   (let ((system (%resolve-system)))
     (format t "~&; ci: test ~a~%" system)
@@ -188,8 +205,9 @@
           (lambda ()
             (%call-with-sync-extras
              (lambda ()
-               (cl-repo:cmd-test :directory (uiop:getcwd) :system system
-                                 :pre-test-file (and (probe-file hook) hook))))))))
+               (apply #'cl-repo:cmd-test :directory (uiop:getcwd) :system system
+                      :pre-test-file (and (probe-file hook) hook)
+                      (%coverage-args))))))))
       ((find-symbol "PREPARE-TEST" :cl-repo)
         (%ci-muffle
          (lambda ()

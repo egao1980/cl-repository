@@ -16,6 +16,7 @@
    :cl-repository-client/dep-satisfy
    :cl-repository-client/asd-rewrite
    :cl-repository-client/asd-version
+   :cl-repository-client/coverage
    :cl-repository-client/project
    :cl-repository-client/quickload
    :cl-repository-client/commands
