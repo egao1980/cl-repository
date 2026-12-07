@@ -21,8 +21,9 @@
 ;;; libraries it opened into the bundle, save the image with the system's
 ;;; :entry-point (roswell/bundle.lisp does the image side). The bundle is
 ;;; dist/<name>/: the executable, and lib/ with the libraries (on Windows they
-;;; sit next to the executable). Without native libraries the executable alone
-;;; is the program.
+;;; sit next to the executable): the ones the image opened, what they link
+;;; from outside the OS, and what the SBCL runtime links from outside the OS
+;;; (Homebrew zstd). Without any, the executable alone is the program.
 ;;;
 ;;; The .asd: ASDF's own :entry-point "pkg:fn" (and :build-pathname, whose
 ;;; file name names the executable). Extras in
@@ -127,6 +128,10 @@
                                   :output :interactive
                                   :error-output :interactive
                                   :input nil))))
+          ;; The runtime copy the image patched and saved from (#353).
+          (let ((runtime (merge-pathnames (format nil ".~a-runtime" (getf settings :name)) out-dir)))
+            (when (probe-file runtime)
+              (delete-file runtime)))
           (unless (and (zerop code) (probe-file exe))
             (error 'bundle-build-failed :system name :exit-code code)))
         (format stream "~&Bundled ~a: ~a~%" name (uiop:native-namestring exe))

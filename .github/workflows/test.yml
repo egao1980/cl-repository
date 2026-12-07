@@ -431,6 +431,108 @@ jobs:
           [[ "$out" == "Hello, Ada!" ]] || { echo "got: $out"; echo "::error::the bundled app template printed the wrong line"; exit 1; }
           echo "; bundles ran: snappy-tool, hello"
 
+      - name: cl-repo bundle runs a TLS app from a clean directory, store hidden (#351, #350, #352, #353)
+        shell: bash
+        run: |
+          # cl-stack-ssl + a TLS echo on 127.0.0.1, bundled by this checkout's
+          # client into a private store, then run from a copy with that store
+          # and the client tree moved away and a bare environment. It must
+          # reach the bundled OpenSSL 3 (not macOS's LibreSSL, #351), CFFI must
+          # name the bundled libssl (#350), an error exits 1 (#352) and the
+          # executable and lib/ link nothing outside the OS and the bundle (#353).
+          set -euo pipefail
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          exe=""; [[ "$RUNNER_OS" == Windows ]] && exe=".exe"
+          native() { if [[ "$RUNNER_OS" == Windows ]]; then cygpath -w "$1"; else echo "$1"; fi; }
+          work="$RUNNER_TEMP/bundle-tls"
+          store="$RUNNER_TEMP/bundle-tls-store"
+          mkdir -p "$work/tls-tool/src" "$work/certs" "$store"
+          MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" \
+            -keyout "$work/certs/key.pem" -out "$work/certs/cert.pem" 2>/dev/null
+          cd "$work/tls-tool"
+          cat > tls-tool.asd <<'ASD'
+          (defsystem "tls-tool" :depends-on ("cl-stack-ssl" "usocket" "bordeaux-threads")
+            :pathname "src" :components ((:file "main")) :entry-point "tls-tool:main")
+          ASD
+          cat > src/main.lisp <<'LISP'
+          (defpackage #:tls-tool (:use #:cl) (:export #:main))
+          (in-package #:tls-tool)
+          (defun echo-once (listener cert key)
+            (let* ((conn (usocket:socket-accept listener :element-type '(unsigned-byte 8)))
+                   (tls (cl+ssl:make-ssl-server-stream (usocket:socket-stream conn)
+                                                       :certificate cert :key key :external-format :utf-8)))
+              (unwind-protect (progn (write-line (format nil "echo: ~a" (read-line tls)) tls)
+                                     (force-output tls))
+                (close tls))))
+          (defun main ()
+            (when (equal (uiop:command-line-arguments) '("boom")) (error "boom from main"))
+            (destructuring-bind (cert key) (uiop:command-line-arguments)
+              (format t "OpenSSL: ~a~%libssl: ~a~%" (cffi:foreign-funcall "OpenSSL_version" :int 0 :string)
+                      (cffi:foreign-library-pathname 'cl+ssl::libssl))
+              (finish-output)
+              (let* ((listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t :element-type '(unsigned-byte 8)))
+                     (port (usocket:get-local-port listener))
+                     (server (bt:make-thread (lambda () (echo-once listener cert key)))))
+                (unwind-protect
+                     (let* ((conn (usocket:socket-connect "127.0.0.1" port :element-type '(unsigned-byte 8)))
+                            (tls (cl+ssl:make-ssl-client-stream (usocket:socket-stream conn)
+                                                                :verify nil :external-format :utf-8)))
+                       (write-line "ping" tls)
+                       (force-output tls)
+                       (let ((reply (read-line tls)))
+                         (format t "TLS round trip: ~a~%" reply)
+                         (close tls)
+                         (bt:join-thread server)
+                         (string= reply "echo: ping")))
+                  (usocket:socket-close listener)))))
+          LISP
+          XDG_DATA_HOME="$store" sh "$GITHUB_WORKSPACE/roswell/cl-repo" bundle > bundle.log 2>&1 \
+            || { tail -60 bundle.log; echo "::error::cl-repo bundle failed for the TLS app"; exit 1; }
+          grep -E "native librar|^;   |runtime links|Bundled" bundle.log
+          grep -qi "ssl" bundle.log || { echo "::error::no libssl in the bundle"; exit 1; }
+          clean="$RUNNER_TEMP/clean-tls"
+          rm -rf "$clean" && cp -R dist/tls-tool "$clean"
+          ls -la "$clean" "$clean/lib" 2>/dev/null || true
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            for f in "$clean/tls-tool" "$clean"/lib/*; do
+              bad="$(otool -L "$f" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/|@loader_path/|@executable_path/lib/)' || true)"
+              [[ -z "$bad" ]] || { otool -L "$f"; echo "::error::$(basename "$f") links outside the OS and the bundle: $bad"; exit 1; }
+            done
+          fi
+          # Hide every store the build could reach: the private one and the client tree.
+          dest="$(cd "$GITHUB_WORKSPACE" && cd "$CL_REPOSITORY_DEST" && pwd)"
+          mv "$store" "$store.hidden"
+          mv "$dest" "$dest.hidden"
+          trap 'mv "$store.hidden" "$store"; mv "$dest.hidden" "$dest"' EXIT
+          mkdir -p "$RUNNER_TEMP/empty-home"
+          run_clean() {
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              (cd "$RUNNER_TEMP/empty-home" && env -u CL_SOURCE_REGISTRY -u SBCL_HOME -u ROS_OPTS \
+                 PATH="/c/Windows/System32:/c/Windows" "$clean/tls-tool$exe" "$@")
+            else
+              (cd "$RUNNER_TEMP/empty-home" && env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP/empty-home" \
+                 "$clean/tls-tool$exe" "$@")
+            fi
+          }
+          code=0
+          run_clean "$(native "$work/certs/cert.pem")" "$(native "$work/certs/key.pem")" > run.out 2> run.err || code=$?
+          tr -d '\r' < run.out | tee run.log
+          [[ "$code" == 0 ]] || { tail -40 run.err; echo "::error::the bundled TLS app exited $code"; exit 1; }
+          grep -q "^OpenSSL: OpenSSL 3" run.log || { echo "::error::not the bundled OpenSSL 3"; exit 1; }
+          grep -q "TLS round trip: echo: ping" run.log || { echo "::error::no TLS round trip"; exit 1; }
+          libssl="$(sed -n 's/^libssl: //p' run.log)"
+          want="$(native "$clean" | tr '\\' '/')"
+          libssl="${libssl//\\//}"
+          case "${libssl,,}" in
+            "${want,,}"*) ;;
+            *) echo "::error::CFFI names $libssl, not the bundled libssl"; exit 1 ;;
+          esac
+          code=0
+          run_clean boom > /dev/null 2> boom.err || code=$?
+          [[ "$code" == 1 ]] || { tail -20 boom.err; echo "::error::an unhandled error exited $code, not 1"; exit 1; }
+          grep -q "boom from main" boom.err || { echo "::error::the error was not printed"; exit 1; }
+          echo "; TLS bundle ran from a clean directory, store hidden"
+
       - name: Provides links are seen as links (Windows junctions, #222)
         if: runner.os == 'Windows'
         shell: bash

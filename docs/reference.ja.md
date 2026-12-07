@@ -293,11 +293,13 @@ cl-repo bundle my-app --output out/ --compression
 
 プログラムはエントリポイントが戻ると終了します: 真なら 0、NIL なら 1。処理されないエラーは backtrace を出して 1 で終了します。コマンドラインは `(uiop:command-line-arguments)` で、SBCL ランタイムはそこからオプションを読みません。`cl-repo init --template app` はこの形のプロジェクトを作ります。
 
-イメージがインストールツリーや checkout から開いたネイティブライブラリ（asdf-native コンポーネント、CFFI）はバンドルにコピーされます: Linux と macOS では `dist/<name>/lib/`、Windows では実行ファイルの隣。起動時にはそこから、ビルドと同じ順で開きます。OS のライブラリ（`/usr/lib`、`/System`、`C:\Windows`）と名前だけで開いたものは、実行するマシン上のものを使います。別の場所で動かすには `dist/<name>/` ディレクトリごとコピーします。ネイティブライブラリがなければ実行ファイル一つがプログラムです。
+イメージがインストールツリーや checkout から開いたネイティブライブラリ（asdf-native コンポーネント、CFFI）はバンドルにコピーされます: Linux と macOS では `dist/<name>/lib/`、Windows では実行ファイルの隣。起動時にはそこから、保存したイメージで SBCL が開き直すのと同じ順（ビルドの順）で開きます。macOS では Security.framework がシステムの LibreSSL を読み込むため、バンドルの OpenSSL が先でなければなりません。OS のライブラリ（`/usr/lib`、`/System`、`C:\Windows`）と名前だけで開いたものは、実行するマシン上のものを使います。その後、コピーしたライブラリについての CFFI の記録はバンドルのファイルを指すので、自分を読み込み直すライブラリ（`cl+ssl:reload`）もバンドルのコピーを開きます。
+
+コピーしたライブラリが OS の外からリンクしているものも `lib/` に入ります。macOS ではリンクを `@loader_path/<file>` に書き換えます（`install_name_tool` のあと ad hoc の `codesign`）。Linux ではそのライブラリを、それを必要とするものより先に、バンドル内のパスで開きます。SBCL のランタイム自身が OS の外からリンクしているライブラリ（Homebrew の SBCL は Homebrew の `libzstd`）もコピーし、それを `lib/` から見つけるランタイムのコピーから実行ファイルを保存します（macOS: `@executable_path/lib/`、Linux: `patchelf` で `$ORIGIN/lib`、なければ警告）。別の場所で動かすには `dist/<name>/` ディレクトリごとコピーします。ネイティブライブラリがなければ実行ファイル一つがプログラムです。
 
 `--compression`（または `:compression t`）は SBCL が `:sb-core-compression` 付きでビルドされていればコアを圧縮します。そうでなければ警告を出し、圧縮しません。SBCL が必要です（ほかではコンディション `bundle-unsupported`）。`:entry-point` がなければ `bundle-no-entry-point`、ビルドの失敗は `bundle-build-failed`（いずれも `bundle-error`）。
 
-未対応: 起動時に保存されたパスから自分で再ロードするライブラリ（cl+ssl）、バンドル内の macOS ライブラリ間の `@rpath` リンク、アプリケーションパッケージ（`.app`、インストーラ）。
+未対応: アプリケーションパッケージ（`.app`、Windows GUI、AppImage、インストーラ）、CCL と ECL、Windows でバンドルの DLL がイメージの開いたもの以外に必要とする DLL、ライブラリの隣に置くネイティブのデータファイル。
 
 ## Lisp の実行
 
