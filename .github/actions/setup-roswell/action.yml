@@ -60,17 +60,14 @@ runs:
           C:\roswell
         key: ${{ runner.os }}-${{ runner.arch }}-setup-roswell-${{ inputs.roswell-version }}-sbcl-${{ inputs.install-sbcl }}-${{ inputs.sbcl-version }}
 
-    # macOS: Homebrew ros + PATH sbcl. Never ros install sbcl-bin here —
-    # cached ~/.roswell marks a pin "already installed" then ros use dies.
+    # macOS: Homebrew ros + PATH sbcl, each installed only when missing: an
+    # installed Roswell (HEAD on the self-hosted Mac) is kept (#357). Never
+    # ros install sbcl-bin here — cached ~/.roswell marks a pin "already
+    # installed" then ros use dies.
     - name: Install Roswell (macOS)
       if: runner.os == 'macOS'
       shell: bash
-      run: |
-        eval "$(brew shellenv)"
-        brew install roswell sbcl
-        # GITHUB_PATH prepends; echo brew last so it beats cached ~/.roswell/bin.
-        echo "$HOME/.roswell/bin" >> "$GITHUB_PATH"
-        echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+      run: bash "${GITHUB_ACTION_PATH}/macos-install.sh"
 
     - name: Install Roswell (Linux)
       if: runner.os == 'Linux'
@@ -115,14 +112,26 @@ runs:
     # PATH Homebrew sbcl is sbcl-bin/system. sbcl/system is a source build
     # and is not registered (roswell#416). Cached ~/.roswell makes
     # `ros use` report "unable to use" even after `ros setup`.
+    # A self-hosted Mac shares the user's ~/.roswell (Roswell ignores HOME):
+    # it only checks that the default Lisp is SBCL, and never rewrites the
+    # config (#357).
     - name: Use system SBCL (macOS)
       if: runner.os == 'macOS' && inputs.install-sbcl == 'true'
       shell: bash
+      env:
+        RUNNER_ENVIRONMENT: ${{ runner.environment }}
       run: |
         set -euo pipefail
         eval "$(brew shellenv)"
         command -v sbcl
         sbcl --version
+        if [[ "${RUNNER_ENVIRONMENT}" != github-hosted ]]; then
+          out="$(ros -e '(format t "~&ok ~A ~A~%" (lisp-implementation-type) (lisp-implementation-version))' -q)"
+          printf '%s\n' "${out}"
+          [[ "${out}" == *"ok SBCL "* ]] \
+            || { echo "::error::the default Roswell Lisp on this runner is not SBCL; set it outside CI"; exit 1; }
+          exit 0
+        fi
         rm -rf "${HOME}/.roswell/impls"
         mkdir -p "${HOME}/.roswell"
         ros lisp=sbcl-bin/system setup || true

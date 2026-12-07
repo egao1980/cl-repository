@@ -37,6 +37,19 @@ exec ros +Q -- $0 "$@"
                    parent))
                (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")
                (error "cl-repo: cannot find cl-repository-client. Install it or set CL_REPOSITORY_DEST."))))
+    ;; Run straight from an installed client (install.sh's
+    ;; <dest>/cl-oci-<ver>/, a setup-client tree) with no CL_REPOSITORY_DEST,
+    ;; as `ros -L ccl-bin +Q -- <dest>/cl-oci-<ver>/roswell/cl-repo.ros` does:
+    ;; the dependencies are the client's siblings, so the parent is the dest
+    ;; (#355). Set in the environment: the client and the images it starts
+    ;; read it there. A checkout (not named cl-oci-*) gets no default.
+    (unless (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")
+      (let* ((client (client-tree))
+             (name (car (last (pathname-directory client)))))
+        (when (and (stringp name) (uiop:string-prefix-p "cl-oci-" name))
+          (setf (uiop:getenv "CL_REPOSITORY_DEST")
+                (uiop:native-namestring
+                 (uiop:pathname-parent-directory-pathname (truename client)))))))
     ;; CL_REPOSITORY_CLIENT_DIR may name the client alone (setup-client exports
     ;; it so); its dependencies sit under CL_REPOSITORY_DEST.
     (let ((trees (remove-duplicates
