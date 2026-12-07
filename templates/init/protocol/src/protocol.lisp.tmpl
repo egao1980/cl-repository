@@ -1,0 +1,20 @@
+(in-package #:{{name}})
+
+;;; The protocol: generic functions every backend implements. Backends that
+;;; need other libraries live in their own systems ({{stem}}-backend-<name>),
+;;; each with its own repository.
+
+(defgeneric fetch (backend key)
+  (:documentation "The value stored under KEY in BACKEND. Signals
+{{STEM}}-NOT-FOUND when there is none; the USE-VALUE restart returns a value
+instead."))
+
+(defgeneric store (backend key value)
+  (:documentation "Store VALUE under KEY in BACKEND. Returns VALUE."))
+
+(defmethod fetch :around (backend key)
+  (declare (ignore backend key))
+  (restart-case (call-next-method)
+    (use-value (value)
+      :report "Return a value instead."
+      value)))

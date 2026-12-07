@@ -1,0 +1,27 @@
+(in-package #:{{name}})
+
+(defun greeting (name)
+  "A greeting for NAME."
+  (check-type name string)
+  (format nil "Hello, ~a!" name))
+
+(defun make-app ()
+  "The command line: {{name}} [--name NAME]."
+  (make-command
+   :name "{{name}}"
+   :description "{{description}}"
+   :options (list (make-option :name "name" :short #\n :long "name"
+                               :default "world" :help "who to greet" :key :name))
+   :handler (lambda (options free)
+              (declare (ignore free))
+              (let ((text (greeting (get-option options :name))))
+                (write-line text)
+                text))))
+
+(defun run-app (argv)
+  "Run the command line on ARGV, a list of strings. Returns the greeting."
+  (run (make-app) :argv argv))
+
+(defun main ()
+  "Entry point of the executable: run the command line, exit 0, 1 or 2."
+  (cli-protocol:main (make-app)))

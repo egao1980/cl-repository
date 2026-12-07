@@ -30,6 +30,15 @@ curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install
 
 ## Первые шаги
 
+Новый проект:
+
+```sh
+cl-repo init my-lib                  # ./my-lib/: .asd, тесты Rove, workflow для CI и публикации
+cd my-lib && cl-repo test            # проходит сразу после создания
+```
+
+`--template protocol` создаёт CLOS-протокол с бэкендом в памяти, `--template app` — программу командной строки. Подробности: [docs/reference.ru.md](docs/reference.ru.md#новые-проекты).
+
 В каталоге с `.asd`:
 
 ```sh

@@ -160,6 +160,7 @@ OpenSSL と libuv のパッケージにはまだ darwin/amd64 の overlay がな
 ## コマンド
 
 ```sh
+cl-repo init my-lib --template library
 cl-repo sync [system]
 cl-repo test [system]
 cl-repo run -- sbcl --script tool.lisp
@@ -179,6 +180,33 @@ cl-repo prune
 `sync`、`test`、`grovel` はシステムを位置引数か `--system NAME` で受け取る。`.asd` が複数あるディレクトリで `cl-repo test cl-oci-client` を実行すると、そのシステムだけを sync してテストする。
 
 `install` は名前、`name:version`、完全な参照を受け取る。`name:latest`（大文字小文字を問わない `latest`、Lisp からは `:latest`）は、名前だけの指定と同じく、システム名アンカーをたどってそれが指すリリースを選ぶ。`info` はリリースの image index を表示する。システム名アンカー（`cl-repo info cffi-toolchain:latest`）では、アンカーのシステム名、`alias-for`、バージョンを表示し、続けてそのリリースを表示する。
+
+## 新しいプロジェクト
+
+```sh
+cl-repo init my-lib                       # ./my-lib/
+cl-repo init kv-protocol --template protocol
+cl-repo init hello --template app --author "Ada" --description "Says hello"
+cl-repo init                              # ここに。ディレクトリ名がプロジェクト名
+```
+
+`init` は first-party の形でプロジェクトを書き、作成直後から `cl-repo test` が通ります:
+
+- `<name>.asd`: `:version "0.1.0"`、`:author`、`:license`、`:description`、`:depends-on`、Rove の `<name>/tests` と `test-op` のリンク。`:sources` はなし（`:oci` が既定）、overlay が必要になるまで `:cl-repo` プロパティもなし（`cl-repo add-overlay`）。
+- `src/`、`tests/`（Rove）、`README.md`、`LICENSE`（MIT）、`.gitignore`（`cl-repo.lock`、`.cl-repository/`、fasl）、`.gitattributes`（`.lisp` / `.asd` / `.ros` は LF）。
+- `.github/workflows/test.yml`（`test-system.yml`: Linux、macOS、Windows）と `publish-checkout.yml`（`publish-source.yml`、手動実行）。
+
+テンプレート:
+
+| `--template` | 書くもの |
+|--------------|----------|
+| `library`（既定） | 関数一つとそのテストを持つパッケージ |
+| `protocol` | 総称関数、`use-value` リスタート付きの基底コンディション、インメモリの参照 backend。`kv-protocol` ならコンディションは `kv-error`、`kv-not-found` |
+| `app` | `cli-protocol` + `cli-backend-clingon` のコマンドライン、`:entry-point "<name>:main"` |
+
+オプション: `--dir <path>`（`./<name>/` の代わりにそこへ書く）、`--author`（既定: `git config user.name`）、`--description`、`--license`（既定 `MIT`。`LICENSE` ファイルは MIT のときだけ）。
+
+名前は ASDF のシステム名: 小文字、数字、`. _ + -`。既存のディレクトリ（新しい clone）では `README.md` と `LICENSE` はそのまま、`.gitignore` / `.gitattributes` には足りない行が追加されます。テンプレートが書くほかのファイルがすでにあると、`init` はそれを列挙して何も書きません（コンディション `project-file-exists`、`init-error` の一種）。
 
 ## プロジェクト
 

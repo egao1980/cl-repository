@@ -21,4 +21,5 @@
    :cl-repository-client/quickload
    :cl-repository-client/commands
    :cl-repository-client/sync-lock
-   :cl-repository-client/prune))
+   :cl-repository-client/prune
+   :cl-repository-client/scaffold))

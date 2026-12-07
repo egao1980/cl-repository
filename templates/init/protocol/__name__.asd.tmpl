@@ -1,0 +1,23 @@
+(defsystem "{{name}}"
+  :version "0.1.0"
+  :description "{{description}}"
+  :author "{{author}}"
+  :license "{{license}}"
+  :depends-on ()
+  :pathname "src"
+  :serial t
+  :components ((:file "package")
+               (:file "conditions")
+               (:file "protocol")
+               (:file "memory"))
+  :in-order-to ((test-op (test-op "{{name}}/tests"))))
+
+(defsystem "{{name}}/tests"
+  :depends-on ("{{name}}" "rove")
+  :pathname "tests"
+  :serial t
+  :components ((:file "package")
+               (:file "main"))
+  :perform (test-op (o c)
+             (unless (symbol-call :rove :run c)
+               (error "Tests failed: ~A" (component-name c)))))

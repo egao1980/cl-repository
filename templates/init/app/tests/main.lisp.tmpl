@@ -1,0 +1,14 @@
+(in-package #:{{name}}/tests)
+
+(defun run-quietly (argv)
+  "RUN-APP on ARGV with the greeting it prints dropped."
+  (let ((*standard-output* (make-broadcast-stream)))
+    (run-app argv)))
+
+(deftest greeting-test
+  (ok (string= "Hello, Ada!" (greeting "Ada")))
+  (ok (signals (greeting 42) 'type-error)))
+
+(deftest command-line-test
+  (ok (string= "Hello, Ada!" (run-quietly '("--name" "Ada"))))
+  (ok (string= "Hello, world!" (run-quietly '()))))

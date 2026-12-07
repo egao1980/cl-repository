@@ -369,6 +369,33 @@ jobs:
             exit 1
           fi
 
+      - name: cl-repo init projects pass cl-repo test as created (#322)
+        shell: bash
+        run: |
+          # Each template, written and tested by this checkout's client.
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          work="$RUNNER_TEMP/init-322"
+          mkdir -p "$work" && cd "$work"
+          for t in library:demo-lib protocol:demo-protocol app:demo-app; do
+            template="${t%%:*}" name="${t#*:}"
+            sh "$GITHUB_WORKSPACE/roswell/cl-repo" init "$name" --template "$template" --author "CI" \
+              || { echo "::error::cl-repo init $name --template $template failed"; exit 1; }
+            for f in "$name/$name.asd" "$name/.github/workflows/test.yml" \
+                     "$name/.github/workflows/publish-checkout.yml" "$name/.gitignore"; do
+              [[ -f "$f" ]] || { echo "::error::init $template: no $f"; exit 1; }
+            done
+            (cd "$name" && sh "$GITHUB_WORKSPACE/roswell/cl-repo" test > test.log 2>&1) \
+              || { tail -60 "$name/test.log"; echo "::error::cl-repo test failed in a new $template project"; exit 1; }
+            grep -q "passed" "$name/test.log" \
+              || { tail -30 "$name/test.log"; echo "::error::no Rove summary for $template"; exit 1; }
+            echo "; $template: cl-repo test passed"
+          done
+          # A second init over an existing project writes nothing and fails.
+          if sh "$GITHUB_WORKSPACE/roswell/cl-repo" init demo-lib 2> again.err; then
+            echo "::error::init over an existing project succeeded"; exit 1
+          fi
+          grep -q "nothing written" again.err || { cat again.err; exit 1; }
+
       - name: Provides links are seen as links (Windows junctions, #222)
         if: runner.os == 'Windows'
         shell: bash

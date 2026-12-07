@@ -1,0 +1,27 @@
+# {{name}}
+
+{{description}}
+
+A command-line program on
+[cli-protocol](https://github.com/egao1980/cli-protocol) (clingon backend).
+`{{name}}:main` is the entry point (`:entry-point` in the `.asd`).
+
+```sh
+cl-repo run -- ros -e '(asdf:load-system "{{name}}")' -e '({{name}}:run-app (list "--name" "Ada"))'
+```
+
+## Develop
+
+```sh
+cl-repo test                  # install the dependencies, run the Rove suite
+cl-repo version --bump minor  # bump the .asd :version
+```
+
+## Publish
+
+`.github/workflows/test.yml` runs the suite on Linux, macOS and Windows.
+After a merge to `main`, publish the source package:
+
+```sh
+gh workflow run publish-checkout.yml
+```

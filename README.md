@@ -30,6 +30,15 @@ This puts the client in `~/.cl-repository-client` and the command in `~/.local/b
 
 ## Getting started
 
+A new project:
+
+```sh
+cl-repo init my-lib                  # ./my-lib/: .asd, Rove tests, CI and publish workflows
+cd my-lib && cl-repo test            # passes as created
+```
+
+`--template protocol` makes a CLOS protocol with an in-memory backend, `--template app` a command-line program. Details: [docs/reference.md](docs/reference.md#new-projects).
+
 In a directory with a `.asd`:
 
 ```sh
