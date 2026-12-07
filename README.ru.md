@@ -105,6 +105,8 @@ Workflow вызывает `cl-repo sync` и `cl-repo test`. Не копируй�
 
 `cl-repo test --coverage` (SBCL 2.6+) печатает покрытие выражений, ветвлений и строк собственного кода проекта; `--coverage-min N` — ошибка, если меньше N процентов, `--coverage-html` / `--coverage-lcov` пишут отчёты. В CI: `with: { coverage: "true" }`. Подробности: [docs/reference.ru.md](docs/reference.ru.md#покрытие).
 
+Тестам, которые сверяются с эталоном на Python (`uv run --with psutil …`), нужен uv на раннере: `with: { uv: "true" }`.
+
 ### Приватные пакеты
 
 `cl-repo` скачивает анонимно, пока не найдёт учётные данные: `CL_REPO_REGISTRY_TOKEN`, затем `GITHUB_TOKEN` в GitHub Actions, затем `config.json` от `docker login`.

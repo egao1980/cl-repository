@@ -105,6 +105,8 @@ jobs:
 
 `cl-repo test --coverage`（SBCL 2.6+）はプロジェクト自身のコードの式、分岐、行のカバレッジを出します。`--coverage-min N` は N パーセント未満で失敗し、`--coverage-html` / `--coverage-lcov` はレポートを書きます。CI では `with: { coverage: "true" }`。詳細: [docs/reference.ja.md](docs/reference.ja.md#カバレッジ)。
 
+Python の参照実装と比べるテスト（`uv run --with psutil …`）にはランナー上の uv が必要です: `with: { uv: "true" }`。
+
 ### プライベートパッケージ
 
 `cl-repo` は認証情報が見つからない限り匿名で pull します。順番は `CL_REPO_REGISTRY_TOKEN`、GitHub Actions の `GITHUB_TOKEN`、`docker login` の `config.json` です。
