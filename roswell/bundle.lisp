@@ -135,11 +135,20 @@
 (defvar *copied* '()
   "Files copied into the bundle: (truename-string . bundled file name).")
 
+(defvar *linked* '()
+  "Files whose macOS links LINK-MACOS has handled.")
+
 (defun copy-into (source lib-dir &optional (name (file-namestring source)))
   "Copy SOURCE into LIB-DIR as NAME unless the same file is there already.
    Returns the bundled file name."
   (let* ((true (uiop:native-namestring (truename source)))
-         (known (cdr (assoc true *copied* :test #'string=))))
+         (known (or (cdr (assoc true *copied* :test #'string=))
+                    ;; already in the bundle: a bundled library's $ORIGIN
+                    ;; or @loader_path dependency resolves to its neighbour
+                    (and (probe-file lib-dir)
+                         (equal (uiop:pathname-directory-pathname (truename source))
+                                (truename lib-dir))
+                         (file-namestring (truename source))))))
     (or known
         (let ((target (merge-pathnames name lib-dir)))
           (ensure-directories-exist target)
@@ -162,6 +171,9 @@
   "Copy FILE's non-OS dependencies (found from FROM-DIR, the directory of its
    original) into LIB-DIR and point FILE at them as PREFIX<name>; each copied
    dependency gets the same treatment. Ad hoc signs what changed."
+  (when (member (uiop:native-namestring file) *linked* :test #'string=)
+    (return-from link-macos))
+  (push (uiop:native-namestring file) *linked*)
   (let ((otool (tool "otool")) (int (tool "install_name_tool")) (codesign (tool "codesign")))
     (unless (and otool int)
       (warn "cl-repo bundle: no otool/install_name_tool (Xcode command line tools); links of ~a stay as built"
@@ -176,14 +188,11 @@
         (unless (equal dep id)
           (let ((source (macos-dependency-source dep from-dir)))
             (when (and source (not (os-library-p (uiop:native-namestring source))))
-              (let* ((new? (not (assoc (uiop:native-namestring (truename source)) *copied*
-                                       :test #'string=)))
-                     (name (copy-into source lib-dir (file-namestring (uiop:parse-native-namestring dep))))
+              (let* ((name (copy-into source lib-dir (file-namestring (uiop:parse-native-namestring dep))))
                      (want (concatenate 'string "@loader_path/" name)))
-                (when new?
-                  (link-macos (merge-pathnames name lib-dir)
-                              (uiop:pathname-directory-pathname (truename source))
-                              lib-dir "@loader_path/"))
+                (link-macos (merge-pathnames name lib-dir)
+                            (uiop:pathname-directory-pathname (truename source))
+                            lib-dir "@loader_path/")
                 (let ((want (if (string= prefix "@loader_path/") want (concatenate 'string prefix name))))
                   (unless (string= dep want)
                     (push (list "-change" dep want) changes))))))))
@@ -212,11 +221,11 @@
     (loop while queue
           do (let* ((name (pop queue))
                     (deps (loop for (soname . path) in (linux-dependencies (merge-pathnames name lib-dir))
-                                for new? = (not (assoc (uiop:native-namestring (truename path)) *copied*
-                                                       :test #'string=))
-                                for bundled = (copy-into path lib-dir soname)
-                                when new? do (push bundled queue)
-                                collect bundled)))
+                                collect (copy-into path lib-dir soname))))
+               (dolist (d deps)
+                 (unless (or (assoc d needs :test #'string=) (string= d name)
+                             (member d queue :test #'string=))
+                   (push d queue)))
                (push (cons name deps) needs)))
     needs))
 
@@ -382,7 +391,7 @@
          (lib-dir (merge-pathnames (library-directory-name)
                                    (uiop:pathname-directory-pathname output)))
          (function (uiop:ensure-function entry-point)))
-    (setf *copied* '() *patched-runtime* nil)
+    (setf *copied* '() *linked* '() *patched-runtime* nil)
     (let ((copied (bundle-libraries lib-dir))
           (runtime (bundle-runtime-dependencies lib-dir output)))
       (format t "~&; cl-repo: ~D native librar~:@P bundled~{~%;   ~a~}~%"
