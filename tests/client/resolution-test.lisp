@@ -371,6 +371,70 @@
              (ok (= 2 calls) "not cached outside one")))
       (setf (fdefinition sym) orig))))
 
+(deftest tag-listing-reads-every-page
+  "A package with more than one page of tags (GHCR: 100 a page) resolves to
+   the newest tag on any page (#360)."
+  (let* ((sym 'cl-oci-client/registry:registry-request)
+         (orig (fdefinition sym))
+         (page1 (format nil "{\"name\":\"ns/x\",\"tags\":[~{\"0.~d.0\"~^,~}]}"
+                        (loop for i from 1 to 100 collect i)))
+         (page2 "{\"name\":\"ns/x\",\"tags\":[\"0.101.0\",\"0.102.0\"]}"))
+    (unwind-protect
+         (progn
+           (setf (fdefinition sym)
+                 (lambda (registry method path &rest keys)
+                   (declare (ignore registry method keys))
+                   (let ((h (make-hash-table :test #'equal)))
+                     (cond ((string= path "/v2/ns/x/tags/list")
+                            (setf (gethash "link" h)
+                                  "</v2/ns/x/tags/list?last=0.100.0&n=0>; rel=\"next\"")
+                            (values (babel:string-to-octets page1) 200 h))
+                           ((string= path "/v2/ns/x/tags/list?last=0.100.0&n=0")
+                            (values (babel:string-to-octets page2) 200 h))
+                           (t (error "unexpected request ~a" path))))))
+           (let ((tags (list-tags/retry (make-registry "https://fake.test") "ns/x")))
+             (ok (= 102 (length tags)))
+             (ok (equal "0.102.0"
+                        (first (cl-repository-client/constraint-builder::newest-first tags))))))
+      (setf (fdefinition sym) orig))))
+
+(deftest prefetch-leaves-a-paged-tag-list-to-list-tags
+  "The batch prefetch reads one page only; a first page with a next link is
+   not cached as the whole list (#360)."
+  (let* ((batch 'cl-oci-client/registry:registry-request-batch)
+         (one 'cl-oci-client/registry:registry-request)
+         (orig-batch (fdefinition batch))
+         (orig-one (fdefinition one)))
+    (flet ((answer (body &optional link)
+             (let ((h (make-hash-table :test #'equal)))
+               (when link (setf (gethash "link" h) link))
+               (list (babel:string-to-octets body) 200 h))))
+      (unwind-protect
+           (progn
+             (setf (fdefinition batch)
+                   (lambda (requests &rest keys)
+                     (declare (ignore keys))
+                     (mapcar (lambda (r)
+                               (declare (ignore r))
+                               (answer "{\"tags\":[\"1.0\"]}"
+                                       "</v2/ns/x/tags/list?last=1.0>; rel=\"next\""))
+                             requests)))
+             (setf (fdefinition one)
+                   (lambda (registry method path &rest keys)
+                     (declare (ignore registry method keys))
+                     (values-list
+                      (if (string= path "/v2/ns/x/tags/list")
+                          (answer "{\"tags\":[\"1.0\"]}"
+                                  "</v2/ns/x/tags/list?last=1.0>; rel=\"next\"")
+                          (answer "{\"tags\":[\"2.0\"]}")))))
+             (with-resolution-cache ()
+               (cl-repository-client/constraint-builder::prefetch-tag-lists
+                (list (cons "x" *registries*)))
+               (ok (equal '("1.0" "2.0")
+                          (list-tags/retry (make-registry "https://fake.test") "ns/x")))))
+        (setf (fdefinition batch) orig-batch
+              (fdefinition one) orig-one)))))
+
 ;;; Configs on disk
 
 (deftest stored-configs-are-keyed-by-tag-and-digest

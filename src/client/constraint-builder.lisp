@@ -6,7 +6,9 @@
   (:import-from :cl-oci-client/pull #:pull-manifest #:pull-manifest-raw #:pull-blob
                 #:head-manifest #:parse-manifest-body #:*default-accept*
                 #:remember-pull)
-  (:import-from :cl-oci-client/content-discovery #:list-tags #:parse-tag-list)
+  (:import-from :cl-oci-client/content-discovery
+                #:list-tags-paginated #:parse-tag-list #:next-link-path)
+  (:import-from :cl-oci-client/http #:response-header-value)
   (:import-from :cl-oci-client/conditions #:registry-error #:registry-error-status
                 #:registry-transport-error #:registry-unreachable #:credentials-rejected)
   (:import-from :cl-oci-client/http #:ensure-http-backend)
@@ -186,8 +188,8 @@
            (when (< attempt attempts) (sleep attempt))))
 
 (defun list-tags/retry (registry repo &key (attempts *tag-list-attempts*)
-                                 (lister #'list-tags))
-  "LIST-TAGS with retries of failed answers (linear backoff 1s, 2s, ...).
+                                 (lister #'list-tags-paginated))
+  "LIST-TAGS-PAGINATED (every page of tags, #360) with retries of failed answers (linear backoff 1s, 2s, ...).
    HTTP 404 (unknown repo) is final and yields NIL silently. HTTP 401/403 is
    final too (ghcr answers an anonymous pull of an unknown repo with 403 at
    the token endpoint — one per sb-posix/uiop-style builtin) and is logged
@@ -199,7 +201,7 @@
    (#120, #132). LISTER is the tag-listing function (tests inject a stub).
    Inside WITH-RESOLUTION-CACHE, a listing that returned normally is kept for
    the rest of the operation: sync asks again for each package it installs."
-  (if (and *resolution-cache* (eq lister #'list-tags))
+  (if (and *resolution-cache* (eq lister #'list-tags-paginated))
       (let ((key (cons (cl-oci-client/registry:registry-url registry) repo)))
         (multiple-value-bind (tags found) (cache-get #'resolution-cache-tags key)
           (if found
@@ -364,7 +366,8 @@
   "JOBS: ((name . registries) ...). Lists the tags of every (registry,
    repository) not yet in the operation's cache in one batch and caches the
    answers LIST-TAGS/RETRY would have given: the tags, or NIL for a
-   repository the registry does not have."
+   repository the registry does not have. A first page with a next link is
+   not cached: LIST-TAGS/RETRY reads every page."
   (let ((todo nil))
     (loop for (name . regs) in jobs
           do (dolist (entry regs)
@@ -381,6 +384,9 @@
                                            (format nil "/v2/~a/tags/list" (cdr key))))
                                    todo))
             do (cond
+                 ;; one page of several: LIST-TAGS/RETRY reads them all (#360)
+                 ((and (consp answer)
+                       (next-link-path (response-header-value (third answer) "link"))))
                  ((consp answer)
                   (let ((tags (ignore-errors (parse-tag-list (first answer)))))
                     (when (listp tags)
