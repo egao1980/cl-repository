@@ -105,6 +105,8 @@ The workflow runs `cl-repo sync` and `cl-repo test`. Do not copy `ci-install.lis
 
 `cl-repo test --coverage` (SBCL 2.6+) prints expression, branch and line coverage of the project's own code; `--coverage-min N` fails under N percent, `--coverage-html` / `--coverage-lcov` write reports. In CI: `with: { coverage: "true" }`. Details: [docs/reference.md](docs/reference.md#coverage).
 
+Tests that compare with a Python reference (`uv run --with psutil …`) need uv on the runner: `with: { uv: "true" }`.
+
 ### Private packages
 
 `cl-repo` pulls anonymously unless it finds credentials: `CL_REPO_REGISTRY_TOKEN`, then `GITHUB_TOKEN` in GitHub Actions, then `docker login`'s `config.json`.

@@ -9,7 +9,8 @@
 # Optional inputs: system, os-json, extra-with, sbcl-version, client-version, ci-image,
 # sbcl-dynamic-space-mb (default 4096; macOS SBCL defaults to 1 GB),
 # coverage ("true": sb-cover summary + coverage-<os> artifact with
-# lcov.info and html/), coverage-min (percent; fails under it, implies coverage).
+# lcov.info and html/), coverage-min (percent; fails under it, implies coverage),
+# uv ("true": uv on PATH for tests that run Python reference tools).
 # Optional secret: registry-token (a read:packages token for private GHCR
 # dependencies the job's GITHUB_TOKEN cannot read; README "Private packages").
 # Caller does not copy ci-install.lisp / ci-test.lisp.
@@ -70,6 +71,13 @@ on:
         required: false
         type: string
         default: ""
+      uv:
+        description: >-
+          "true" puts uv on PATH (astral-sh/setup-uv) for tests that compare
+          with a Python reference through `uv run --with <pkg>`.
+        required: false
+        type: string
+        default: "false"
       dep-cache:
         description: >-
           Cache installed systems + fasls between runs (cl-repository#136; a
@@ -148,6 +156,9 @@ jobs:
           git config --global core.eol lf
 
       - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        if: inputs.uv == 'true'
 
       # uses: cannot interpolate inputs/github — GH parse-time restriction.
       - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
