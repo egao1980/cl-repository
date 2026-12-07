@@ -161,6 +161,7 @@ CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V CL_R
 
 ```sh
 cl-repo init my-lib --template library
+cl-repo bundle [system]
 cl-repo sync [system]
 cl-repo test [system]
 cl-repo run -- sbcl --script tool.lisp
@@ -271,6 +272,32 @@ cl-repo test --coverage-min 80 --coverage-html coverage/html --coverage-lcov cov
 `--coverage-min N` завершает команду ошибкой, если общее покрытие выражений меньше N процентов (условие `coverage-below-minimum`, рестарт `continue`). `--coverage-html DIR` пишет HTML-отчёт sb-cover (`DIR/cover-index.html`), `--coverage-lcov FILE` — файл LCOV для Codecov, Coveralls или `genhtml`. Каждый из этих флагов включает покрытие. Отчёты пишутся и когда тесты падают.
 
 Покрытию нужен SBCL 2.6.0 или новее (`sb-cover:lcov-report`) и свежий тестовый образ. На другом Lisp, на более старом SBCL или с `CL_REPO_TEST_IN_PROCESS=1` команда сразу завершается с ошибкой «test --coverage is not supported here: …» (условие `coverage-unsupported`). В CI задайте `coverage: "true"` или `coverage-min` для `test-system.yml` ([ci.ru.md](ci.ru.md#покрытие)).
+
+## Сборка исполняемого файла
+
+```sh
+cl-repo bundle                    # dist/<name>/<name>
+cl-repo bundle my-app --output out/ --compression
+```
+
+`bundle` делает sync (из `cl-repo.lock`, если он актуален), загружает систему в свежем образе SBCL и сохраняет его как исполняемый файл, который вызывает точку входа системы. В `.asd` она задаётся собственными слотами ASDF:
+
+```lisp
+(defsystem "hello"
+  :depends-on ("cli-protocol" "cli-backend-clingon")
+  :build-pathname "bin/hello"      ; имя файла задаёт имя программы (по умолчанию — имя системы)
+  :entry-point "hello:main"
+  ;; необязательно, перекрывает то, что выше
+  :properties (:cl-repo (:bundle (:name "hello" :compression t))))
+```
+
+Программа завершается, когда точка входа вернула значение: 0 для истинного результата, 1 для NIL. Необработанная ошибка печатает backtrace и даёт код 1. Командная строка — `(uiop:command-line-arguments)`; рантайм SBCL опции из неё не читает. `cl-repo init --template app` создаёт такой проект.
+
+Нативные библиотеки, которые образ открыл из дерева установки или из checkout (компоненты asdf-native, CFFI), копируются в сборку: `dist/<name>/lib/` на Linux и macOS, рядом с исполняемым файлом на Windows. При старте программа открывает их оттуда в том же порядке, что и при сборке; библиотеки ОС (`/usr/lib`, `/System`, `C:\Windows`) и открытые по одному имени берутся там, где они есть на целевой машине. Чтобы запустить программу в другом месте, копируйте весь каталог `dist/<name>/`; без нативных библиотек программа — это один исполняемый файл.
+
+`--compression` (или `:compression t`) сжимает ядро, если SBCL собран с `:sb-core-compression`; иначе — предупреждение, и файл не сжимается. Нужен SBCL (иначе условие `bundle-unsupported`). Без `:entry-point` — `bundle-no-entry-point`, неудачная сборка — `bundle-build-failed` (все — `bundle-error`).
+
+Пока не поддерживается: библиотеки, которые при старте сами перезагружаются по сохранённому пути (cl+ssl), связи `@rpath` между библиотеками macOS в сборке, пакеты приложений (`.app`, установщики).
 
 ## Запуск Lisp
 

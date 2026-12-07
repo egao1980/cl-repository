@@ -396,6 +396,41 @@ jobs:
           fi
           grep -q "nothing written" again.err || { cat again.err; exit 1; }
 
+      - name: cl-repo bundle runs from a clean directory (#321)
+        shell: bash
+        run: |
+          # An app with one native dependency (cl-stack-snappy), and the init
+          # app template, bundled by this checkout's client and run from a
+          # copy of dist/<name>/ elsewhere.
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          exe=""; [[ "$RUNNER_OS" == Windows ]] && exe=".exe"
+          work="$RUNNER_TEMP/bundle-321"
+          mkdir -p "$work/snappy-tool/src" && cd "$work/snappy-tool"
+          printf '%s\n' '(defsystem "snappy-tool" :depends-on ("cl-stack-snappy")' \
+            '  :pathname "src" :components ((:file "main")) :entry-point "snappy-tool:main")' > snappy-tool.asd
+          printf '%s\n' '(defpackage #:snappy-tool (:use #:cl) (:export #:main))' \
+            '(in-package #:snappy-tool)' \
+            '(defun main ()' \
+            '  (let* ((data (map (quote (vector (unsigned-byte 8))) (function char-code) "hello hello hello hello"))' \
+            '         (back (cl-stack-snappy:decompress (cl-stack-snappy:compress data))))' \
+            '    (format t "snappy round trip ~:[failed~;ok~]~%" (equalp data back))' \
+            '    (equalp data back)))' > src/main.lisp
+          sh "$GITHUB_WORKSPACE/roswell/cl-repo" bundle > bundle.log 2>&1 \
+            || { tail -60 bundle.log; echo "::error::cl-repo bundle failed"; exit 1; }
+          grep -E "native librar|Bundled" bundle.log
+          clean="$RUNNER_TEMP/clean-321"
+          rm -rf "$clean" && cp -R dist/snappy-tool "$clean"
+          ls -la "$clean" "$clean/lib" 2>/dev/null || true
+          (cd "$RUNNER_TEMP" && "$clean/snappy-tool$exe") | tee run.log
+          grep -q "round trip ok" run.log || { echo "::error::the bundled app did not run"; exit 1; }
+          cd "$work"
+          sh "$GITHUB_WORKSPACE/roswell/cl-repo" init hello --template app --author CI > /dev/null
+          (cd hello && sh "$GITHUB_WORKSPACE/roswell/cl-repo" bundle > bundle.log 2>&1) \
+            || { tail -60 hello/bundle.log; echo "::error::cl-repo bundle failed for the app template"; exit 1; }
+          out="$(cd "$RUNNER_TEMP" && "$work/hello/dist/hello/hello$exe" --name Ada | tr -d '\r')"
+          [[ "$out" == "Hello, Ada!" ]] || { echo "got: $out"; echo "::error::the bundled app template printed the wrong line"; exit 1; }
+          echo "; bundles ran: snappy-tool, hello"
+
       - name: Provides links are seen as links (Windows junctions, #222)
         if: runner.os == 'Windows'
         shell: bash

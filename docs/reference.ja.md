@@ -161,6 +161,7 @@ OpenSSL と libuv のパッケージにはまだ darwin/amd64 の overlay がな
 
 ```sh
 cl-repo init my-lib --template library
+cl-repo bundle [system]
 cl-repo sync [system]
 cl-repo test [system]
 cl-repo run -- sbcl --script tool.lisp
@@ -271,6 +272,32 @@ cl-repo test --coverage-min 80 --coverage-html coverage/html --coverage-lcov cov
 `--coverage-min N` は合計の式カバレッジが N パーセント未満ならコマンドを失敗させる（コンディション `coverage-below-minimum`、リスタート `continue`）。`--coverage-html DIR` は sb-cover の HTML レポート（`DIR/cover-index.html`）を、`--coverage-lcov FILE` は Codecov、Coveralls、`genhtml` 用の LCOV ファイルを書く。どれを付けてもカバレッジが有効になる。テストが失敗してもレポートは書かれる。
 
 カバレッジには SBCL 2.6.0 以降（`sb-cover:lcov-report`）と新しいテストイメージが必要である。他の Lisp、古い SBCL、`CL_REPO_TEST_IN_PROCESS=1` では「test --coverage is not supported here: …」（コンディション `coverage-unsupported`）ですぐに失敗する。CI では `test-system.yml` に `coverage: "true"` か `coverage-min` を渡す（[ci.ja.md](ci.ja.md#カバレッジ)）。
+
+## 実行ファイルのバンドル
+
+```sh
+cl-repo bundle                    # dist/<name>/<name>
+cl-repo bundle my-app --output out/ --compression
+```
+
+`bundle` は sync し（`cl-repo.lock` が最新ならそこから）、新しい SBCL イメージでシステムをロードし、システムのエントリポイントを呼ぶ実行ファイルとして保存します。`.asd` では ASDF 自身のスロットで指定します:
+
+```lisp
+(defsystem "hello"
+  :depends-on ("cli-protocol" "cli-backend-clingon")
+  :build-pathname "bin/hello"      ; ファイル名が実行ファイル名（既定: システム名）
+  :entry-point "hello:main"
+  ;; 任意。上の指定を上書き
+  :properties (:cl-repo (:bundle (:name "hello" :compression t))))
+```
+
+プログラムはエントリポイントが戻ると終了します: 真なら 0、NIL なら 1。処理されないエラーは backtrace を出して 1 で終了します。コマンドラインは `(uiop:command-line-arguments)` で、SBCL ランタイムはそこからオプションを読みません。`cl-repo init --template app` はこの形のプロジェクトを作ります。
+
+イメージがインストールツリーや checkout から開いたネイティブライブラリ（asdf-native コンポーネント、CFFI）はバンドルにコピーされます: Linux と macOS では `dist/<name>/lib/`、Windows では実行ファイルの隣。起動時にはそこから、ビルドと同じ順で開きます。OS のライブラリ（`/usr/lib`、`/System`、`C:\Windows`）と名前だけで開いたものは、実行するマシン上のものを使います。別の場所で動かすには `dist/<name>/` ディレクトリごとコピーします。ネイティブライブラリがなければ実行ファイル一つがプログラムです。
+
+`--compression`（または `:compression t`）は SBCL が `:sb-core-compression` 付きでビルドされていればコアを圧縮します。そうでなければ警告を出し、圧縮しません。SBCL が必要です（ほかではコンディション `bundle-unsupported`）。`:entry-point` がなければ `bundle-no-entry-point`、ビルドの失敗は `bundle-build-failed`（いずれも `bundle-error`）。
+
+未対応: 起動時に保存されたパスから自分で再ロードするライブラリ（cl+ssl）、バンドル内の macOS ライブラリ間の `@rpath` リンク、アプリケーションパッケージ（`.app`、インストーラ）。
 
 ## Lisp の実行
 
