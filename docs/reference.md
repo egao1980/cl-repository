@@ -293,11 +293,13 @@ cl-repo bundle my-app --output out/ --compression
 
 The program exits when the entry point returns: 0 for a true result, 1 for NIL. An unhandled error prints a backtrace and exits 1. The command line is `(uiop:command-line-arguments)`; the SBCL runtime does not read options from it. `cl-repo init --template app` writes such a project.
 
-Native libraries the image opened from the install tree or the checkout (asdf-native components, CFFI) are copied into the bundle: `dist/<name>/lib/` on Linux and macOS, next to the executable on Windows. When the program starts it opens them from there, in the order the build opened them; libraries of the OS (`/usr/lib`, `/System`, `C:\Windows`) and ones opened by bare name stay where the target machine has them. Copy the whole `dist/<name>/` directory to run it elsewhere; without native libraries the executable alone is the program.
+Native libraries the image opened from the install tree or the checkout (asdf-native components, CFFI) are copied into the bundle: `dist/<name>/lib/` on Linux and macOS, next to the executable on Windows. When the program starts it opens them from there, in the order SBCL reopens them in a saved image (the build's order: on macOS, Security.framework brings the system LibreSSL, and the bundled OpenSSL must come first); libraries of the OS (`/usr/lib`, `/System`, `C:\Windows`) and ones opened by bare name stay where the target machine has them. CFFI's records of the copied libraries then name the bundled files, so a library that loads itself again (`cl+ssl:reload`) opens the bundled copy.
+
+What the copied libraries link from outside the OS goes into `lib/` too. On macOS the links are rewritten to `@loader_path/<file>` (`install_name_tool`, then an ad hoc `codesign`). On Linux such a library is opened before the ones that need it, by its path in the bundle. Libraries the SBCL runtime itself links from outside the OS (Homebrew SBCL links Homebrew's `libzstd`) are copied as well, and the executable is saved from a copy of the runtime that finds them in `lib/` (macOS: `@executable_path/lib/`; Linux: `$ORIGIN/lib` through `patchelf`, a warning when it is not installed). Copy the whole `dist/<name>/` directory to run it elsewhere; without native libraries the executable alone is the program.
 
 `--compression` (or `:compression t`) compresses the core when the SBCL was built with `:sb-core-compression`; otherwise a warning, and the executable is not compressed. Bundling needs SBCL (condition `bundle-unsupported` elsewhere). No `:entry-point` signals `bundle-no-entry-point`, a failed build `bundle-build-failed` (all `bundle-error`).
 
-Not covered yet: libraries that reload themselves from a saved path at start (cl+ssl), `@rpath` links between bundled macOS libraries, app bundles (`.app`, installers).
+Not covered yet: app bundles (`.app`, Windows GUI, AppImage, installers), CCL and ECL, the DLLs a bundled Windows DLL needs beyond the ones the image opened, native data files beside the libraries.
 
 ## Run a Lisp
 

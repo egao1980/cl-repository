@@ -98,8 +98,9 @@
       (ok (probe-file exe))
       (ok (equal (merge-pathnames "dist/demo-tool/" dir)
                  (uiop:pathname-directory-pathname exe)))
-      (ensure-directories-exist moved)
-      (rename-file exe moved)
+      ;; The whole dist/<name>/: lib/ holds what the runtime links from
+      ;; outside the OS, if anything (Homebrew SBCL's zstd, #353).
+      (rename-file (uiop:pathname-directory-pathname exe) moved-dir)
       (multiple-value-bind (out err code)
           (uiop:run-program (list (uiop:native-namestring moved) "one" "two")
                             :output :string :error-output :string :ignore-error-status t)
@@ -109,3 +110,74 @@
         (ok (eql 1 (nth-value 2 (uiop:run-program (list (uiop:native-namestring moved) "fail")
                                                   :output nil :error-output nil
                                                   :ignore-error-status t))))))))
+
+;;; cl-repository#351, #350, #352, #353
+
+#+sbcl
+(defun bundle-fn (name)
+  (load (bundle-source) :verbose nil :print nil)
+  (fdefinition (find-symbol name "CL-REPO-BUNDLE")))
+
+#+sbcl
+(deftest reopen-order-is-sbcls
+  (testing "the executable opens libraries in the order SBCL reopens them (#351)"
+    (let ((libs (cond ((uiop:os-macosx-p) '("/usr/lib/libz.1.dylib" "/usr/lib/libc++.1.dylib"))
+                      ((uiop:os-windows-p) '("ws2_32.dll" "crypt32.dll"))
+                      (t '("libz.so.1" "libm.so.6"))))
+          (order (bundle-fn "REOPEN-ORDER")))
+      (dolist (lib libs) (sb-alien:load-shared-object lib :dont-save t))
+      (let* ((names (funcall order))
+             (positions (mapcar (lambda (lib) (position lib names :test #'equal)) libs)))
+        (ok (every #'integerp positions) (format nil "~s in ~s" libs names))
+        (ok (and (every #'integerp positions) (< (first positions) (second positions)))
+            "the library opened first is reopened first")
+        (ok (equal names (mapcar #'sb-alien::shared-object-namestring sb-alien::*shared-objects*)))))))
+
+#+sbcl
+(deftest dependency-parsers
+  (let ((otool (bundle-fn "PARSE-OTOOL-DEPENDENCIES"))
+        (ldd (bundle-fn "PARSE-LDD-DEPENDENCIES"))
+        (first (bundle-fn "DEPENDENCIES-FIRST")))
+    (ok (equal '("@loader_path/libssl.3.dylib" "@loader_path/libcrypto.3.dylib" "/usr/lib/libSystem.B.dylib")
+               (funcall otool (format nil "/x/libssl.3.dylib:~%	@loader_path/libssl.3.dylib (compatibility version 3.0.0, current version 3.0.0)~%	@loader_path/libcrypto.3.dylib (compatibility version 3.0.0, current version 3.0.0)~%	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)~%"))))
+    (ok (equal '(("libcrypto.so.3" . "/store/native/libcrypto.so.3") ("libc.so.6" . "/lib/x86_64-linux-gnu/libc.so.6"))
+               (funcall ldd (format nil "	linux-vdso.so.1 (0x00007ffd)~%	libcrypto.so.3 => /store/native/libcrypto.so.3 (0x00007f1)~%	libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f2)~%	libgone.so.1 => not found~%	/lib64/ld-linux-x86-64.so.2 (0x00007f3)~%"))))
+    (testing "a library's dependencies open before it, the rest keep their order"
+      (ok (equal '("libz.so.1" "libcrypto.so.3" "libssl.so.3" "libextra.so" "libsnappy.so")
+                 (funcall first '("libz.so.1" "libssl.so.3" "libcrypto.so.3" "libsnappy.so")
+                          (lambda (n) (cond ((equal n "libssl.so.3") '("libcrypto.so.3"))
+                                            ((equal n "libsnappy.so") '("libextra.so"))))))))))
+
+#+sbcl
+(deftest bundle-error-exits-1
+  (with-project (dir (uiop:frob-substrings *asd* '("bundle-demo:main") "bundle-demo::main-or-boom"))
+    ;; main signals when its only argument is "boom".
+    (with-open-file (s (merge-pathnames "src/main.lisp" dir) :direction :output :if-exists :append)
+      (write-string "(defun main-or-boom () (when (equal (uiop:command-line-arguments) '(\"boom\")) (error \"boom from main\")) (main))
+" s))
+    (let ((exe (cmd-bundle :directory dir :system "bundle-demo" :sync nil
+                           :stream (make-broadcast-stream))))
+      (multiple-value-bind (out err code)
+          (uiop:run-program (list (uiop:native-namestring exe) "boom")
+                            :output :string :error-output :string :ignore-error-status t)
+        (declare (ignore out))
+        (ok (eql 1 code) (format nil "exit ~a: ~a" code err))
+        (ok (search "boom from main" err) "the condition is printed")
+        (ok (search "Fatal condition" err)))
+      #+darwin
+      (testing "the executable links nothing outside the OS and the bundle (#353)"
+        (let ((deps (funcall (bundle-fn "PARSE-OTOOL-DEPENDENCIES")
+                             (uiop:run-program (list "otool" "-L" (uiop:native-namestring exe))
+                                               :output :string))))
+          (ok (every (lambda (d) (or (uiop:string-prefix-p "/usr/lib/" d)
+                                     (uiop:string-prefix-p "/System/" d)
+                                     (uiop:string-prefix-p "@executable_path/lib/" d)))
+                     deps)
+              (format nil "~s" deps))
+          (dolist (d deps)
+            (when (uiop:string-prefix-p "@executable_path/" d)
+              (ok (probe-file (merge-pathnames (subseq d (length "@executable_path/"))
+                                               (uiop:pathname-directory-pathname exe)))
+                  d)))
+          (ok (null (directory (merge-pathnames ".*-runtime" (uiop:pathname-directory-pathname exe))))
+              "no patched runtime left behind"))))))
