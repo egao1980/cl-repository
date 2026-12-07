@@ -109,6 +109,13 @@ check "an explicit version is not swapped (auto takes the source)" \
   "use=false|0|0" \
   "$(resolve_with auto 0.30.1)"
 
+check "a version setup-lisp resolved from latest is swapped" \
+  "use=true digest=sha256:0.30.0-linux-amd64 version=0.30.0|1|0" \
+  "$(CL_REPO_PREBUILT_FROM_LATEST=true resolve_with true 0.30.1)"
+check "setup-lisp with a pinned version: not swapped" \
+  "|0|1" \
+  "$(CL_REPO_PREBUILT_FROM_LATEST=false resolve_with true 0.30.1)"
+
 BIN_TAGS="0.31.0-linux-amd64"
 check "a newer prebuilt client than latest is not taken" \
   "use=false|0|0" \

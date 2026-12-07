@@ -19,7 +19,8 @@
 # publish-client-bin.yml builds it after the release, so for some minutes
 # the anchor names a version with no prebuilt client (cl-repository#356).
 # The newest older version with a tag for this platform is used instead,
-# with a warning. An explicit version is never swapped.
+# with a warning. An explicit version is never swapped (one setup-lisp
+# resolved from latest is: CL_REPO_PREBUILT_FROM_LATEST=true).
 #
 # Falls back to the source path (use=false) for: prebuilt "false" (input) or
 # CL_REPO_CLIENT_PREBUILT=false, pull-deps "false", a client version or
@@ -127,6 +128,8 @@ resolve() {
   local os="${PLATFORM%%/*}" arch="${PLATFORM#*/}" ver="${VERSION}" json tag ref digest dir older
   local from_latest=""
   ver="$(nocr "${ver}")"
+  # setup-lisp resolves latest to a semver before it calls this: it says so.
+  [[ "${CL_REPO_PREBUILT_FROM_LATEST:-}" == true ]] && from_latest=1
   if [[ -z "${ver}" || "${ver}" == latest ]]; then
     from_latest=1
     # The same anchor the source path resolves, so latest is one version
