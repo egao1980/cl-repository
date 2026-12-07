@@ -186,6 +186,9 @@ runs:
       env:
         CL_REPOSITORY_CLIENT_IMAGE: ${{ inputs.image }}
         CL_REPOSITORY_CLIENT_VERSION: ${{ steps.resolve.outputs.client-version }}
+        # The semver came from latest: before its prebuilt publish, the
+        # newest older prebuilt client is taken (#356).
+        CL_REPO_PREBUILT_FROM_LATEST: ${{ inputs.version == '' || inputs.version == 'latest' }}
         CL_REPOSITORY_DEST: ${{ inputs.dest }}
         CL_REPOSITORY_PULL_DEPS: ${{ inputs.pull-deps }}
         CL_REPO_PREBUILT_INPUT: ${{ inputs.prebuilt }}
