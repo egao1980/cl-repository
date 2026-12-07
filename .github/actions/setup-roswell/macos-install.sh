@@ -39,7 +39,7 @@ main() {
   if [[ "${#missing[@]}" -gt 0 ]]; then
     brew install "${missing[@]}"
   fi
-  printf 'ros: %s (%s)\n' "$(command -v ros)" "$(ros version 2>/dev/null | head -1)"
+  printf 'ros: %s (%s)\n' "$(command -v ros)" "$(ros version 2>&1 | head -1)"
   printf 'sbcl: %s\n' "$(command -v sbcl)"
   if [[ -n "${GITHUB_PATH:-}" ]]; then
     # GITHUB_PATH prepends; brew last so it beats a cached ~/.roswell/bin.
