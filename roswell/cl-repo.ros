@@ -144,6 +144,7 @@ exec ros +Q -- $0 "$@"
   (:import-from :cl-repository-client/asd-rewrite #:cmd-add-overlay)
   (:import-from :cl-repository-client/prune #:cmd-prune)
   (:import-from :cl-repository-client/scaffold #:cmd-init)
+  (:import-from :cl-repository-client/bundle #:cmd-bundle)
   (:import-from :cl-repository-client/asd-version #:cmd-version)
   (:import-from :cl-repository-client/platform-resolver
                 #:choose-overlay-plists #:detect-local-platform)
@@ -170,6 +171,7 @@ exec ros +Q -- $0 "$@"
   (format t "  run -- <command...>   Sync, then run a command~%")
   (format t "  ros <args...>         Same as run -- ros <args...> (also sbcl, ccl, ecl, abcl);~%")
   (format t "                        ros starts without Quicklisp unless <args> give -Q~%")
+  (format t "  bundle [system]       Sync, then save an executable with its native libraries in dist/<name>/ (SBCL)~%")
   (format t "  grovel [system]       Sync, load the system, write the grovel overlay~%")
   (format t "  publish               Push the source and overlays whose files exist~%")
   (format t "  publish --overlay     Push one overlay. A name selects that overlay.~%")
@@ -205,6 +207,8 @@ exec ros +Q -- $0 "$@"
   (format t "  --author <a>          init: .asd :author and LICENSE holder (default: git user.name)~%")
   (format t "  --description <d>     init: .asd :description~%")
   (format t "  --license <l>         init: .asd :license (default MIT; LICENSE only for MIT)~%")
+  (format t "  --output <dir>        bundle: write the executable and lib/ into <dir> (default dist/<name>/)~%")
+  (format t "  --compression         bundle: compress the core (SBCL built with :sb-core-compression)~%")
   (format t "  --overlay [name]      publish only this overlay~%")
   (format t "  --os [--arch] [--lisp]  add-overlay key. A bare flag means this machine.~%")
   (format t "  --registry <url>      Registry URL (default: https://ghcr.io)~%")
@@ -240,7 +244,7 @@ exec ros +Q -- $0 "$@"
   (let ((cmd-args nil)
         (options nil)
         (boolean-flags '("quiet" "dry-run" "incremental" "remote" "force" "skip-catalog"
-                         "locked" "no-lock" "all-systems" "delete" "coverage"))
+                         "locked" "no-lock" "all-systems" "delete" "coverage" "compression"))
         (optional-flags '("os" "arch" "lisp" "overlay"))
         (accumulate-flags '("protect" "lock" "with" "deny" "deny-from" "allow-from" "source")))
     (loop with i = 0
@@ -482,6 +486,18 @@ exec ros +Q -- $0 "$@"
                                                    :min (getf opts :coverage-min)
                                                    :html (getf opts :coverage-html)
                                                    :lcov (getf opts :coverage-lcov))))
+
+            ((string-equal command "bundle")
+             (cmd-bundle :directory (uiop:getcwd)
+                         :system (command-system cmd-args (getf opts :system))
+                         :output (let ((dir (getf opts :output)))
+                                   (and dir (uiop:ensure-directory-pathname
+                                             (uiop:ensure-absolute-pathname
+                                              (uiop:parse-native-namestring dir)
+                                              (uiop:getcwd)))))
+                         :compression (getf opts :compression)
+                         :locked (getf opts :locked)
+                         :lock (not (getf opts :no-lock))))
 
             ((string-equal command "run")
              (unless cmd-args

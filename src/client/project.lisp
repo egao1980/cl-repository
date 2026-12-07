@@ -63,6 +63,11 @@
            #:ensure-project-requirements
            #:cmd-test
            #:prepare-test
+           #:test-setup
+           #:cl-repo-plist
+           #:test-image-command
+           #:fresh-image-setup-forms
+           #:with-portable-print-syntax
            #:*test-in-subprocess*
            #:tests-failed
            #:test-image-exited-early
@@ -1186,15 +1191,9 @@ install tree, since the project's .asd is read in this image."
    coverage reports after the suite (#320)."
   (with-portable-print-syntax
       (remove nil
-              (list (asdf-require-form)
-                    (format nil "~S" (output-translations-form))
-                    (let ((lock (fasl-lock-form)))
-                      (when lock (format nil "~S" lock)))
-                    (let ((quiet (quiet-deps-form own-directories)))
-                      (when quiet (format nil "~S" quiet)))
-                    (format nil "(asdf:initialize-source-registry '~S)"
-                            (namestrings asdf/source-registry:*source-registry-parameter*))
-                    (cl-repository-client/asdf-integration:own-copies-form)
+              (append
+               (fresh-image-setup-forms own-directories)
+               (list
                     (when coverage
                       (coverage-setup-form name coverage))
                     (when extras
@@ -1206,7 +1205,24 @@ install tree, since the project's .asd is read in this image."
                         (coverage-test-form name coverage)
                         (format nil "(asdf:test-system ~S)" name))
                     (when marker
-                      (completion-marker-form marker token))))))
+                      (completion-marker-form marker token)))))))
+
+(defun fresh-image-setup-forms (own-directories)
+  "The first --eval forms of a fresh image cl-repo starts (the test image,
+   the bundle image), as strings: ASDF, cl-repo's fasl root and its lock, the
+   quieting of files outside OWN-DIRECTORIES, the project's source registry
+   (as this image has it) and the own-install mapping. Printed portably."
+  (with-portable-print-syntax
+    (remove nil
+            (list (asdf-require-form)
+                  (format nil "~S" (output-translations-form))
+                  (let ((lock (fasl-lock-form)))
+                    (when lock (format nil "~S" lock)))
+                  (let ((quiet (quiet-deps-form own-directories)))
+                    (when quiet (format nil "~S" quiet)))
+                  (format nil "(asdf:initialize-source-registry '~S)"
+                          (namestrings asdf/source-registry:*source-registry-parameter*))
+                  (cl-repository-client/asdf-integration:own-copies-form)))))
 
 (defun coverage-exclude-directories (directory)
   "The registry trees other than the checkout DIRECTORY: their systems are

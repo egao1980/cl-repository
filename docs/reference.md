@@ -161,6 +161,7 @@ The OpenSSL and libuv packages have no darwin/amd64 overlay yet, so this CCL, an
 
 ```sh
 cl-repo init my-lib --template library
+cl-repo bundle [system]
 cl-repo sync [system]
 cl-repo test [system]
 cl-repo run -- sbcl --script tool.lisp
@@ -271,6 +272,32 @@ Expressions are the number to read. A line count is rough in Lisp: one form span
 `--coverage-min N` fails the command when the total expression coverage is under N percent (condition `coverage-below-minimum`, restart `continue`). `--coverage-html DIR` writes sb-cover's HTML report (`DIR/cover-index.html`), `--coverage-lcov FILE` the LCOV tracefile, for Codecov, Coveralls or `genhtml`. Each of them turns coverage on. The reports are written when the suite fails too.
 
 Coverage needs SBCL 2.6.0 or newer (`sb-cover:lcov-report`) and the fresh test image. On another Lisp, an older SBCL or with `CL_REPO_TEST_IN_PROCESS=1` the command fails at once with "test --coverage is not supported here: …" (condition `coverage-unsupported`). In CI, set `coverage: "true"` or `coverage-min` on `test-system.yml` ([ci.md](ci.md#coverage)).
+
+## Bundle an executable
+
+```sh
+cl-repo bundle                    # dist/<name>/<name>
+cl-repo bundle my-app --output out/ --compression
+```
+
+`bundle` syncs (from `cl-repo.lock` when it is current), loads the system in a fresh SBCL image and saves it as an executable that calls the system's entry point. The `.asd` names it with ASDF's own slots:
+
+```lisp
+(defsystem "hello"
+  :depends-on ("cli-protocol" "cli-backend-clingon")
+  :build-pathname "bin/hello"      ; the file name names the executable (default: the system name)
+  :entry-point "hello:main"
+  ;; optional, overrides the above
+  :properties (:cl-repo (:bundle (:name "hello" :compression t))))
+```
+
+The program exits when the entry point returns: 0 for a true result, 1 for NIL. An unhandled error prints a backtrace and exits 1. The command line is `(uiop:command-line-arguments)`; the SBCL runtime does not read options from it. `cl-repo init --template app` writes such a project.
+
+Native libraries the image opened from the install tree or the checkout (asdf-native components, CFFI) are copied into the bundle: `dist/<name>/lib/` on Linux and macOS, next to the executable on Windows. When the program starts it opens them from there, in the order the build opened them; libraries of the OS (`/usr/lib`, `/System`, `C:\Windows`) and ones opened by bare name stay where the target machine has them. Copy the whole `dist/<name>/` directory to run it elsewhere; without native libraries the executable alone is the program.
+
+`--compression` (or `:compression t`) compresses the core when the SBCL was built with `:sb-core-compression`; otherwise a warning, and the executable is not compressed. Bundling needs SBCL (condition `bundle-unsupported` elsewhere). No `:entry-point` signals `bundle-no-entry-point`, a failed build `bundle-build-failed` (all `bundle-error`).
+
+Not covered yet: libraries that reload themselves from a saved path at start (cl+ssl), `@rpath` links between bundled macOS libraries, app bundles (`.app`, installers).
 
 ## Run a Lisp
 

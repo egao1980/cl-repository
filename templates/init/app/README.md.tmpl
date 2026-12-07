@@ -10,6 +10,13 @@ A command-line program on
 cl-repo run -- ros -e '(asdf:load-system "{{name}}")' -e '({{name}}:run-app (list "--name" "Ada"))'
 ```
 
+An executable with its native libraries, in `dist/{{name}}/`:
+
+```sh
+cl-repo bundle
+dist/{{name}}/{{name}} --name Ada
+```
+
 ## Develop
 
 ```sh
