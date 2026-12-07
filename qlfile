@@ -14,7 +14,8 @@ ql trivial-features
 ql blackbird
 ql cl-cookie
 ql trivial-gray-streams
-github egao1980/rove
+# rove: before 0.13.1, whose (:feature (:or) …) dependency loses dissect under qlot (#345)
+github egao1980/rove :ref 03ac200076f852b2cf1e60ad40902f70c901d4bc
 # cl-stack HTTP (wire protocol + dexador backend; replaces direct dexador in oci-client)
 github egao1980/encoding-protocol
 github egao1980/compression-protocol
