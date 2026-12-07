@@ -143,6 +143,7 @@ exec ros +Q -- $0 "$@"
                 #:register-project #:ensure-defsystem-depends-on)
   (:import-from :cl-repository-client/asd-rewrite #:cmd-add-overlay)
   (:import-from :cl-repository-client/prune #:cmd-prune)
+  (:import-from :cl-repository-client/scaffold #:cmd-init)
   (:import-from :cl-repository-client/asd-version #:cmd-version)
   (:import-from :cl-repository-client/platform-resolver
                 #:choose-overlay-plists #:detect-local-platform)
@@ -162,6 +163,8 @@ exec ros +Q -- $0 "$@"
   (format t "~&cl-repo - OCI-based Common Lisp package manager~%~%")
   (format t "Usage: cl-repo <command> [options]~%~%")
   (format t "Commands:~%")
+  (format t "  init [name]           New project in ./<name>/ (or here): .asd, Rove tests, CI workflows~%")
+  (format t "                        --template library (default), protocol or app~%")
   (format t "  sync [system]         Install the .asd and qlfile dependencies, from cl-repo.lock when current~%")
   (format t "  test [system]         Sync, then run the system test-op~%")
   (format t "  run -- <command...>   Sync, then run a command~%")
@@ -197,6 +200,11 @@ exec ros +Q -- $0 "$@"
   (format t "  --coverage-min <pct>  test: fail when the total expression coverage is under <pct>~%")
   (format t "  --coverage-html <dir> test: write sb-cover's HTML report to <dir>~%")
   (format t "  --coverage-lcov <file> test: write the LCOV tracefile to <file>~%")
+  (format t "  --template <t>        init: library, protocol (+ in-memory backend) or app (CLI)~%")
+  (format t "  --dir <path>          init: write into <path> instead of ./<name>/~%")
+  (format t "  --author <a>          init: .asd :author and LICENSE holder (default: git user.name)~%")
+  (format t "  --description <d>     init: .asd :description~%")
+  (format t "  --license <l>         init: .asd :license (default MIT; LICENSE only for MIT)~%")
   (format t "  --overlay [name]      publish only this overlay~%")
   (format t "  --os [--arch] [--lisp]  add-overlay key. A bare flag means this machine.~%")
   (format t "  --registry <url>      Registry URL (default: https://ghcr.io)~%")
@@ -445,6 +453,18 @@ exec ros +Q -- $0 "$@"
              ;; several names in one process: one sbcl per name exhausted RAM (#325)
              (dolist (ref cmd-args)
                (cmd-info ref :registry-url registry-url :namespace namespace)))
+
+            ((string-equal command "init")
+             (cmd-init (first cmd-args)
+                       :template (or (getf opts :template) "library")
+                       :directory (let ((dir (getf opts :dir)))
+                                    (and dir (uiop:ensure-directory-pathname
+                                              (uiop:ensure-absolute-pathname
+                                               (uiop:parse-native-namestring dir)
+                                               (uiop:getcwd)))))
+                       :author (getf opts :author)
+                       :description (getf opts :description)
+                       :license (or (getf opts :license) "MIT")))
 
             ((string-equal command "sync")
              (cmd-sync :directory (uiop:getcwd)

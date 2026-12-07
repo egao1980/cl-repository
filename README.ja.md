@@ -30,6 +30,15 @@ curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install
 
 ## はじめに
 
+新しいプロジェクト:
+
+```sh
+cl-repo init my-lib                  # ./my-lib/: .asd、Rove テスト、CI と公開の workflow
+cd my-lib && cl-repo test            # 作成直後から通る
+```
+
+`--template protocol` はインメモリ backend 付きの CLOS プロトコル、`--template app` はコマンドラインプログラムを作ります。詳細: [docs/reference.ja.md](docs/reference.ja.md#新しいプロジェクト)。
+
 `.asd` のあるディレクトリで:
 
 ```sh

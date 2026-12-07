@@ -1,0 +1,6 @@
+(in-package #:{{name}})
+
+(defun greet (name)
+  "A greeting for NAME."
+  (check-type name string)
+  (format nil "Hello, ~a!" name))

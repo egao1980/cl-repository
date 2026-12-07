@@ -1,0 +1,17 @@
+(in-package #:{{name}})
+
+(defclass memory-backend ()
+  ((table :initform (make-hash-table :test 'equal) :reader memory-backend-table))
+  (:documentation "Reference backend: values in a hash table."))
+
+(defun make-memory-backend ()
+  (make-instance 'memory-backend))
+
+(defmethod fetch ((backend memory-backend) key)
+  (multiple-value-bind (value found) (gethash key (memory-backend-table backend))
+    (if found
+        value
+        (error '{{stem}}-not-found :key key))))
+
+(defmethod store ((backend memory-backend) key value)
+  (setf (gethash key (memory-backend-table backend)) value))

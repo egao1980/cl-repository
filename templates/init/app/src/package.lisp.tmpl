@@ -1,0 +1,8 @@
+(defpackage #:{{name}}
+  (:use #:cl)
+  (:import-from #:cli-protocol
+                #:make-command #:make-option #:get-option #:run)
+  (:export #:greeting
+           #:make-app
+           #:run-app
+           #:main))

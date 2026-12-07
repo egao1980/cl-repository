@@ -1,0 +1,12 @@
+(in-package #:{{name}})
+
+(define-condition {{stem}}-error (error)
+  ()
+  (:documentation "Base condition of {{name}}: handle this one to catch any
+error a backend signals."))
+
+(define-condition {{stem}}-not-found ({{stem}}-error)
+  ((key :initarg :key :reader {{stem}}-not-found-key))
+  (:documentation "FETCH found no value for the key.")
+  (:report (lambda (c s)
+             (format s "{{name}}: no value for ~s" ({{stem}}-not-found-key c)))))

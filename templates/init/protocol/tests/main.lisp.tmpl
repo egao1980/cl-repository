@@ -1,0 +1,18 @@
+(in-package #:{{name}}/tests)
+
+(deftest memory-round-trip
+  (let ((backend (make-memory-backend)))
+    (ok (eql 1 (store backend "a" 1)))
+    (ok (eql 1 (fetch backend "a")))))
+
+(deftest missing-key
+  (let ((backend (make-memory-backend)))
+    (ok (signals (fetch backend "nope") '{{stem}}-not-found))
+    (ok (typep (make-condition '{{stem}}-not-found :key "k") '{{stem}}-error))
+    (testing "the use-value restart supplies a value"
+      (ok (eq :default
+              (handler-bind (({{stem}}-not-found
+                                (lambda (c)
+                                  (declare (ignore c))
+                                  (use-value :default))))
+                (fetch backend "nope")))))))

@@ -36,6 +36,7 @@
                (:file "client-tree-test")
                (:file "prune-test")
                (:file "coverage-test")
+               (:file "scaffold-test")
                (:file "all"))
   :perform (test-op (o c)
             (unless (symbol-call :rove :run c)

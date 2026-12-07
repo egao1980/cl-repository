@@ -160,6 +160,7 @@ CL_REPOSITORY_DEST=$HOME/cl-repo-client-ccl CL_REPOSITORY_CLIENT_VERSION=$V CL_R
 ## Команды
 
 ```sh
+cl-repo init my-lib --template library
 cl-repo sync [system]
 cl-repo test [system]
 cl-repo run -- sbcl --script tool.lisp
@@ -179,6 +180,33 @@ cl-repo prune
 `sync`, `test` и `grovel` принимают систему позиционным именем или через `--system NAME`. В каталоге с несколькими `.asd` команда `cl-repo test cl-oci-client` делает sync и тесты только этой системы.
 
 `install` принимает имя, `name:version` или полную ссылку. `name:latest` (и `latest` в любом регистре, или `:latest` из Lisp) идёт по якорю имени системы к релизу, на который он указывает, так же как голое имя. `info` печатает image index релиза. Для якоря имени системы (`cl-repo info cffi-toolchain:latest`) он печатает имя системы, `alias-for` и версию из якоря, а затем этот релиз.
+
+## Новые проекты
+
+```sh
+cl-repo init my-lib                       # ./my-lib/
+cl-repo init kv-protocol --template protocol
+cl-repo init hello --template app --author "Ada" --description "Says hello"
+cl-repo init                              # здесь; имя проекта — имя каталога
+```
+
+`init` пишет проект в форме first-party, и `cl-repo test` в нём проходит сразу после создания:
+
+- `<name>.asd`: `:version "0.1.0"`, `:author`, `:license`, `:description`, `:depends-on` и `<name>/tests` на Rove со связью `test-op`. Без `:sources` (`:oci` — по умолчанию) и без свойств `:cl-repo`, пока проекту не нужен overlay (`cl-repo add-overlay`).
+- `src/`, `tests/` (Rove), `README.md`, `LICENSE` (MIT), `.gitignore` (`cl-repo.lock`, `.cl-repository/`, fasl), `.gitattributes` (LF для `.lisp` / `.asd` / `.ros`).
+- `.github/workflows/test.yml` (`test-system.yml`: Linux, macOS, Windows) и `publish-checkout.yml` (`publish-source.yml`, запуск вручную).
+
+Шаблоны:
+
+| `--template` | Что пишет |
+|--------------|-----------|
+| `library` (по умолчанию) | пакет с одной функцией и её тестом |
+| `protocol` | обобщённые функции, базовое условие с рестартом `use-value`, эталонный бэкенд в памяти; `kv-protocol` называет условия `kv-error`, `kv-not-found` |
+| `app` | командная строка на `cli-protocol` + `cli-backend-clingon`, `:entry-point "<name>:main"` |
+
+Опции: `--dir <path>` (писать туда вместо `./<name>/`), `--author` (по умолчанию `git config user.name`), `--description`, `--license` (по умолчанию `MIT`; файл `LICENSE` пишется только для MIT).
+
+Имя — имя системы ASDF: строчные буквы, цифры и `. _ + -`. В существующем каталоге (свежий клон) `README.md` и `LICENSE` остаются как есть, а в `.gitignore` / `.gitattributes` добавляются недостающие строки. Остальных файлов шаблона в каталоге быть не должно: иначе `init` перечисляет их и ничего не пишет (условие `project-file-exists`, подтип `init-error`).
 
 ## Проекты
 

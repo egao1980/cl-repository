@@ -160,6 +160,7 @@ The OpenSSL and libuv packages have no darwin/amd64 overlay yet, so this CCL, an
 ## Commands
 
 ```sh
+cl-repo init my-lib --template library
 cl-repo sync [system]
 cl-repo test [system]
 cl-repo run -- sbcl --script tool.lisp
@@ -179,6 +180,33 @@ cl-repo prune
 `sync`, `test` and `grovel` take the system as a positional name or as `--system NAME`. In a directory with several `.asd` files, `cl-repo test cl-oci-client` syncs and tests that system only.
 
 `install` takes a name, `name:version` or a full reference. `name:latest` (and `latest` in any case, or `:latest` from Lisp) follows the system-name anchor to the release it names, the same as a bare name. `info` prints the image index of a release. For a system-name anchor (`cl-repo info cffi-toolchain:latest`) it prints the anchor's system name, `alias-for` and version, then that release.
+
+## New projects
+
+```sh
+cl-repo init my-lib                       # ./my-lib/
+cl-repo init kv-protocol --template protocol
+cl-repo init hello --template app --author "Ada" --description "Says hello"
+cl-repo init                              # here; the directory names the project
+```
+
+`init` writes a project in the first-party shape, and `cl-repo test` passes in it as created:
+
+- `<name>.asd`: `:version "0.1.0"`, `:author`, `:license`, `:description`, `:depends-on`, and `<name>/tests` on Rove with the `test-op` link. No `:sources` (`:oci` is the default) and no `:cl-repo` properties until the project needs an overlay (`cl-repo add-overlay`).
+- `src/`, `tests/` (Rove), `README.md`, `LICENSE` (MIT), `.gitignore` (`cl-repo.lock`, `.cl-repository/`, fasls), `.gitattributes` (LF for `.lisp` / `.asd` / `.ros`).
+- `.github/workflows/test.yml` (`test-system.yml`: Linux, macOS, Windows) and `publish-checkout.yml` (`publish-source.yml`, run by hand).
+
+Templates:
+
+| `--template` | What it writes |
+|--------------|----------------|
+| `library` (default) | a package with one function and its test |
+| `protocol` | generic functions, a base condition with a `use-value` restart, an in-memory reference backend; `kv-protocol` names its conditions `kv-error`, `kv-not-found` |
+| `app` | a command line on `cli-protocol` + `cli-backend-clingon`, `:entry-point "<name>:main"` |
+
+Options: `--dir <path>` (write there instead of `./<name>/`), `--author` (default: `git config user.name`), `--description`, `--license` (default `MIT`; the `LICENSE` file is written for MIT only).
+
+The name is an ASDF system name: lower-case letters, digits and `. _ + -`. In an existing directory (a fresh clone) `README.md` and `LICENSE` stay as they are and `.gitignore` / `.gitattributes` get the missing lines. Any other file the template writes must be absent: otherwise `init` lists the files and writes nothing (condition `project-file-exists`, an `init-error`).
 
 ## Projects
 

@@ -1,0 +1,24 @@
+(defsystem "{{name}}"
+  :version "0.1.0"
+  :description "{{description}}"
+  :author "{{author}}"
+  :license "{{license}}"
+  :depends-on ("cli-protocol" "cli-backend-clingon")
+  :pathname "src"
+  :serial t
+  :components ((:file "package")
+               (:file "main"))
+  :build-operation "program-op"
+  :build-pathname "bin/{{name}}"
+  :entry-point "{{name}}:main"
+  :in-order-to ((test-op (test-op "{{name}}/tests"))))
+
+(defsystem "{{name}}/tests"
+  :depends-on ("{{name}}" "rove")
+  :pathname "tests"
+  :serial t
+  :components ((:file "package")
+               (:file "main"))
+  :perform (test-op (o c)
+             (unless (symbol-call :rove :run c)
+               (error "Tests failed: ~A" (component-name c)))))
