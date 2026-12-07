@@ -15,6 +15,12 @@
 # Lisp with that implementation identifier loads the client without a
 # compile; any other Lisp compiles once into its own _fasl/ subdirectory.
 #
+# "latest" (the default version) whose cl-repo-bin tag is not there yet:
+# publish-client-bin.yml builds it after the release, so for some minutes
+# the anchor names a version with no prebuilt client (cl-repository#356).
+# The newest older version with a tag for this platform is used instead,
+# with a warning. An explicit version is never swapped.
+#
 # Falls back to the source path (use=false) for: prebuilt "false" (input) or
 # CL_REPO_CLIENT_PREBUILT=false, pull-deps "false", a client version or
 # platform with no cl-repo-bin tag (versions before the first prebuilt
@@ -42,6 +48,41 @@ falsy() {
     false|0|no|off|source) return 0 ;;
   esac
   return 1
+}
+
+warn() {
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+    printf '::warning::%s\n' "$*"
+  else
+    printf 'setup-client: warning: %s\n' "$*" >&2
+  fi
+}
+
+# stdin: oras repo tags of the cl-repo-bin repository. Prints the highest
+# VERSION with a VERSION-SUFFIX tag (SUFFIX: os-arch) that is not above MAX,
+# or nothing.
+newest_bin_version() {
+  "${PY}" -c '
+import re, sys
+mx, suffix = sys.argv[1], sys.argv[2]
+def key(v):
+    m = re.fullmatch(r"v?(\d+(?:\.\d+)*)", v)
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+top = key(mx)
+best = None
+for line in sys.stdin:
+    t = line.strip().replace("\r", "")
+    if not t.endswith("-" + suffix):
+        continue
+    v = t[: -len(suffix) - 1]
+    k = key(v)
+    if k is None or (top is not None and k > top):
+        continue
+    if best is None or k > best[0]:
+        best = (k, v)
+if best:
+    sys.stdout.write(best[1] + "\n")
+' "$1" "$2"
 }
 
 use_source() {
@@ -83,9 +124,11 @@ resolve() {
   oras_login
 
   choose_platform
-  local os="${PLATFORM%%/*}" arch="${PLATFORM#*/}" ver="${VERSION}" json tag ref digest dir
+  local os="${PLATFORM%%/*}" arch="${PLATFORM#*/}" ver="${VERSION}" json tag ref digest dir older
+  local from_latest=""
   ver="$(nocr "${ver}")"
   if [[ -z "${ver}" || "${ver}" == latest ]]; then
+    from_latest=1
     # The same anchor the source path resolves, so latest is one version
     # whichever path a job takes.
     json="$(fetch_manifest "${IMAGE}:latest")" || use_source "cannot read ${IMAGE}:latest"
@@ -97,6 +140,18 @@ resolve() {
   ref="${BIN_IMAGE}:${tag}"
   digest="$(manifest_digest "${ref}" || true)"
   digest="$(nocr "${digest}")"
+  if [[ "${digest}" != sha256:* && -n "${from_latest}" ]]; then
+    older="$(oras repo tags "${BIN_IMAGE}" 2>/dev/null | newest_bin_version "${ver}" "${os}-${arch}" || true)"
+    older="$(nocr "${older}")"
+    if [[ -n "${older}" && "${older}" != "${ver}" ]]; then
+      warn "latest is ${ver}, but ${ref} is not published yet (publish-client-bin follows a release); using ${older}, the newest prebuilt client for ${PLATFORM}"
+      ver="${older}"
+      tag="${ver}-${os}-${arch}"
+      ref="${BIN_IMAGE}:${tag}"
+      digest="$(manifest_digest "${ref}" || true)"
+      digest="$(nocr "${digest}")"
+    fi
+  fi
   if [[ "${digest}" != sha256:* ]]; then
     if [[ "${MODE}" == true ]]; then
       die "prebuilt true, but ${ref} does not exist"
@@ -183,8 +238,11 @@ install() {
   out dest "${dest}"
 }
 
-case "${1:-}" in
-  resolve) resolve ;;
-  install) install ;;
-  *) die "usage: prebuilt.sh resolve|install" ;;
-esac
+# Sourced (tests/setup-client/prebuilt-test.sh): the functions only.
+if [[ "${BASH_SOURCE[0]:-${0}}" == "${0}" ]]; then
+  case "${1:-}" in
+    resolve) resolve ;;
+    install) install ;;
+    *) die "usage: prebuilt.sh resolve|install" ;;
+  esac
+fi

@@ -149,6 +149,14 @@ jobs:
         shell: bash
         run: bash tests/setup-client/platform-test.sh
 
+      - name: setup-client prebuilt version choice (#356)
+        shell: bash
+        run: bash tests/setup-client/prebuilt-test.sh
+
+      - name: setup-roswell keeps an installed Roswell (#357)
+        shell: bash
+        run: bash tests/setup-roswell/macos-install-test.sh
+
       - name: Setup cl-repository-client from OCI
         id: cl-repo
         uses: ./.github/actions/setup-client
@@ -273,6 +281,21 @@ jobs:
           grep -q "^backend " "$RUNNER_TEMP/ccl-backend.log" \
             || { tail -20 "$RUNNER_TEMP/ccl-backend.err"; echo "::error::no backend"; exit 1; }
           echo "::notice::CCL $(grep -E '^(platform|backend) ' "$RUNNER_TEMP/ccl-backend.log" | tr '\n' ' ')"
+
+      # The way install.sh lays a client out, run without the launcher's
+      # environment: cl-repo.ros finds the dependencies beside the client.
+      # This checkout's script in the pulled client's place.
+      - name: cl-repo.ros straight from an installed client (#355)
+        run: |
+          set -euo pipefail
+          client="${CL_REPOSITORY_CLIENT_DIR:?}"
+          cp roswell/cl-repo.ros "${client}/roswell/cl-repo.ros"
+          log="$RUNNER_TEMP/ccl-installed.log"
+          env -u CL_REPOSITORY_DEST -u CL_REPOSITORY_CLIENT_DIR -u CL_REPO_HTTP_BACKEND \
+            ros -L "$CL_REPOSITORY_LISP" +Q -- "${client}/roswell/cl-repo.ros" --version </dev/null > "$log" 2>&1 \
+            || { tail -20 "$log"; echo "::error::cl-repo.ros failed without CL_REPOSITORY_DEST"; exit 1; }
+          grep "^cl-repo " "$log" \
+            || { tail -20 "$log"; echo "::error::no version line"; exit 1; }
 
       - name: An error while cl-repo.ros loads exits non-zero (#310)
         run: |

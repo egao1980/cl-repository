@@ -33,11 +33,12 @@ With `prebuilt: auto` (the default) the action pulls `ghcr.io/egao1980/cl-reposi
 | Case | Path |
 |---|---|
 | tag exists for the version and the Lisp's platform | prebuilt |
+| `latest` whose tag is not published yet (the minutes after a release, while publish-client-bin builds it) | the newest older prebuilt client for the platform, with a warning (#356) |
 | no such tag (client older than the first prebuilt release, a platform with no build) | source, as before |
 | `prebuilt: "false"`, `CL_REPO_CLIENT_PREBUILT=false`, or `pull-deps: "false"` | source |
 | `prebuilt: "true"` and no tag | the step fails |
 
-`latest` resolves the client's `:latest` anchor first, so both paths give the same version; a pinned `version` (or `CL_REPOSITORY_CLIENT_VERSION` in `setup-lisp`) picks `<pin>-<os>-<arch>`. With the prebuilt client the action also exports `CL_REPOSITORY_CLIENT_DIGEST`.
+`latest` resolves the client's `:latest` anchor first, so both paths give the same version (except in the minutes after a release, see above); a pinned `version` (or `CL_REPOSITORY_CLIENT_VERSION` in `setup-lisp`) picks `<pin>-<os>-<arch>`. With the prebuilt client the action also exports `CL_REPOSITORY_CLIENT_DIGEST`.
 
 ## Other jobs
 
