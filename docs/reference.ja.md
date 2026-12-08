@@ -345,6 +345,16 @@ cl-repo publish --overlay
 
 複数のシステムを提供するパッケージは、まず自身のリポジトリに push され、次にスラッシュのない各提供名のリポジトリに同じタグでマウントされ、各名前に `latest` アンカーが付く（[spec.md](spec.md#cross-repo-blob-mounting-for-multi-system-packages)）。マウントの前に packager はそのタグに今何が入っているかを読む。別パッケージのイメージが入ったタグは警告付きで飛ばし、その名前の `latest` アンカーもそのまま残す。`CL_REPO_FORCE_ALIASES=1`（または `cl-repository-packager/publisher:*force-aliases*`）を設定するとそれでもマウントするが、提供名自身のリリースは決して上書きしない。
 
+パッケージの依存関係は主システムのものです。同じ `.asd` のセカンダリシステム（`foo/acp`）がさらに依存を必要とする場合は、ここに列挙するとインストール時にその依存も入ります:
+
+```lisp
+(defsystem "foo"
+  :properties (:cl-repo (:install (:with ("foo/acp"))))   ; (:with :all) ならテスト以外の全セカンダリ
+  ...)
+```
+
+`cl-repo publish foo/acp` はパッケージ `foo` を、`foo` と `foo/acp` の依存関係付きで公開します。
+
 ## 古いバージョンの削除
 
 `cl-repo install` と `sync` はストアからバージョンを削除しません。`cl-repo prune` はもう使われていないバージョンとその容量を表示し、`cl-repo prune --delete` で削除します。

@@ -250,6 +250,21 @@
       (ok (search "system fine 1.0 is installed" m) m)
       (ng (search "json-protocol is not in the registry" m) m))))
 
+(deftest still-missing-message-names-a-secondary-below-its-floor
+  "#308: lisp-mcp 0.7.7 defines lisp-mcp/agent at 0.7.4. A 0.7.7 floor on the
+   secondary names its own version, not the package's."
+  (with-temp-systems-root (root)
+    (let ((dir (merge-pathnames "lisp-mcp/0.7.7/" root)))
+      (ensure-directories-exist dir)
+      (with-open-file (s (merge-pathnames "lisp-mcp.asd" dir) :direction :output)
+        (write-string "(defsystem \"lisp-mcp\" :version \"0.7.7\")
+(defsystem \"lisp-mcp/agent\" :version \"0.7.4\")" s))
+      (let ((m (cl-repository-client/quickload::still-missing-message
+                '("lisp-mcp/agent") '(("lisp-mcp/agent" . "0.7.7")))))
+        (ok (search "system lisp-mcp/agent is 0.7.4 in lisp-mcp 0.7.7" m) m)
+        (ok (search "below the required 0.7.7" m) m)
+        (ng (search "ASDF does not find" m) m)))))
+
 (deftest client-tree-package-reads-the-package-directory
   "cl-repository#167: install.sh puts the client's dependencies in
    CL_REPOSITORY_DEST as <package>-<version>/ (the packager's tar prefix).

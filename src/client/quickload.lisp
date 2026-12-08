@@ -544,9 +544,12 @@
                          ;; the newest commit could never be met (0.27.49). It stays; the lock
                          ;; records the digest the anchor names (REMOTE-DIGEST, #216).
                          (not (string-equal version "latest"))
-                         (not (held-p package))
-                         (not (assoc package found :test #'string=)))
-                (push (list package version where) found)))))))
+                         (not (held-p package)))
+                ;; FOURTH: the names that reached PACKAGE's tree
+                (let ((entry (assoc package found :test #'string=)))
+                  (if entry
+                      (push name (fourth entry))
+                      (push (list package version where (list name)) found)))))))))
     (when (or found foreign)
       (setf found (nreverse found)
             foreign (nreverse foreign))
@@ -566,10 +569,17 @@
                           do (msg "~&; cl-repo: installed ~a ~a is another package's image; ~
                                    resolving it again~%" own version)
                              (push (cons own v) outdated)))
-                (loop for (package version where) in found
+                (loop for (package version where names) in found
                       for newest = (newest-published-version package)
                       when (and newest (version< version newest)
-                                (not (assoc package outdated :test #'string=)))
+                                (not (assoc package outdated :test #'string=))
+                                ;; reached only through names that resolve to
+                                ;; packages of their own now: the closure does
+                                ;; not need this carrier (#329)
+                                (notevery (lambda (name)
+                                            (assoc (oci-package-name (asdf-primary-system-name name))
+                                                   outdated :test #'string=))
+                                          names))
                         do (msg "~&; cl-repo: ~a ~a is ~a and ~a is published; ~
                                  resolving the newest~%" package version where newest)
                            (push (cons package newest) outdated)))
@@ -592,7 +602,12 @@
          (dir (when version
                 (ignore-errors
                   (truename (merge-pathnames (format nil "~a/~a/" primary version)
-                                             (systems-root)))))))
+                                             (systems-root))))))
+         ;; a secondary's own :version (its primary's when it has none)
+         (own (and dir minimum (string/= primary target)
+                   (ignore-errors
+                    (cl-repository-client/dep-satisfy:asd-form-version
+                     (merge-pathnames (format nil "~a.asd" primary) dir) target)))))
     (flet ((resolved-elsewhere (what)
              (multiple-value-bind (file resolved) (cl-repository-client/dep-satisfy:resolved-copy target)
                (if (and file (not (uiop:subpathp (uiop:truename* file) dir)))
@@ -626,6 +641,11 @@
                         ~@[; the registry has ~a~]~@[ (published versions: ~{~a~^, ~})~]"
                    target version (uiop:native-namestring dir) minimum
                    (car (last published)) published)))
+        ;; a secondary system with a :version of its own below MINIMUM:
+        ;; the package version meets it, the system does not (#308)
+        ((and own (tag-older-than-p own minimum))
+         (format nil "system ~a is ~a in ~a ~a (~a), below the required ~a"
+                 target own primary version (uiop:native-namestring dir) minimum))
         (minimum
          (resolved-elsewhere (format nil "meets the required ~a for ~a" minimum target)))
         (t
@@ -819,12 +839,26 @@
                                                (push n queue))))))))))
     (nreverse seen)))
 
+(defun asd-directory (name)
+  "The directory of the .asd ASDF finds NAME in, or NIL."
+  (let* ((system (ignore-errors (asdf:find-system name nil)))
+         (file (and system (asdf:system-source-file system))))
+    (and file (uiop:pathname-directory-pathname (or (probe-file file) file)))))
+
+(defun checkout-system-p (name system-name)
+  "True when ASDF finds NAME in the directory SYSTEM-NAME's .asd is in: the
+   checkout defines it (another top-level .asd), so it is a local root."
+  (let ((here (asd-directory system-name))
+        (there (asd-directory name)))
+    (and here there (uiop:pathname-equal here there))))
+
 (defun dependency-roots (system-name &key (also-tests t) with)
   "Where ENSURE-SYSTEM-DEPENDENCIES walks from for the local SYSTEM-NAME:
    (values local-roots extras unfindable). LOCAL-ROOTS: SYSTEM-NAME, with
    ALSO-TESTS its test system (SYSTEM-NAME/tests, or ALSO-TESTS when a name)
-   and the systems its TEST-OP delegates to, and the secondary systems of
-   SYSTEM-NAME among WITH. EXTRAS: the other WITH names. UNFINDABLE: the
+   and the systems its TEST-OP delegates to, the secondary systems of
+   SYSTEM-NAME among WITH, and the WITH names the checkout defines
+   (CHECKOUT-SYSTEM-P, #330). EXTRAS: the other WITH names. UNFINDABLE: the
    secondary systems among WITH that ASDF does not find."
   (let ((name (string-downcase (string system-name)))
         (local-roots '())
@@ -832,11 +866,13 @@
         (unfindable '()))
     (push name local-roots)
     (dolist (e (extra-with-install-names with))
-      (if (string= (asdf:primary-system-name e) name)
-          (if (asdf:find-system e nil)
-              (pushnew e local-roots :test #'string=)
-              (push e unfindable))
-          (push e extras)))
+      (cond ((string= (asdf:primary-system-name e) name)
+             (if (asdf:find-system e nil)
+                 (pushnew e local-roots :test #'string=)
+                 (push e unfindable)))
+            ((checkout-system-p e name)
+             (pushnew e local-roots :test #'string=))
+            (t (push e extras))))
     (when also-tests
       (let ((ts (if (stringp also-tests)
                     (string-downcase also-tests)
