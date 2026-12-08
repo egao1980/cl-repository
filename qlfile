@@ -17,6 +17,10 @@ ql trivial-gray-streams
 github egao1980/rove
 # cl-stack HTTP (wire protocol + dexador backend; replaces direct dexador in oci-client)
 github egao1980/encoding-protocol
+# cl-oci digests move to crypto-protocol's built-in SHA-256 / SHA-512 (no
+# ironclad): in the client tree one release ahead, so this checkout's CI finds them
+github egao1980/crypto-protocol
+github egao1980/asn1-protocol
 github egao1980/compression-protocol
 github egao1980/http-protocol
 # http-protocol 0.4.1+ depends on mime-protocol (→ serdes-protocol)
