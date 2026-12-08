@@ -77,7 +77,7 @@ The `.asd` is read as data: `:version`, `:depends-on` and `:properties`. A `#.` 
 
 ### The lock file
 
-`cl-repo sync` records the dependency closure in `cl-repo.lock`. While the lock is current (the project's `.asd`, `qlfile`, `qlfile.lock` and `cl-repo.conf` still have the content they had), sync installs from it. Otherwise it resolves again and rewrites the lock. `--locked` fails when the lock is not current; `--no-lock` ignores it. `cl-repo restore` installs every lock entry again. Details: [docs/reference.md](docs/reference.md#the-lock-file).
+`cl-repo sync` records the dependency closure in `cl-repo.lock`. While the lock is current (the project's `.asd`, `qlfile`, `qlfile.lock` and `cl-repo.conf` still have the content they had), sync installs from it. Otherwise it resolves again and rewrites the lock. `--locked` fails when the lock is not current; `--no-lock` ignores it. `cl-repo restore` installs every lock entry again. Packages the project loads from the client's own tree are locked too, marked `:client-tree t`; when the client has another version of one, sync fails unless `--client-tree install` or `--client-tree accept` says which to use. Details: [docs/reference.md](docs/reference.md#the-lock-file).
 
 ### The store
 

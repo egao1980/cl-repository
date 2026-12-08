@@ -4,6 +4,7 @@
                 #:lockfile-entry #:lockfile-entry-system #:lockfile-entry-version
                 #:lockfile-entry-index-digest #:lockfile-entry-source-digest
                 #:lockfile-entry-overlay-digest #:lockfile-entry-registry
+                #:lockfile-entry-client-tree
                 #:read-lockfile #:write-lockfile #:add-lockfile-entry
                 #:read-lockfile-inputs)
   (:import-from :cl-repository-client/installer
@@ -162,3 +163,27 @@
       (ok (string= (install-result-overlay-digest r) "sha256:ovl"))
       (ok (string= (install-result-registry-url r) "ghcr.io"))
       (ok (install-result-path r)))))
+
+(deftest lockfile-client-tree-marker-round-trip
+  "#172: an entry for a package the client's own tree provides is written
+   with :client-tree t; an entry without the key (an older lock) reads as
+   NIL."
+  (let ((tmp-path (merge-pathnames "cl-repo-client-tree-test.lock" (uiop:temporary-directory))))
+    (unwind-protect
+         (progn
+           (write-lockfile (list (make-instance 'lockfile-entry
+                                                :system "alexandria" :version "1.0.1"
+                                                :index-digest "sha256:aaa" :registry "https://ghcr.io"
+                                                :client-tree t)
+                                 (make-instance 'lockfile-entry
+                                                :system "cffi" :version "0.24.1"
+                                                :index-digest "sha256:bbb" :registry "https://ghcr.io"))
+                           tmp-path)
+           (let ((text (uiop:read-file-string tmp-path))
+                 (loaded (read-lockfile tmp-path)))
+             (ok (search ":client-tree t" text))
+             (ok (lockfile-entry-client-tree (first loaded)))
+             (ng (lockfile-entry-client-tree (second loaded)))
+             (ng (search ":client-tree" text :start2 (1+ (search ":client-tree" text)))
+                 "only the marked entry carries the key")))
+      (when (probe-file tmp-path) (delete-file tmp-path)))))

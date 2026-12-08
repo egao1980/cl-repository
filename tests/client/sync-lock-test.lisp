@@ -3,12 +3,17 @@
   (:import-from :cl-repository-client/project #:cmd-sync #:cmd-test #:cmd-lock-project)
   (:import-from :cl-repository-client/sync-lock
                 #:lockfile-not-current #:lockfile-stale-reason #:closure-packages
-                #:closure-line-conflicts #:lockfile-tag-moved #:project-inputs)
+                #:closure-line-conflicts #:lockfile-tag-moved #:project-inputs
+                #:closure-client-packages #:client-tree-version-mismatch
+                #:client-tree-version-mismatch-system #:client-tree-version-mismatch-locked
+                #:client-tree-version-mismatch-client #:install-locked-version
+                #:use-client-version #:*client-tree-drift*)
   (:import-from :cl-repository-client/commands #:lockfile-digest-mismatch)
   (:import-from :cl-repository-client/lockfile
                 #:lockfile-entry #:read-lockfile #:write-lockfile #:read-lockfile-inputs
                 #:lockfile-entry-system #:lockfile-entry-version
-                #:lockfile-entry-index-digest #:lockfile-entry-registry)
+                #:lockfile-entry-index-digest #:lockfile-entry-registry
+                #:lockfile-entry-client-tree)
   (:import-from :cl-repository-client/installer #:make-install-result #:system-install-path)
   (:import-from :cl-oci/config #:cl-system-config))
 (in-package :cl-repository-client/tests/sync-lock-test)
@@ -1617,3 +1622,252 @@
 (deftest issue-367-an-older-unversioned-install-with-a-client-copy-pulls-the-floor
   "trivial-garbage: installed under 0.21, its .asd with no :version."
   (with-fake-registry (dir) (%issue-367 dir "1.0" nil :client t)))
+
+;;; Client-tree packages in the lock (#172, #182). The client keeps its own
+;;; dependencies in CL_REPOSITORY_DEST/NAME-VERSION/ (alexandria, babel,
+;;; http-protocol, ...). A project whose closure loads one from there gets
+;;; a lock entry for it, at the client's version, marked :client-tree t.
+;;; A later sync checks the entry against the client that runs: another
+;;; version there signals CLIENT-TREE-VERSION-MISMATCH, with restarts to
+;;; install the locked version into the install tree or to take the
+;;; client's copy into the lock.
+
+(defun write-client-package (dest name version &optional depends-on)
+  "DEST/NAME-VERSION/NAME.asd, as setup-client.sh extracts a package."
+  (let ((dir (merge-pathnames (format nil "~a-~a/" name version) dest)))
+    (ensure-directories-exist dir)
+    (with-open-file (o (merge-pathnames (format nil "~a.asd" name) dir)
+                       :direction :output :if-exists :supersede)
+      (format o "(defsystem ~s :version ~s :depends-on ~s)~%" name version depends-on))
+    dir))
+
+(defun fake-batch (batch)
+  "REGISTRY-REQUEST-BATCH of the fake registry: each HEAD of a tag answers
+   with its FAKE-DIGEST."
+  (mapcar (lambda (request)
+            (destructuring-bind (registry method path &rest keys) request
+              (declare (ignore registry method keys))
+              ;; /v2/ns/NAME/manifests/REF
+              (let* ((parts (uiop:split-string path :separator "/"))
+                     (name (nth 3 parts))
+                     (ref (nth 5 parts))
+                     (headers (make-hash-table :test 'equal)))
+                (setf (gethash "docker-content-digest" headers) (fake-digest name ref))
+                (list nil 200 headers))))
+          batch))
+
+(defun call-with-client-tree (dir packages thunk)
+  "Run THUNK (with the client tree DEST) while CL_REPOSITORY_DEST names a
+   client tree beside the project DIR that holds PACKAGES, each (name
+   version depends-on). The registry answers HEADs."
+  (let ((dest (merge-pathnames "client-dest/" (uiop:pathname-parent-directory-pathname dir)))
+        (old-dest (uiop:getenv "CL_REPOSITORY_DEST")))
+    (ensure-directories-exist dest)
+    (loop for (name version depends-on) in packages
+          do (write-client-package dest name version depends-on))
+    (setf (uiop:getenv "CL_REPOSITORY_DEST") (namestring dest))
+    (unwind-protect
+         (with-stubs ((cl-oci-client/pull:head-manifest #'fake-head)
+                      (cl-oci-client/registry:registry-request-batch #'fake-batch))
+           (funcall thunk dest))
+      (setf (uiop:getenv "CL_REPOSITORY_DEST") (or old-dest "")))))
+
+(defmacro with-client-tree ((dir dest &rest packages) &body body)
+  `(call-with-client-tree ,dir (quote ,packages)
+                          (lambda (,dest) (declare (ignorable ,dest)) ,@body)))
+
+(defun replace-client-package (dest name old new)
+  "The client tree DEST now holds NAME NEW in place of NAME OLD, as after a
+   client upgrade."
+  (uiop:delete-directory-tree (merge-pathnames (format nil "~a-~a/" name old) dest)
+                              :validate t)
+  (write-client-package dest name new))
+
+(defun lock-entry-of (dir system)
+  (find system (read-lockfile (merge-pathnames "cl-repo.lock" dir))
+        :key #'lockfile-entry-system :test #'string=))
+
+(defun client-tree-lock-p (dir system)
+  (let ((entry (lock-entry-of dir system)))
+    (and entry (lockfile-entry-client-tree entry))))
+
+(defun sync-error (dir &rest keys)
+  "The condition SYNC signals, or NIL."
+  (handler-case (progn (apply #'sync dir keys) nil)
+    (error (e) e)))
+
+(deftest issue-172-a-client-tree-package-is-locked-with-a-marker
+  "The client's tree has lk-b 2.0, the newest the registry publishes. The
+   sync uses that copy, installs nothing of it, and locks it at 2.0 with
+   :client-tree t and the digest its tag names."
+  (with-fake-registry (dir)
+    (write-asd dir '("cl-repo-lk-b"))
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (let ((calls (sync dir)))
+        (ok (null (assoc "cl-repo-lk-b" (calls-installs calls) :test #'string=))
+            (format nil "lk-b is not installed: ~s" (calls-installs calls)))
+        (ok (equal '("cl-repo-lk-b" "2.0" "sha256:cl-repo-lk-b-2.0" "https://fake.test")
+                   (assoc "cl-repo-lk-b" (lock-of dir) :test #'string=))
+            (format nil "the lock has lk-b 2.0 (lock: ~s)" (lock-of dir)))
+        (ok (client-tree-lock-p dir "cl-repo-lk-b") "marked as the client's")
+        (ok (search ":client-tree t" (uiop:read-file-string (merge-pathnames "cl-repo.lock" dir)))
+            "written as :client-tree t")
+        (ok (equal '(("cl-repo-lk-b" . "2.0")) (closure-client-packages '("cl-repo-lk-b")))
+            "the closure loads it from the client's tree")))))
+
+(deftest issue-172-a-lock-with-a-client-tree-entry-is-current
+  (with-fake-registry (dir)
+    (write-asd dir '("cl-repo-lk-b"))
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (sync dir)
+      (let ((before (uiop:read-file-string (merge-pathnames "cl-repo.lock" dir)))
+            (calls (sync dir :locked t)))
+        (ok (quiet-p calls) "nothing resolved")
+        (ok (null (calls-installs calls)) "nothing installed")
+        (ok (equal before (uiop:read-file-string (merge-pathnames "cl-repo.lock" dir)))
+            "the lock is unchanged")))))
+
+(deftest issue-172-an-old-lock-without-the-client-entry-gets-it
+  "A lock an older client wrote has no entry for client-tree packages. It
+   stays current; a sync adds the entries, --locked leaves the file alone."
+  (with-fake-registry (dir)
+    (write-asd dir '("cl-repo-lk-b"))
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (sync dir)
+      (ok (client-tree-lock-p dir "cl-repo-lk-b") "lk-b is locked")
+      (let ((lock (merge-pathnames "cl-repo.lock" dir)))
+        (write-lockfile (remove "cl-repo-lk-b" (read-lockfile lock)
+                                :key #'lockfile-entry-system :test #'string=)
+                        lock (read-lockfile-inputs lock))
+        (let ((calls (sync dir :locked t)))
+          (ok (quiet-p calls) "--locked: current, nothing resolved")
+          (ng (lock-entry-of dir "cl-repo-lk-b") "--locked: the file stays as it is"))
+        (let ((calls (sync dir)))
+          (ok (quiet-p calls) "current, nothing resolved")
+          (ok (client-tree-lock-p dir "cl-repo-lk-b") "the entry was added"))))))
+
+(deftest issue-172-a-machine-without-the-client-copy-installs-the-locked-entry
+  (with-fake-registry (dir)
+    (write-asd dir '("cl-repo-lk-b"))
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (sync dir)
+      (uiop:delete-directory-tree (merge-pathnames "cl-repo-lk-b-2.0/" dest) :validate t)
+      (let ((calls (sync dir :locked t)))
+        (ok (quiet-p calls) "nothing resolved")
+        (ok (member '("cl-repo-lk-b" . "2.0") (calls-installs calls) :test #'equal)
+            (format nil "lk-b 2.0 is installed from the lock: ~s" (calls-installs calls)))
+        (ok (equal '(("cl-repo-lk-b" . "2.0")) (closure-packages '("cl-repo-lk-b")))
+            "and loaded from the install tree")))))
+
+(defun %drifted (dir dest)
+  "Lock lk-b 2.0 from the client tree, then give the client 1.0 instead."
+  (write-asd dir '("cl-repo-lk-b"))
+  (sync dir)
+  (replace-client-package dest "cl-repo-lk-b" "2.0" "1.0"))
+
+(deftest issue-182-another-client-copy-than-the-locked-one-signals
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (%drifted dir dest)
+      (dolist (locked '(nil t))
+        (let ((restarts '())
+              (seen nil))
+          (handler-case
+              (handler-bind ((client-tree-version-mismatch
+                               (lambda (c)
+                                 (setf seen c
+                                       restarts (mapcar #'restart-name (compute-restarts c))))))
+                (sync dir :locked locked))
+            (error () nil))
+          (ok (typep seen 'client-tree-version-mismatch)
+              (format nil "~:[a sync~;--locked~] signals CLIENT-TREE-VERSION-MISMATCH" locked))
+          (when seen
+            (ok (equal (list "cl-repo-lk-b" "2.0" "1.0")
+                       (list (client-tree-version-mismatch-system seen)
+                             (client-tree-version-mismatch-locked seen)
+                             (client-tree-version-mismatch-client seen)))
+                "it names the package, the locked and the client's version")
+            (ok (search "--client-tree" (princ-to-string seen)) "the report says what to do"))
+          (ok (and (member 'install-locked-version restarts)
+                   (member 'use-client-version restarts))
+              (format nil "both restarts are offered: ~s" restarts)))))))
+
+(deftest issue-182-install-locked-version-installs-the-lock
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (%drifted dir dest)
+      (handler-bind ((client-tree-version-mismatch
+                       (lambda (c) (declare (ignore c)) (invoke-restart 'install-locked-version))))
+        (let ((calls (sync dir)))
+          (ok (quiet-p calls) "nothing resolved")
+          (ok (member '("cl-repo-lk-b" . "2.0") (calls-installs calls) :test #'equal)
+              (format nil "lk-b 2.0 is installed: ~s" (calls-installs calls)))))
+      (ok (equal '(("cl-repo-lk-b" . "2.0")) (closure-packages '("cl-repo-lk-b")))
+          "the project loads the locked 2.0 from the install tree")
+      (ok (equal "2.0" (lockfile-entry-version (lock-entry-of dir "cl-repo-lk-b")))
+          "the lock still says 2.0"))))
+
+(deftest issue-182-use-client-version-updates-the-lock
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (%drifted dir dest)
+      (handler-bind ((client-tree-version-mismatch
+                       (lambda (c) (declare (ignore c)) (invoke-restart 'use-client-version))))
+        (let ((calls (sync dir)))
+          (ok (null (calls-installs calls)) "nothing installed")))
+      (ok (equal '("cl-repo-lk-b" "1.0" "sha256:cl-repo-lk-b-1.0" "https://fake.test")
+                 (assoc "cl-repo-lk-b" (lock-of dir) :test #'string=))
+          (format nil "the lock has the client's 1.0: ~s" (lock-of dir)))
+      (ok (client-tree-lock-p dir "cl-repo-lk-b") "still marked")
+      (ok (equal '(("cl-repo-lk-b" . "1.0")) (closure-client-packages '("cl-repo-lk-b")))
+          "the project loads the client's copy"))))
+
+(deftest issue-182-the-client-tree-option-picks-a-restart
+  "`--client-tree install|accept` (CL_REPO_CLIENT_TREE) sets
+   *CLIENT-TREE-DRIFT*: the CLI has no debugger to choose a restart in."
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (%drifted dir dest)
+      (let ((*client-tree-drift* :install))
+        (ok (null (sync-error dir)) "install: no error")
+        (ok (equal '(("cl-repo-lk-b" . "2.0")) (closure-packages '("cl-repo-lk-b")))))))
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (%drifted dir dest)
+      (let ((*client-tree-drift* :accept))
+        (ok (null (sync-error dir)) "accept: no error")
+        (ok (equal "1.0" (lockfile-entry-version (lock-entry-of dir "cl-repo-lk-b"))))))))
+
+(deftest issue-182-a-resolving-sync-checks-the-old-lock-too
+  "The project's .asd changed, so the lock is resolved again: the client's
+   lk-b 1.0 does not silently replace the locked 2.0."
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (%drifted dir dest)
+      (with-open-file (o (merge-pathnames (format nil "~a.asd" *project*) dir)
+                         :direction :output :if-exists :supersede)
+        (format o "(defsystem ~s :description \"edited\" :depends-on (\"cl-repo-lk-b\"))~%" *project*))
+      (ok (typep (sync-error dir) 'client-tree-version-mismatch)))))
+
+(deftest issue-182-a-client-package-over-a-replaced-dependency-is-installed-too
+  "cl-repository#182: lk-u (newest, in the client's tree) needs lk-b, and the
+   client's lk-b 1.0 is older than the published 2.0, which the sync puts
+   in the install tree (#167). The project image would compile the client's
+   lk-u, at its one fasl path, against lk-b 2.0, and the client would load
+   that fasl against its own 1.0. lk-u goes into the install tree too, at
+   the client's version."
+  (with-fake-registry (dir)
+    (let ((*spec* (append *spec* '(("cl-repo-lk-u" ("1.0" "cl-repo-lk-b"))))))
+      (write-asd dir '("cl-repo-lk-u"))
+      (with-client-tree (dir dest ("cl-repo-lk-b" "1.0") ("cl-repo-lk-u" "1.0" ("cl-repo-lk-b")))
+        (let ((calls (sync dir)))
+          (ok (member '("cl-repo-lk-b" . "2.0") (calls-installs calls) :test #'equal)
+              (format nil "lk-b 2.0 is installed (#167): ~s" (calls-installs calls)))
+          (ok (member '("cl-repo-lk-u" . "1.0") (calls-installs calls) :test #'equal)
+              (format nil "and lk-u 1.0 too: ~s" (calls-installs calls))))
+        (ok (equal '(("cl-repo-lk-b" . "2.0") ("cl-repo-lk-u" . "1.0"))
+                   (closure-packages '("cl-repo-lk-u" "cl-repo-lk-b")))
+            "the project loads both from the install tree")
+        (ok (null (closure-client-packages '("cl-repo-lk-u" "cl-repo-lk-b")))
+            "and nothing from the client's tree")
+        (ng (client-tree-lock-p dir "cl-repo-lk-u") "lk-u is an install-tree entry")))))

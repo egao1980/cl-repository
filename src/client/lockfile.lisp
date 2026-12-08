@@ -9,6 +9,7 @@
            #:lockfile-entry-overlay-digest
            #:lockfile-entry-overlay-digests
            #:lockfile-entry-registry
+           #:lockfile-entry-client-tree
            #:read-lockfile
            #:read-lockfile-inputs
            #:write-lockfile
@@ -26,7 +27,11 @@
                    :accessor lockfile-entry-overlay-digest :initform nil)
    (overlay-digests :type list :initarg :overlay-digests
                     :accessor lockfile-entry-overlay-digests :initform nil)
-   (registry :type string :initarg :registry :accessor lockfile-entry-registry)))
+   (registry :type string :initarg :registry :accessor lockfile-entry-registry)
+   ;; #172: the project loads this package from the client's own tree
+   ;; (CL_REPOSITORY_DEST), not the install tree. Written as :client-tree t;
+   ;; a lock an older client wrote has no such key.
+   (client-tree :initarg :client-tree :accessor lockfile-entry-client-tree :initform nil)))
 
 (defun lockfile-path (&optional (directory (uiop:getcwd)))
   (merge-pathnames "cl-repo.lock" directory))
@@ -42,6 +47,8 @@
       (setf plist (append plist (list :overlay-digest (lockfile-entry-overlay-digest entry)))))
     (when (lockfile-entry-overlay-digests entry)
       (setf plist (append plist (list :overlay-digests (lockfile-entry-overlay-digests entry)))))
+    (when (lockfile-entry-client-tree entry)
+      (setf plist (append plist (list :client-tree t))))
     plist))
 
 (defun plist-to-entry (plist)
@@ -52,7 +59,8 @@
                  :source-digest (getf plist :source-digest)
                  :overlay-digest (getf plist :overlay-digest)
                  :overlay-digests (getf plist :overlay-digests)
-                 :registry (getf plist :registry)))
+                 :registry (getf plist :registry)
+                 :client-tree (and (getf plist :client-tree) t)))
 
 (defun read-lockfile (&optional (path (lockfile-path)))
   "Read a lockfile, returning a list of LOCKFILE-ENTRY objects."
