@@ -20,6 +20,7 @@
            #:own-copy-search
            #:registry-search
            #:own-copies-form
+           #:running-client-directories
            #:*locked-versions*
            #:load-system-init-files
            #:output-translations-form
