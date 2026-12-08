@@ -3,7 +3,7 @@
   (:import-from :cl-oci-client/http #:http-exchange)
   (:import-from :babel #:string-to-octets)
   (:import-from :cl-oci/runtime #:*quiet* #:*dry-run* #:msg)
-  (:import-from :cl-oci/digest #:compute-digest #:digest-hex)
+  (:import-from :ironclad #:digest-sequence #:byte-array-to-hex-string)
   (:import-from :cl-oci-client/registry #:registry #:make-registry)
   (:import-from :cl-oci-client/push #:push-blob-check-and-push #:push-manifest)
   (:import-from :cl-oci/media-types #:+oci-image-manifest-v1+ #:+oci-image-index-v1+)
@@ -26,6 +26,11 @@
            #:export-summary))
 (in-package :cl-repository-ql-exporter/exporter)
 
+(defun archive-md5-hex (octets)
+  "Lower-case hex MD5 of OCTETS, as releases.txt gives it (#258). MD5 is only
+   the exporter's: ironclad's MD5 subsystem; the client loads no ironclad."
+  (byte-array-to-hex-string (digest-sequence :md5 octets)))
+
 (defun download-archive (url &key expected-md5)
   "Download a .tgz archive, return as octet vector.
    When EXPECTED-MD5 is given (from releases.txt), verify it and signal
@@ -39,7 +44,7 @@
                  ((vector (unsigned-byte 8)) body)
                  (string (string-to-octets body :encoding :latin-1)))))
     (when (and expected-md5 (plusp (length expected-md5)))
-      (let ((actual (digest-hex (compute-digest data :algorithm "md5"))))
+      (let ((actual (archive-md5-hex data)))
         (unless (string-equal actual expected-md5)
           (error "MD5 mismatch for ~a: expected ~a, got ~a" url expected-md5 actual))))
     data))

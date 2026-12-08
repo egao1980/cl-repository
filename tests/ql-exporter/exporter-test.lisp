@@ -25,8 +25,9 @@
       (setf (fdefinition 'cl-oci-client/http:http-exchange) old))))
 
 (deftest download-archive-checks-the-md5
-  "#258: the archive's MD5 from releases.txt is checked, in the exporter's
-   own image (cl-oci loads ironclad's digests one by one since #248)."
+  "#258: the archive's MD5 from releases.txt is checked. MD5 is the
+   exporter's own dependency (ironclad/digest/md5); cl-oci and the client
+   load no ironclad."
   (let ((data nil) (bad nil))
     ;; outside OK: Rove handler-cases the form it checks
     (call-with-archive-server
@@ -45,3 +46,11 @@
                    (error (e) (princ-to-string e))))))
     (ok (typep data '(vector (unsigned-byte 8))) (princ-to-string data))
     (ok (and (stringp bad) (search "MD5 mismatch" bad)) bad)))
+
+(deftest archive-md5-hex
+  (ok (string= "5d41402abc4b2a76b9719d911017c592"
+               (cl-repository-ql-exporter/exporter::archive-md5-hex
+                (babel:string-to-octets "hello" :encoding :utf-8))))
+  (ok (string= "d41d8cd98f00b204e9800998ecf8427e"
+               (cl-repository-ql-exporter/exporter::archive-md5-hex
+                (make-array 0 :element-type '(unsigned-byte 8))))))

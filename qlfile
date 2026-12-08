@@ -1,5 +1,6 @@
 ql yason
-ql ironclad
+# dev-only: the QL exporter's MD5 (#258). Not in the client tree: setup-client skips dev-only lines
+ql ironclad # dev-only
 ql babel
 # dexador: the egao1980 fork, 0.9.16.2; http-backend-dexador 0.2.7 requires it
 github egao1980/dexador
@@ -17,8 +18,7 @@ ql trivial-gray-streams
 github egao1980/rove
 # cl-stack HTTP (wire protocol + dexador backend; replaces direct dexador in oci-client)
 github egao1980/encoding-protocol
-# cl-oci digests move to crypto-protocol's built-in SHA-256 / SHA-512 (no
-# ironclad): in the client tree one release ahead, so this checkout's CI finds them
+# cl-oci digests: crypto-protocol's built-in SHA-256 / SHA-512 (no ironclad)
 github egao1980/crypto-protocol
 github egao1980/asn1-protocol
 github egao1980/compression-protocol

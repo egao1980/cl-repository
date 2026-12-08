@@ -4,7 +4,7 @@
 ;;;; Loaded as source, once ASDF is loaded, into the image of `cl-repo test`
 ;;;; (and the client's image when the suite runs in it). A cold compile of
 ;;;; the dependencies (a fresh CI runner, a new SBCL) printed thousands of
-;;;; optimization notes and style-warnings, ironclad's and cl-unicode's above
+;;;; optimization notes and style-warnings, cl-unicode's above
 ;;;; all, around the few lines of the project's own. Here the compile of a
 ;;;; Lisp file outside *OWN-DIRECTORIES* muffles them and does not print its
 ;;;; "; compiling file" lines. A real WARNING (and an error) of a dependency

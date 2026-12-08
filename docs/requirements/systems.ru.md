@@ -4,7 +4,7 @@
 
 ## Подсистемы
 
-- `cl-oci`: модель OCI (дескрипторы, manifests, index, config, serialization).
+- `cl-oci`: модель OCI (дескрипторы, manifests, index, config, serialization). Дайджесты SHA-256/SHA-512 — встроенный код crypto-protocol, без ironclad.
 - `cl-oci-client`: HTTP-клиент OCI Distribution Spec.
 - `cl-repository-packager`: упаковка CL-систем в OCI.
 - `cl-repository-client`: установка/резолв/CLI. Init-файлов нет: пакеты сами загружают свои нативные библиотеки.

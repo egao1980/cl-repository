@@ -322,8 +322,10 @@ path = sys.argv[1]
 out = []
 with open(path, encoding="utf-8") as f:
     for raw in f:
-        line = raw.split("#", 1)[0].strip()
-        if not line:
+        line, _, comment = raw.partition("#")
+        line = line.strip()
+        # "ql ironclad # dev-only": for the repo tests and tools, not the client
+        if not line or comment.strip().startswith("dev-only"):
             continue
         parts = line.split()
         kind = parts[0]

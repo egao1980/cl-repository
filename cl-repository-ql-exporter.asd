@@ -23,3 +23,6 @@
 (register-system-packages "http-protocol" '(:http-protocol :http))
 (register-system-packages "http-backend-dexador" '(:http-backend-dexador))
 (register-system-packages "babel" '(:babel))
+;; MD5 of the Quicklisp archives (#258): ironclad's MD5 alone, not all of
+;; ironclad. The exporter's own dependency; cl-oci and the client have none.
+(register-system-packages "ironclad/digest/md5" '(:ironclad))

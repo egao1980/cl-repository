@@ -4,7 +4,7 @@
 
 ## サブシステム
 
-- `cl-oci`: OCI データモデル（descriptor/manifest/index/config/serialization）
+- `cl-oci`: OCI データモデル（descriptor/manifest/index/config/serialization）。SHA-256/SHA-512 ダイジェストは crypto-protocol の組み込み実装（ironclad 不要）
 - `cl-oci-client`: OCI Distribution Spec HTTP クライアント
 - `cl-repository-packager`: CL システムを OCI へパッケージング
 - `cl-repository-client`: インストール/解決/CLI。init ファイルは使わない（パッケージが自身のネイティブライブラリをロードする）
