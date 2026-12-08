@@ -63,9 +63,17 @@
            (cl-repo:ensure-systems "cl-repository-packager" :default-source :oci))
        (cl-repo:ensure-systems "cl-oci-client" :default-source :oci))))
   (cl-repository-client/asdf-integration:configure-asdf-source-registry)
-  (%ci-muffle
-   (lambda ()
-     (asdf:load-system "cl-repository-packager")
-     (asdf:load-system "cl-oci-client"))))
+  ;; Systems the client already runs (fast-http via dexador) stay where they
+  ;; were loaded from; a newer install-tree copy is not loaded over them (#370).
+  (let* ((pkg (find-package "CL-OCI-CLIENT/PIN"))
+         (pin (and pkg (find-symbol "CALL-WITH-LOADED-SYSTEMS-PINNED" pkg)))
+         (load (lambda ()
+                 (asdf:load-system "cl-repository-packager")
+                 (asdf:load-system "cl-oci-client"))))
+    (%ci-muffle
+     (lambda ()
+       (if (and pin (fboundp pin))
+           (funcall pin load :warn-shadowing nil)
+           (funcall load))))))
 
 (%ensure-packager)

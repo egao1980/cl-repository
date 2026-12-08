@@ -293,11 +293,13 @@
      (%registry-form (remove nil (list (namestring (cl-repo:systems-root))
                                        (cl-repository-ci-lib:nonempty-env "CL_REPOSITORY_DEST")))))
     (cl-repository-ci-lib:log-stage "load packager")
+    ;; This image already runs cl-oci-client and its deps (fast-http through
+    ;; dexador). Newer copies in the install tree stay out of it (#370).
     (unwind-protect
          (%ci-muffle
           (lambda ()
-            (asdf:load-system "cl-repository-packager")
-            (asdf:load-system "cl-oci-client")))
+            (cl-repository-ci-lib:load-keeping-loaded-systems
+             '("cl-repository-packager" "cl-oci-client"))))
       (asdf:initialize-source-registry saved))))
 
 (defun %run-publish ()
