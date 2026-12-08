@@ -176,7 +176,7 @@ cl-repo info cffi:latest
 cl-repo prune
 ```
 
-`cl-repo --help` で全コマンドとオプションを表示する。上にないもの: `load <names…>`（必要ならインストールしてロード）、`update`（インストール済みの全システム）、`list`（`--remote` で registry に問い合わせ）、`search <query>`、`lock`（インストール済みのシステムから lock を作る）、`restore`（最新かどうかに関係なく `cl-repo.lock` の全エントリを入れる）、`verify [name]`（インストール済みのシステムをファイルマニフェストと照合）、`config init` と `config show`（`cl-repo.conf`）。`--registry <url>` と `--namespace <ns>` で別の registry を選ぶ（既定は `https://ghcr.io` / `egao1980/cl-systems`）。`cl-repo --help` には `--quiet`、`--dry-run`、`load` のソースポリシー用オプション（`--with`、`--deny`、`--source` など）もある。
+`cl-repo --help` で全コマンドとオプションを表示する。上にないもの: `load <names…>`（必要ならインストールしてロード）、`update`（インストール済みの全システム）、`list`（`--remote` で registry に問い合わせ）、`search <query>`、`lock`（プロジェクト内では sync してから依存関係の閉包で `cl-repo.lock` を書く。プロジェクト外ではインストール済みの全システムの lock）、`restore`（最新かどうかに関係なく `cl-repo.lock` の全エントリを入れる）、`verify [name]`（インストール済みのシステムをファイルマニフェストと照合）、`config init` と `config show`（`cl-repo.conf`）。`--registry <url>` と `--namespace <ns>` で別の registry を選ぶ（既定は `https://ghcr.io` / `egao1980/cl-systems`）。`cl-repo --help` には `--quiet`、`--dry-run`、`load` のソースポリシー用オプション（`--with`、`--deny`、`--source` など）もある。
 
 `sync`、`test`、`grovel` はシステムを位置引数か `--system NAME` で受け取る。`.asd` が複数あるディレクトリで `cl-repo test cl-oci-client` を実行すると、そのシステムだけを sync してテストする。
 

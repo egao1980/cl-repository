@@ -427,12 +427,17 @@ main() {
   CLIENT_REF="${RESOLVED_REF}"
   log "Resolved cl-repository-client → ${CLIENT_VER} (${CLIENT_REF})"
 
-  rm -rf "${DEST}"
-  mkdir -p "${DEST}"
-  pull_extract "${CLIENT_REF}" "${DEST}"
+  # Built beside DEST and swapped in at the end (#177): a cl-repo that
+  # starts meanwhile sees the old tree whole, and two installs at once do
+  # not delete each other's half-built trees.
+  stage="${DEST%/}.new.$$"
+  rm -rf "${stage}"
+  mkdir -p "${stage}"
+  trap 'rm -rf "${stage}"' EXIT
+  pull_extract "${CLIENT_REF}" "${stage}"
 
-  CLIENT_DIR="$(find_client_dir "${DEST}")" \
-    || die "cl-repository-client.asd not found after oras pull into ${DEST}"
+  CLIENT_DIR="$(find_client_dir "${stage}")" \
+    || die "cl-repository-client.asd not found after oras pull into ${stage}"
 
   if [[ "${PULL_DEPS}" == "true" || "${PULL_DEPS}" == "1" ]]; then
     QLFILE="${CLIENT_DIR}/qlfile"
@@ -446,11 +451,21 @@ main() {
         s="$(nocr "${s}")"
         [[ -n "${s}" ]] && seeds+=("${s}")
       done <<< "${seeds_text}"
-      pull_system_tree "${DEST}" "${seeds[@]}"
+      pull_system_tree "${stage}" "${seeds[@]}"
     else
       log "No qlfile in extracted client; skipping dep pull"
     fi
   fi
+
+  # Two renames: DEST is missing only between them, never half-built.
+  local old="${DEST%/}.old.$$"
+  if [[ -e "${DEST}" ]]; then
+    mv "${DEST}" "${old}" || die "could not move ${DEST} aside"
+  fi
+  mv "${stage}" "${DEST}" || die "could not move ${stage} to ${DEST}"
+  trap - EXIT
+  rm -rf "${old}"
+  CLIENT_DIR="${DEST%/}${CLIENT_DIR#"${stage}"}"
 
   if command -v cygpath >/dev/null 2>&1; then
     # SBCL/ASDF on Windows wants D:/…, not the MSYS /d/… mount used by tar.

@@ -847,14 +847,27 @@ jobs:
           fi
           ros -e '(format t "~&lisp ~A ~A~%" (lisp-implementation-type) (lisp-implementation-version))' -q
 
+      # Cached: Maven Central rate-limits CI runners with 429 (#303). A
+      # self-hosted runner keeps ~/jna itself.
+      - name: Cache JNA jars
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v5
+        with:
+          path: ~/jna
+          key: jna-5.14.0
+
       - name: Install JNA (CFFI on ABCL)
         run: |
           JNA_VER=5.14.0
           mkdir -p "$HOME/jna"
-          curl -fsSL --retry 8 --retry-all-errors --retry-delay 5 -o "$HOME/jna/jna-${JNA_VER}.jar" \
-            "https://repo1.maven.org/maven2/net/java/dev/jna/jna/${JNA_VER}/jna-${JNA_VER}.jar"
-          curl -fsSL --retry 8 --retry-all-errors --retry-delay 5 -o "$HOME/jna/jna-platform-${JNA_VER}.jar" \
-            "https://repo1.maven.org/maven2/net/java/dev/jna/jna-platform/${JNA_VER}/jna-platform-${JNA_VER}.jar"
+          fetch() {
+            [[ -s "$HOME/jna/$1-${JNA_VER}.jar" ]] && return 0
+            # a rate limit wants a long wait: 15 s, then up to 6 retries
+            curl -fsSL --retry 6 --retry-all-errors --retry-delay 15 -o "$HOME/jna/$1-${JNA_VER}.jar" \
+              "https://repo1.maven.org/maven2/net/java/dev/jna/$1/${JNA_VER}/$1-${JNA_VER}.jar"
+          }
+          fetch jna
+          fetch jna-platform
           {
             echo "CLASSPATH=$HOME/jna/jna-${JNA_VER}.jar:$HOME/jna/jna-platform-${JNA_VER}.jar${CLASSPATH:+:$CLASSPATH}"
             echo "JAVA_TOOL_OPTIONS=--enable-native-access=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED ${JAVA_TOOL_OPTIONS:-}"

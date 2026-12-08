@@ -129,8 +129,12 @@ runs:
           rm -f "${marker}"
           export CL_REPO_CI_TEST_MARKER="${marker}"
         fi
+        # CL_REPOSITORY_LISP (e.g. ccl-bin/1.14): that Lisp, without making it
+        # Roswell's default (a shared self-hosted runner, #314).
+        lisp=()
+        [[ -n "${CL_REPOSITORY_LISP:-}" ]] && lisp=(-L "${CL_REPOSITORY_LISP}")
         # shellcheck disable=SC2086
-        ros ${heap} -l "${GITHUB_ACTION_PATH}/run.lisp" -q
+        ros ${lisp[@]+"${lisp[@]}"} ${heap} -l "${GITHUB_ACTION_PATH}/run.lisp" -q
         if [[ -n "${marker}" ]]; then
           if ! [[ -f "${marker}" && "$(tr -d '\r\n' < "${marker}")" == done ]]; then
             echo "::error::cl-repo test: the Lisp exited 0 before the test phase finished (no completion marker)"

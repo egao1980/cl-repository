@@ -2,7 +2,7 @@
   (:use :cl)
   (:import-from :cl-oci/runtime #:*quiet* #:*dry-run* #:msg)
   (:import-from :cl-repository-client/commands
-                #:cmd-install #:cmd-restore
+                #:cmd-install #:cmd-restore #:cmd-lock
                 #:*default-registry* #:*default-namespace*)
   (:import-from :cl-repository-client/quickload
                 #:add-registry #:ensure-system-dependencies #:ensure-systems
@@ -54,6 +54,7 @@
            #:expand-ci-env
            #:project-closure
            #:cmd-sync
+           #:cmd-lock-project
            #:client-runs-older-system
            #:older-system-name
            #:older-system-loaded-version
@@ -1031,6 +1032,27 @@ install tree, since the project's .asd is read in this image."
             (when (and outer *use-lockfile* (not *dry-run*))
               (write-project-lock dir system installs)))))))))
 
+(defun project-directory-p (directory)
+  "True when DIRECTORY holds a project: a top-level .asd file or a qlfile."
+  (let ((dir (uiop:ensure-directory-pathname directory)))
+    (or (uiop:directory-files dir "*.asd")
+        (probe-file (merge-pathnames "qlfile" dir)))))
+
+(defun cmd-lock-project (&key (directory (uiop:getcwd)))
+  "`cl-repo lock`. In a project: sync it (from cl-repo.lock while that is
+   current, else resolving), then write the lock from the project's
+   dependency closure, as an unlocked sync does. A lock that held every
+   installed system (an older `cl-repo lock`) is replaced (#159). Outside a
+   project: CMD-LOCK, a lock of every installed system."
+  (let ((dir (uiop:ensure-directory-pathname directory)))
+    (if (project-directory-p dir)
+        (progn
+          ;; a resolving sync writes the lock too; its entries give the digests
+          (cmd-sync :directory dir)
+          (unless *dry-run*
+            (write-project-lock dir nil '())))
+        (cmd-lock))))
+
 (defun project-registered-p (directory)
   "True when the source registry is already the one REGISTER-PROJECT gives
    DIRECTORY, with the preferences its cl-repo.lock gives now. Every install
@@ -1082,8 +1104,19 @@ install tree, since the project's .asd is read in this image."
   ((system :initarg :system :reader tests-failed-system)
    (exit-code :initarg :exit-code :reader tests-failed-exit-code))
   (:report (lambda (c s)
-             (format s "cl-repo: testing ~a failed (exit code ~d)"
-                     (tests-failed-system c) (tests-failed-exit-code c)))))
+             (format s "cl-repo: testing ~a failed (exit code ~d~@[, ~a~])"
+                     (tests-failed-system c) (tests-failed-exit-code c)
+                     (exit-code-signal-note (tests-failed-exit-code c))))))
+
+(defun exit-code-signal-note (code)
+  "For an exit code above 128 off Windows (128 + N: the process died from
+   signal N), a phrase that says so, or NIL. A test image killed by the OS
+   is no failed assertion and no OOM kill per se; on macOS the crash report
+   says why (#210)."
+  (when (and (integerp code) (< 128 code 160) (not (uiop:os-windows-p)))
+    (format nil "killed by signal ~d~@[; see ~a~]"
+            (- code 128)
+            (and (uiop:os-macosx-p) "~/Library/Logs/DiagnosticReports"))))
 
 (define-condition test-image-exited-early (tests-failed)
   ()
@@ -1181,8 +1214,8 @@ install tree, since the project's .asd is read in this image."
 (defun test-image-forms (name extras pre-test-file &optional own-directories marker token coverage)
   "The --eval forms of the test image, as strings. Each is read only when the
    one before has run, so the ASDF package exists by the second. With MARKER
-   (a file) and TOKEN, a last form writes TOKEN there after ASDF:TEST-SYSTEM
-   returns (COMPLETION-MARKER-FORM, #276). The fasl
+   (a file) and TOKEN, the test form writes TOKEN there after ASDF:TEST-SYSTEM
+   returns (COMPLETION-MARKER-FORM, #276), in the same --eval (#365). The fasl
    lock (FASL-LOCK-FORM) is in place before anything compiles (#162), and so
    is the quieting of the dependencies' compiles: files outside
    OWN-DIRECTORIES print no notes or style-warnings (QUIET-DEPS-FORM, #248).
@@ -1201,11 +1234,16 @@ install tree, since the project's .asd is read in this image."
                     (when pre-test-file
                       (format nil "(load ~S)" (uiop:native-namestring pre-test-file)))
                     (format nil "(asdf:load-system ~S)" name)
-                    (if coverage
-                        (coverage-test-form name coverage)
-                        (format nil "(asdf:test-system ~S)" name))
-                    (when marker
-                      (completion-marker-form marker token)))))))
+                    ;; One form: a restart that skips this --eval (CONTINUE
+                    ;; with no restart of the suite's own, #365) skips the
+                    ;; marker too.
+                    (let ((test (if coverage
+                                    (coverage-test-form name coverage)
+                                    (format nil "(asdf:test-system ~S)" name))))
+                      (if marker
+                          (format nil "(progn ~a ~a)"
+                                  test (completion-marker-form marker token))
+                          test)))))))
 
 (defun fresh-image-setup-forms (own-directories)
   "The first --eval forms of a fresh image cl-repo starts (the test image,
@@ -1493,6 +1531,29 @@ install tree, since the project's .asd is read in this image."
               ;; The sync before this registered the same project (#199).
               (or (cl-repository-client/asdf-integration:own-copies-form) ""))))
 
+(defun drop-own-sbcl-home ()
+  "Unset SBCL_HOME in this process when it is this SBCL's own home, as Roswell
+   sets it when it starts the client. The command `cl-repo run` starts next
+   inherits the environment: an `sbcl` from PATH of another version then
+   loaded this SBCL's contribs (Homebrew 2.6.9 with Roswell's 2.4.11, #153).
+   Unset, each SBCL finds its own contribs beside its runtime, and Roswell
+   sets it again for the SBCL it starts. An SBCL_HOME naming another
+   directory was set on purpose and stays. → T when it was unset."
+  #+(and sbcl (not win32))
+  (let* ((env (uiop:getenv "SBCL_HOME"))
+         (fn (find-symbol "SBCL-HOMEDIR-PATHNAME" "SB-INT"))
+         (own (and fn (ignore-errors (funcall fn))))
+         (home (and env (plusp (length env))
+                    (uiop:truename* (uiop:ensure-directory-pathname
+                                     (uiop:parse-native-namestring env))))))
+    (when (and home own (uiop:truename* own)
+               (uiop:pathname-equal home (uiop:truename* own)))
+      (sb-alien:alien-funcall
+       (sb-alien:extern-alien "unsetenv" (function sb-alien:int sb-alien:c-string))
+       "SBCL_HOME")
+      t))
+  #-(and sbcl (not win32)) nil)
+
 (defun cmd-run (argv &key (directory (uiop:getcwd)) system overlay)
   "Sync (SYSTEM, else every project system), then exec ARGV. A lisp
    implementation is started with the source registry already configured.
@@ -1505,6 +1566,7 @@ install tree, since the project's .asd is read in this image."
     (error "cl-repo: run requires a command"))
   (let ((*standard-output* *error-output*))
     (cmd-sync :directory directory :system system :overlay overlay))
+  (drop-own-sbcl-home)
   (let* ((form (run-startup-form directory))
          (args (lisp-startup (first argv) form (rest argv)))
          (code (nth-value 2 (uiop:run-program (cons (first argv) args)

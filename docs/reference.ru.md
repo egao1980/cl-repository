@@ -176,7 +176,7 @@ cl-repo info cffi:latest
 cl-repo prune
 ```
 
-`cl-repo --help` показывает все команды и опции. Кроме перечисленных выше: `load <names…>` (поставить, если нужно, и загрузить), `update` (все установленные системы), `list` (`--remote` спрашивает реестры), `search <query>`, `lock` (lock из установленных систем), `restore` (заново поставить все записи `cl-repo.lock`, актуален он или нет), `verify [name]` (сверить установленные системы с их файловыми манифестами), `config init` и `config show` (`cl-repo.conf`). `--registry <url>` и `--namespace <ns>` выбирают другой реестр (по умолчанию `https://ghcr.io` / `egao1980/cl-systems`). В `cl-repo --help` есть также `--quiet`, `--dry-run` и опции политики источников для `load` (`--with`, `--deny`, `--source`, …).
+`cl-repo --help` показывает все команды и опции. Кроме перечисленных выше: `load <names…>` (поставить, если нужно, и загрузить), `update` (все установленные системы), `list` (`--remote` спрашивает реестры), `search <query>`, `lock` (в проекте: sync, затем `cl-repo.lock` из замыкания его зависимостей; вне проекта lock всех установленных систем), `restore` (заново поставить все записи `cl-repo.lock`, актуален он или нет), `verify [name]` (сверить установленные системы с их файловыми манифестами), `config init` и `config show` (`cl-repo.conf`). `--registry <url>` и `--namespace <ns>` выбирают другой реестр (по умолчанию `https://ghcr.io` / `egao1980/cl-systems`). В `cl-repo --help` есть также `--quiet`, `--dry-run` и опции политики источников для `load` (`--with`, `--deny`, `--source`, …).
 
 `sync`, `test` и `grovel` принимают систему позиционным именем или через `--system NAME`. В каталоге с несколькими `.asd` команда `cl-repo test cl-oci-client` делает sync и тесты только этой системы.
 

@@ -176,7 +176,7 @@ cl-repo info cffi:latest
 cl-repo prune
 ```
 
-`cl-repo --help` lists every command and option. The ones not shown above: `load <names…>` (install if needed, then load), `update` (all installed systems), `list` (`--remote` asks the registries), `search <query>`, `lock` (a lock from the installed systems), `restore` (install every `cl-repo.lock` entry, current or not), `verify [name]` (check installed systems against their file manifests), `config init` and `config show` (`cl-repo.conf`). `--registry <url>` and `--namespace <ns>` choose another registry (default `https://ghcr.io` / `egao1980/cl-systems`). `cl-repo --help` also shows `--quiet`, `--dry-run` and the source-policy options of `load` (`--with`, `--deny`, `--source`, …).
+`cl-repo --help` lists every command and option. The ones not shown above: `load <names…>` (install if needed, then load), `update` (all installed systems), `list` (`--remote` asks the registries), `search <query>`, `lock` (in a project: sync, then write `cl-repo.lock` from its dependency closure; elsewhere a lock of every installed system), `restore` (install every `cl-repo.lock` entry, current or not), `verify [name]` (check installed systems against their file manifests), `config init` and `config show` (`cl-repo.conf`). `--registry <url>` and `--namespace <ns>` choose another registry (default `https://ghcr.io` / `egao1980/cl-systems`). `cl-repo --help` also shows `--quiet`, `--dry-run` and the source-policy options of `load` (`--with`, `--deny`, `--source`, …).
 
 `sync`, `test` and `grovel` take the system as a positional name or as `--system NAME`. In a directory with several `.asd` files, `cl-repo test cl-oci-client` syncs and tests that system only.
 

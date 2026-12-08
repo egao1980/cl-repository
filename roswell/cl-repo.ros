@@ -198,7 +198,8 @@ exec ros +Q -- $0 "$@"
   (format t "  list                  List installed systems~%")
   (format t "  search <query>        Search for systems~%")
   (format t "  info <refs...>        Show system info~%")
-  (format t "  lock                  Generate/update lockfile from installed systems~%")
+  (format t "  lock                  In a project: sync, then lock its dependency closure;~%")
+  (format t "                        elsewhere: a lock of the installed systems~%")
   (format t "  restore               Install every cl-repo.lock entry, current or not~%")
   (format t "  verify [name]         Verify installed systems against file manifests~%")
   (format t "  prune [--delete]      List superseded versions in the systems store; --delete removes them.~%")
@@ -543,7 +544,12 @@ exec ros +Q -- $0 "$@"
              (publish-project cmd-args opts registry-url namespace))
 
             ((string-equal command "lock")
-             (cmd-lock))
+             ;; by name: this script also runs over an older client tree,
+             ;; which lacks it (#355)
+             (let ((project-lock (find-symbol "CMD-LOCK-PROJECT" "CL-REPOSITORY-CLIENT/PROJECT")))
+               (if (and project-lock (fboundp project-lock))
+                   (funcall project-lock)
+                   (cmd-lock))))
 
             ((string-equal command "restore")
              (cmd-sync :locked :restore))
