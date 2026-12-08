@@ -3,7 +3,8 @@
 ;;;;      CL_REPO_RUN_ARGV_FILE (phase run: NUL-separated argv, from action.yml),
 ;;;;      PKG_VERSION, PACKAGER_VERSION, OCI_NAMESPACE, OCI_REGISTRY,
 ;;;;      GITHUB_TOKEN, GITHUB_ACTOR, GITHUB_ENV,
-;;;;      CL_REPO_COVERAGE / CL_REPO_COVERAGE_MIN (phase test, #320).
+;;;;      CL_REPO_COVERAGE / CL_REPO_COVERAGE_MIN (phase test, #320),
+;;;;      CL_REPO_CLIENT_TREE (install | accept | error, default accept, #375).
 ;;;;
 ;;;; Load client FIRST (below), then this file's cl-repo: forms.
 ;;;; Packager / oci-client package-qualified symbols belong in publish.lisp
@@ -114,6 +115,11 @@
       (cl-repository-ci-lib:clear-checkout-systems))))
 
 (%load-client)
+
+;; cl-repository#375: a lock written with another client than the runner's:
+;; take the client's copy (CL_REPO_CLIENT_TREE, default accept), and leave
+;; cl-repo.lock as committed.
+(cl-repository-ci-lib:apply-client-tree-mode)
 
 (defun %env (name &optional default)
   (or (cl-repository-ci-lib:nonempty-env name) default))

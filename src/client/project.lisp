@@ -27,6 +27,7 @@
                 #:refresh-stale-installs
                 #:client-tree-entry-satisfied-p #:client-tree-unlocked
                 #:client-tree-lock-entries #:settle-client-tree-drift
+                #:*client-tree-accept-writes-lock*
                 #:client-copies-over-replaced #:lockfile-entry-unavailable)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form
@@ -808,7 +809,8 @@ install tree, since the project's .asd is read in this image."
    Packages the closure loads from the client's own tree (#172): an entry
    the client serves is not installed, and one the client holds at another
    version signals CLIENT-TREE-VERSION-MISMATCH (SETTLE-CLIENT-TREE-LOCK).
-   USE-CLIENT-VERSION writes the lock, with --locked too; a lock with no
+   USE-CLIENT-VERSION writes the lock, with --locked too, unless
+   *CLIENT-TREE-ACCEPT-WRITES-LOCK* is NIL (the ci action); a lock with no
    entry for such a package gets one without STRICT."
   (let* ((path (lockfile-path dir))
          (entries '())
@@ -906,7 +908,8 @@ install tree, since the project's .asd is read in this image."
     (multiple-value-bind (settled installed accepted)
         (settle-client-tree-drift (project-closure dir system) entries)
       (setf entries settled
-            rewrite accepted)
+            ;; CI (#375): the client's copy for this run, the lock as committed
+            rewrite (and accepted *client-tree-accept-writes-lock*))
       (when installed
         (register-project dir)))
     (unless *dry-run*

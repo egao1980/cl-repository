@@ -45,6 +45,12 @@ jobs:
 
 Шаг тестов вызывает `cl-repo test --coverage` (SBCL 2.6+, клиент 0.28.0+). Каждая ОС печатает сводку покрытия и выгружает `coverage/lcov.info` и `coverage/html/` как артефакт `coverage-<os>` (Linux, macOS, Windows). `coverage-min` сам по себе включает покрытие. Свой job передаёт `coverage` / `coverage-min` в фазу test action `ci`. Подробности: [reference.ru.md](reference.ru.md#покрытие).
 
+## Записи lock из дерева клиента
+
+`cl-repo.lock` фиксирует пакеты, которые проект загружает из собственного дерева клиента, с `:client-tree t`, в версии того клиента, что записал lock. Клиент в CI следует за `latest`, поэтому lock с машины разработчика часто называет другую версию, чем у клиента на раннере. В CI готовые workflow и action `ci` тогда берут копию раннера (`CL_REPO_CLIENT_TREE=accept`): job не падает и не ставит зафиксированную версию, а `cl-repo.lock` в checkout не переписывается. Локальный `cl-repo sync` по умолчанию по-прежнему останавливается с `client-tree-version-mismatch`.
+
+Чтобы это изменить, передайте `client-tree: install` (поставить зафиксированную версию) или `client-tree: error` в `test-system.yml`, `test-system-impl.yml`, `publish-source.yml` или action `ci`. Свой job может задать `CL_REPO_CLIENT_TREE` в `env:`; вход action важнее. Подробности: [reference.ru.md](reference.ru.md#пакеты-из-собственного-дерева-клиента).
+
 ## Другие реализации
 
 Другие реализации (ECL / CCL / ABCL) — через `test-system-impl.yml`: те же
