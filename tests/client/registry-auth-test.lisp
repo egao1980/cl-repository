@@ -1,7 +1,7 @@
 (defpackage :cl-repository-client/tests/registry-auth-test
   (:use :cl :rove)
   (:import-from :cl-repository-client/registry-auth
-                #:registry-auth-from-environment #:pull-registry #:registry-host
+                #:registry-auth-from-environment #:pull-registry #:publish-registry #:registry-host
                 #:credential-hosts #:docker-config-credentials #:*docker-config-file*
                 #:*default-token-username*)
   (:import-from :cl-oci-client/auth
@@ -223,3 +223,23 @@
   (ok (absent-package-error-p (make-condition 'auth-error :status 403)))
   (ng (absent-package-error-p (make-condition 'credentials-rejected :status 403
                                                                     :source "GITHUB_TOKEN"))))
+
+(deftest publish-pushes-with-the-environment-credentials
+  "`cl-repo publish` builds its registry with PUBLISH-REGISTRY (#188, #200)."
+  (with-env (("GITHUB_TOKEN" "tok-gh") ("GITHUB_ACTOR" "actor"))
+    (let ((auth (registry-auth (publish-registry "https://ghcr.io"))))
+      (ok auth)
+      (ok (equal "actor" (auth-config-username auth)))
+      (ok (equal "tok-gh" (auth-config-password auth)))))
+  (with-env (("CL_REPO_REGISTRY_TOKEN" "tok-explicit"))
+    (ok (equal "tok-explicit"
+               (auth-config-password (registry-auth (publish-registry "https://ghcr.io")))))))
+
+(deftest publish-without-credentials-warns
+  (with-env ()
+    (let* ((reg nil)
+           (err (with-output-to-string (*error-output*)
+                  (setf reg (publish-registry "https://ghcr.io")))))
+      (ok (null (registry-auth reg)))
+      (ok (search "no push credentials for ghcr.io" err))
+      (ok (search "CL_REPO_REGISTRY_TOKEN" err)))))

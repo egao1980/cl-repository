@@ -85,6 +85,9 @@ Details: [`.github/actions/ci`](../.github/actions/ci/). The test phase passes o
 ### Publishing from a matrix
 
 ```yaml
+permissions:
+  packages: write
+
 jobs:
   publish-source:
     runs-on: ubuntu-latest
@@ -92,6 +95,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
       - run: cl-repo publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # push credentials (GITHUB_ACTOR is set)
 
   add-overlay:
     needs: publish-source
@@ -113,6 +118,8 @@ jobs:
       - run: make native
       - run: cl-repo add-overlay --os ${{ matrix.os }} --arch ${{ matrix.arch }}
       - run: cl-repo publish --overlay
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # push credentials (GITHUB_ACTOR is set)
 ```
 
 The client automatically selects the matching overlay at install time — pure-Lisp systems skip overlays entirely. For the parallel matrix → artifact → one publish pattern (grpc / cl-stack-ssl style), call `egao1980/cl-repository/.github/workflows/publish-native-package.yml@main`: the caller builds `native-<os>-<arch>` artifacts, and the reusable job stages Lisp sources, packages overlays, and pushes to `ghcr.io/<owner>/cl-systems/<package>:<version>`. See [ci-native-publish.md](ci-native-publish.md).

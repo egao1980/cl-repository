@@ -834,7 +834,7 @@
                    :body (babel:string-to-octets body :encoding :utf-8))))
 
 (defun %incomplete ()
-  (error 'http-protocol:http-protocol-error :message "incomplete HTTP response"))
+  (error 'http-protocol:http-incomplete-response))
 
 (defun %with-scripted-registry (routes fn)
   "Call FN with *REGISTRIES* naming one fake registry that answers ROUTES,

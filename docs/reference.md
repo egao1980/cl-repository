@@ -328,6 +328,8 @@ Platform overlays are additive. You can publish a pure-Lisp package first, then 
 cl-repo publish my-cffi-lib --registry ghcr.io --namespace my-org/my-project
 ```
 
+The push uses the credentials of [Private packages](#private-packages): `CL_REPO_REGISTRY_TOKEN` (a token with `write:packages` for ghcr.io), `GITHUB_TOKEN` + `GITHUB_ACTOR`, or `docker login`. With none, `cl-repo` warns and pushes anonymously, which a local registry accepts and ghcr.io refuses with 401.
+
 2. **Build native libraries** on each target platform (in CI or locally).
 
 3. **Record the overlay in the `.asd`**, then publish it. `add-overlay` only edits the file, and only that system's `:overlays` value: comments, `#+` conditionals and layout stay as written. A bare call is this machine's os and arch. Passing any of `--os`, `--arch`, `--lisp` keeps only those parts (a bare flag means this machine). Put the built files in `lib/<key>/` and grovel output in `grovel/<key>/`.
@@ -365,7 +367,7 @@ It keeps each system's newest version (the one ASDF loads), the version installe
 | `GITHUB_TOKEN` with `GITHUB_ACTOR` (GitHub Actions sets both) | `ghcr.io` only | `GITHUB_ACTOR` |
 | `auths` in Docker's `config.json` (`$DOCKER_CONFIG`, else `~/.docker`), as `docker login` writes it | that entry's host | the entry's |
 
-An empty variable counts as unset. Credential helpers (`credsStore`, `credHelpers`) are not read: use `CL_REPO_REGISTRY_TOKEN` instead. The credentials go to the registry's token endpoint (or, to a registry that asks for Basic auth, to the registry), to no other host, and are never printed. A registry that refuses them stops `cl-repo` with an error that names the variable or file, not its value. There is no fallback to an anonymous pull, which would report a private package as missing. Unset the variable to pull anonymously. Publishing does not use these credentials.
+An empty variable counts as unset. Credential helpers (`credsStore`, `credHelpers`) are not read: use `CL_REPO_REGISTRY_TOKEN` instead. The credentials go to the registry's token endpoint (or, to a registry that asks for Basic auth, to the registry), to no other host, and are never printed. A registry that refuses them stops `cl-repo` with an error that names the variable or file, not its value. There is no fallback to an anonymous pull, which would report a private package as missing. Unset the variable to pull anonymously. `cl-repo publish` pushes with the same credentials. The publish that `sync` / `test` do for a missing dependency stays anonymous.
 
 Locally, with the GitHub CLI (the token needs `read:packages`):
 

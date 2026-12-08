@@ -98,13 +98,26 @@
     (call-with-registry
      (lambda (request)
        (if (and (eq :put (http-protocol:http-request-method request)) (< (incf calls) 2))
-           (error 'http-protocol:http-protocol-error :message "incomplete HTTP response")
+           (error 'http-protocol:http-incomplete-response)
            (respond 201)))
      (lambda (registry backend)
        (registry-request registry :get "/v2/")
        (ok (= 201 (nth-value 1 (registry-request registry :put "/v2/ns/x/manifests/1.0"
                                                  :content +manifest+))))
        (ok (= 2 (requests-to backend :put "/manifests/1.0")))))))
+
+(deftest a-manifest-put-that-timed-out-is-retried
+  "#197: one registry timeout of a manifest PUT does not fail a publish."
+  (let ((calls 0))
+    (call-with-registry
+     (lambda (request)
+       (if (and (eq :put (http-protocol:http-request-method request)) (< (incf calls) 2))
+           (error 'http-protocol:http-timeout-error :message "request timed out after 30.0 s")
+           (respond 201 :headers '(("docker-content-digest" . "sha256:abc")))))
+     (lambda (registry backend)
+       (registry-request registry :get "/v2/")
+       (ok (equal "sha256:abc" (nth-value 1 (push-manifest registry "ns/x" "sha256:abc" +manifest+))))
+       (ok (= 2 (requests-to backend :put "/manifests/sha256:abc")))))))
 
 (deftest a-429-waits-for-retry-after
   (let ((first-at nil) (second-at nil))

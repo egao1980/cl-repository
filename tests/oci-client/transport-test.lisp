@@ -49,11 +49,13 @@
     (funcall fn backend)))
 
 (defun incomplete ()
-  (error 'http-protocol:http-protocol-error :message "incomplete HTTP response"))
+  (error 'http-protocol:http-incomplete-response))
 
 (deftest transport-failures-are-classified
-  (ok (transport-failure-p (make-condition 'http-protocol:http-protocol-error
-                                           :message "incomplete HTTP response")))
+  (ok (transport-failure-p (make-condition 'http-protocol:http-incomplete-response)))
+  ;; #161: other protocol errors are not transport failures
+  (ng (transport-failure-p (make-condition 'http-protocol:http-protocol-error
+                                           :message "response parse failed")))
   (ok (transport-failure-p (make-condition 'http-protocol:http-timeout-error
                                            :message "sync await timed out")))
   (ok (transport-failure-p (make-condition 'http-protocol:http-connection-error)))

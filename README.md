@@ -119,7 +119,7 @@ Tests that compare with a Python reference (`uv run --with psutil …`) need uv 
 
 ### Private packages
 
-`cl-repo` pulls anonymously unless it finds credentials: `CL_REPO_REGISTRY_TOKEN`, then `GITHUB_TOKEN` in GitHub Actions, then `docker login`'s `config.json`.
+`cl-repo` pulls anonymously unless it finds credentials: `CL_REPO_REGISTRY_TOKEN`, then `GITHUB_TOKEN` in GitHub Actions, then `docker login`'s `config.json`. `cl-repo publish` pushes with the same credentials.
 
 ```sh
 CL_REPO_REGISTRY_TOKEN=$(gh auth token) cl-repo test

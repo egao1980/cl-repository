@@ -116,7 +116,7 @@
      (lambda (request)
        (if (and (search "/ns/flaky/" (http-protocol:http-request-url request)) (not failed))
            (progn (setf failed t)
-             (error 'http-protocol:http-protocol-error :message "incomplete HTTP response"))
+             (error 'http-protocol:http-incomplete-response))
            (ghcr-like request)))
      (lambda (backend)
        (declare (ignore backend))

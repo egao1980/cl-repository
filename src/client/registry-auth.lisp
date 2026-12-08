@@ -7,6 +7,7 @@
   (:import-from :yason)
   (:export #:registry-auth-from-environment
            #:pull-registry
+           #:publish-registry
            #:registry-host
            #:credential-hosts
            #:docker-config-credentials
@@ -32,8 +33,10 @@
 ;;; Empty variables count as unset (Actions passes a missing secret as "").
 ;;; Credentials go only to their hosts, and nothing prints a secret: an
 ;;; AUTH-CONFIG prints redacted, and CREDENTIALS-REJECTED names the source,
-;;; never the value. Publishing (the packager) does not use these: a pull
-;;; never turns into a push with them.
+;;; never the value. An explicit `cl-repo publish` pushes with the same
+;;; credentials (PUBLISH-REGISTRY, #200). The publish that sync / test do for
+;;; a missing dependency (INSTALL-OR-PUBLISH) stays anonymous: a pull never
+;;; turns into a push with them (#188).
 
 (defparameter *default-token-username* "x-access-token"
   "User name sent with CL_REPO_REGISTRY_TOKEN when CL_REPO_REGISTRY_USERNAME
@@ -158,3 +161,16 @@
   "A REGISTRY for pulls from URL, with the credentials
    REGISTRY-AUTH-FROM-ENVIRONMENT finds for it (none: anonymous)."
   (make-registry url :auth (registry-auth-from-environment url)))
+
+(defun publish-registry (url)
+  "A REGISTRY for an explicit `cl-repo publish` to URL, with the credentials
+   REGISTRY-AUTH-FROM-ENVIRONMENT finds for it (#188, #200). With none it
+   warns on *ERROR-OUTPUT* and pushes anonymously (a local registry takes
+   that; ghcr.io answers 401)."
+  (let ((auth (registry-auth-from-environment url)))
+    (unless auth
+      (format *error-output*
+              "~&cl-repo: no push credentials for ~a: set CL_REPO_REGISTRY_TOKEN ~
+               (or GITHUB_TOKEN + GITHUB_ACTOR for ghcr.io), or run docker login~%"
+              (registry-host url)))
+    (make-registry url :auth auth)))

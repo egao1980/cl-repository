@@ -84,6 +84,9 @@ steps:
 ### マトリクスから公開
 
 ```yaml
+permissions:
+  packages: write
+
 jobs:
   publish-source:
     runs-on: ubuntu-latest
@@ -91,6 +94,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
       - run: cl-repo publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # push credentials (GITHUB_ACTOR is set)
 
   add-overlay:
     needs: publish-source
@@ -112,6 +117,8 @@ jobs:
       - run: make native
       - run: cl-repo add-overlay --os ${{ matrix.os }} --arch ${{ matrix.arch }}
       - run: cl-repo publish --overlay
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # push credentials (GITHUB_ACTOR is set)
 ```
 
 インストール時にはクライアントが適切な overlay を自動選択します。pure-Lisp システムは overlay を完全にスキップします。並列マトリクス → アーティファクト → 1 回の公開という形（grpc / cl-stack-ssl 方式）には `egao1980/cl-repository/.github/workflows/publish-native-package.yml@main` を呼びます。呼び出し側が `native-<os>-<arch>` アーティファクトをビルドし、再利用ジョブが Lisp ソースを並べ、overlay をパッケージ化して `ghcr.io/<owner>/cl-systems/<package>:<version>` に push します。[ci-native-publish.ja.md](ci-native-publish.ja.md) を参照。

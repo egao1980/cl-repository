@@ -85,6 +85,9 @@ steps:
 ### Публикация из матрицы
 
 ```yaml
+permissions:
+  packages: write
+
 jobs:
   publish-source:
     runs-on: ubuntu-latest
@@ -92,6 +95,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
       - run: cl-repo publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # push credentials (GITHUB_ACTOR is set)
 
   add-overlay:
     needs: publish-source
@@ -113,6 +118,8 @@ jobs:
       - run: make native
       - run: cl-repo add-overlay --os ${{ matrix.os }} --arch ${{ matrix.arch }}
       - run: cl-repo publish --overlay
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # push credentials (GITHUB_ACTOR is set)
 ```
 
 Клиент автоматически выберет подходящий overlay при установке — pure-Lisp системы overlays полностью пропускают. Для схемы «параллельная матрица → артефакты → одна публикация» (как в grpc / cl-stack-ssl) вызывайте `egao1980/cl-repository/.github/workflows/publish-native-package.yml@main`: caller собирает артефакты `native-<os>-<arch>`, а переиспользуемый job раскладывает исходники Lisp, упаковывает overlays и пушит в `ghcr.io/<owner>/cl-systems/<package>:<version>`. См. [ci-native-publish.ru.md](ci-native-publish.ru.md).
