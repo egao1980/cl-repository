@@ -409,3 +409,71 @@
                                           "cl-oci-1.0.0" "src"))))
                  (ok (equal (pathname-name out) "a"))))))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+;;; cl-repository#370: publish loaded the packager and cl-oci-client with the
+;;; install tree first on the registry. The install tree had fast-http 0.3.1,
+;;; the client image ran 0.3.0, and ASDF recompiled it over the live copy:
+;;; "attempt to redefine the STRUCTURE-OBJECT class ... incompatibly".
+
+(defun write-text (path text)
+  (ensure-directories-exist path)
+  (with-open-file (s path :direction :output :if-exists :supersede)
+    (write-string text s))
+  path)
+
+(defun write-struct-tree (dir dep top version slots)
+  "DEP at VERSION defining a struct with SLOTS; TOP (when given) depends on DEP."
+  (write-text (merge-pathnames (format nil "~a.asd" dep) dir)
+              (format nil "(defsystem ~s :version ~s :components ((:file \"dep\")))~%"
+                      dep version))
+  (write-text (merge-pathnames "dep.lisp" dir)
+              (format nil "(defpackage ~s (:use :cl))~%(in-package ~s)~%(defstruct box ~{~a ~})~%"
+                      (string-upcase dep) (string-upcase dep) slots))
+  (when top
+    (write-text (merge-pathnames (format nil "~a.asd" top) dir)
+                (format nil "(defsystem ~s :depends-on (~s) :components ((:file \"top\")))~%"
+                        top dep))
+    (write-text (merge-pathnames "top.lisp" dir)
+                (format nil "(defpackage ~s (:use :cl))~%" (string-upcase top)))))
+
+(defun call-with-two-struct-copies (fn)
+  "Load an old DEP from one tree, put a tree with an incompatible newer DEP and
+   a TOP that needs it on the registry, and call FN with TOP's name and DEP's."
+  (let* ((root (make-temp-dir))
+         (tag (format nil "~36r" (random (expt 36 6))))
+         (dep (format nil "r370-dep-~a" tag))
+         (top (format nil "r370-top-~a" tag))
+         (old (merge-pathnames "old/" root))
+         (new (merge-pathnames "new/" root))
+         (asdf:*central-registry* asdf:*central-registry*))
+    (unwind-protect
+         (progn
+           (write-struct-tree old dep nil "0.3.0" '("a"))
+           (write-struct-tree new dep top "0.3.1" '("a" "b" "c"))
+           ;; Each step in a session of its own, as the top-level loads of the
+           ;; CI script: the test-op session caches the first answer for DEP.
+           (asdf/session:with-asdf-session (:override t :override-cache t)
+             (asdf:load-asd (merge-pathnames (format nil "~a.asd" dep) old))
+             (asdf:load-system dep))
+           (push new asdf:*central-registry*)
+           (asdf/session:with-asdf-session (:override t :override-cache t)
+             (funcall fn top dep old)))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(deftest plain-load-recompiles-a-loaded-system-incompatibly
+  "The failure itself: the newer copy on the registry is loaded over the live one."
+  (call-with-two-struct-copies
+   (lambda (top dep old)
+     (declare (ignore dep old))
+     (ok (signals (let ((*error-output* (make-broadcast-stream)))
+                    (asdf:load-system top)))))))
+
+(deftest load-keeping-loaded-systems-leaves-the-image-copies
+  "LOAD-KEEPING-LOADED-SYSTEMS loads TOP against the copy of DEP this image runs."
+  (call-with-two-struct-copies
+   (lambda (top dep old)
+     (ok (cl-repository-ci-lib:load-keeping-loaded-systems (list top)))
+     (ok (asdf:component-loaded-p top))
+     (ok (uiop:subpathp (truename (asdf:system-source-file (asdf:registered-system dep)))
+                       (truename old)))
+     (ok (equal "0.3.0" (asdf:component-version (asdf:registered-system dep)))))))

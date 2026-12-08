@@ -37,6 +37,7 @@
            #:log-stage
            #:client-fasl-directory
            #:client-fasl-translations
+           #:load-keeping-loaded-systems
            #:*extra-with*
            #:*extra-sources*))
 (in-package :cl-repository-ci-lib)
@@ -371,3 +372,17 @@
                    (truename (uiop:ensure-directory-pathname client-dir)))))
         (list (list (list root :**/ :*.*.*)
                     (list fasl :**/ :*.*.*)))))))
+
+(defun load-keeping-loaded-systems (names)
+  "ASDF:LOAD-SYSTEM each of NAMES while every system this image already runs
+   resolves to the .asd it was loaded from (cl-oci-client/pin, as the client
+   loads the packager for `cl-repo publish`). The install tree can hold a newer
+   copy of a system the client runs (fast-http 0.3.1 over the client's 0.3.0);
+   loading it over the live one fails with an incompatible DEFSTRUCT
+   (cl-repository#370). → T. A client without the pin loads plainly."
+  (let* ((pkg (find-package "CL-OCI-CLIENT/PIN"))
+         (call (and pkg (find-symbol "CALL-WITH-LOADED-SYSTEMS-PINNED" pkg)))
+         (thunk (lambda () (dolist (name names t) (asdf:load-system name)))))
+    (if (and call (fboundp call))
+        (funcall call thunk :warn-shadowing nil)
+        (funcall thunk))))
