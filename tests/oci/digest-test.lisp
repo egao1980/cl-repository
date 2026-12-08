@@ -3,7 +3,7 @@
   (:import-from :cl-oci/digest
                 #:compute-digest #:compute-file-digest #:parse-digest #:format-digest
                 #:digest-algorithm #:digest-hex #:digest-equal #:verify-digest)
-  (:import-from :cl-oci/conditions #:oci-digest-mismatch))
+  (:import-from :cl-oci/conditions #:oci-digest-mismatch #:oci-parse-error))
 (in-package :cl-oci/tests/digest-test)
 
 (deftest compute-digest-empty-data
@@ -52,18 +52,46 @@
     (ok (string= (digest-hex (compute-file-digest path :algorithm "sha512"))
                  "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"))))
 
-(deftest loads-only-the-digests-it-uses
-  ;; #248: cl-oci depends on ironclad's SHA-256 and SHA-512 subsystems. The
-  ;; suite runs in a fresh image (asdf:test-system "cl-oci"), so another
-  ;; ironclad module loaded here means cl-oci pulled in all of ironclad.
-  (ok (asdf:component-loaded-p "ironclad/digest/sha256"))
-  (ok (asdf:component-loaded-p "ironclad/digest/sha512"))
-  (ok (asdf:component-loaded-p "ironclad/digest/md5"))
-  (ng (asdf:component-loaded-p "ironclad/cipher/aes"))
-  (ng (asdf:component-loaded-p "ironclad")))
+;; Since the ironclad drop: SHA-256 and SHA-512 come from crypto-protocol's
+;; built-in pure-Lisp code; cl-oci loads no ironclad at all. The suite runs in
+;; a fresh image (asdf:test-system "cl-oci").
+(deftest loads-no-ironclad
+  (ng (find-package :ironclad))
+  (ng (asdf:component-loaded-p "ironclad/core"))
+  (ok (asdf:component-loaded-p "crypto-protocol")))
 
-(deftest compute-digest-md5
-  ;; #258: the QL exporter checks each archive against releases.txt's MD5
-  (let ((d (compute-digest "hello" :algorithm "md5")))
-    (ok (string= (digest-algorithm d) "md5"))
-    (ok (string= (digest-hex d) "5d41402abc4b2a76b9719d911017c592"))))
+(deftest only-oci-digest-algorithms
+  ;; OCI registers sha256 and sha512; anything else is refused, before any
+  ;; hashing and whatever crypto backend an image has
+  (dolist (alg '("md5" "sha1" "SHA256" "sha384" "blake3" ""))
+    (ok (signals (compute-digest "hello" :algorithm alg) 'oci-parse-error) alg))
+  (ok (signals (verify-digest "hello" (parse-digest "md5:5d41402abc4b2a76b9719d911017c592"))
+               'oci-parse-error)))
+
+(defun %random-octets (n state)
+  (let ((v (make-array n :element-type '(unsigned-byte 8))))
+    (dotimes (i n v) (setf (aref v i) (random 256 state)))))
+
+(deftest file-digest-matches-in-memory-digest
+  ;; streaming reads the file in buffers: sizes around the buffer and the
+  ;; 64- / 128-octet hash blocks
+  (let ((state (make-random-state t))
+        (buffer cl-oci/digest::+file-buffer-size+))
+    (dolist (n (list 0 1 63 64 65 127 128 129 1000 (1- buffer) buffer (1+ buffer)
+                     (+ (* 2 buffer) 77)))
+      (let ((data (%random-octets n state)))
+        (uiop:with-temporary-file (:stream s :pathname path :element-type '(unsigned-byte 8))
+          (write-sequence data s)
+          :close-stream
+          (dolist (alg '("sha256" "sha512"))
+            (ok (string= (digest-hex (compute-digest data :algorithm alg))
+                         (digest-hex (compute-file-digest path :algorithm alg)))
+                (format nil "~a, ~d octets" alg n))))))))
+
+(deftest digest-of-non-simple-vector
+  (let ((v (make-array 3 :element-type '(unsigned-byte 8) :adjustable t
+                         :initial-contents '(97 98 99))))
+    (ok (string= (digest-hex (compute-digest v))
+                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+    (ok (string= (digest-hex (compute-digest #(97 98 99)))
+                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))))

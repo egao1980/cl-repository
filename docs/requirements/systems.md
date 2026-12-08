@@ -8,8 +8,8 @@ Pure data model library. Zero I/O dependencies.
 - Media type constants (OCI standard + CL-specific)
 - Annotation key constants (OCI standard + `dev.common-lisp.*`)
 - JSON serialization/deserialization via yason
-- SHA256 digest computation via ironclad
-- Dependencies: yason, ironclad, babel, alexandria
+- SHA256 and SHA512 digests via crypto-protocol (built-in pure Lisp)
+- Dependencies: yason, crypto-protocol, encoding-protocol, babel, alexandria
 
 ## cl-oci-client
 

@@ -1,10 +1,11 @@
+;;;; OCI digests (sha256, sha512) with crypto-protocol's built-in pure-Lisp
+;;;; SHA-256 / SHA-512: no ironclad in the client. A crypto backend an image
+;;;; has set (*CRYPTO-BACKEND*) computes them instead; the octets are the same.
+
 (defpackage :cl-oci/digest
   (:use :cl)
-  (:import-from :ironclad
-                #:make-digest
-                #:update-digest
-                #:produce-digest
-                #:byte-array-to-hex-string)
+  (:import-from :crypto-protocol)
+  (:import-from :encoding-protocol)
   (:import-from :babel #:string-to-octets)
   (:import-from :cl-oci/conditions
                 #:oci-parse-error
@@ -32,25 +33,41 @@
   (print-unreadable-object (d stream :type t)
     (format stream "~a:~a" (digest-algorithm d) (digest-hex d))))
 
+(defun %algorithm-keyword (algorithm)
+  "The crypto-protocol keyword for an OCI digest ALGORITHM (sha256, sha512).
+   Signals OCI-PARSE-ERROR for any other."
+  (cond ((equal algorithm "sha256") :sha256)
+        ((equal algorithm "sha512") :sha512)
+        (t (error 'oci-parse-error
+                  :message (format nil "Unsupported digest algorithm ~s (OCI: sha256, sha512)"
+                                   algorithm)))))
+
+(defun %hex (octets)
+  (string-downcase (encoding-protocol:encode octets :encoding :base16)))
+
 (defun compute-digest (data &key (algorithm "sha256"))
   "Compute a digest of DATA (octet vector or string). Returns a DIGEST instance."
-  (let* ((octets (etypecase data
-                   ((simple-array (unsigned-byte 8) (*)) data)
-                   (string (babel:string-to-octets data :encoding :utf-8))
-                   (vector (coerce data '(simple-array (unsigned-byte 8) (*))))))
+  (let ((key (%algorithm-keyword algorithm))
+        (octets (etypecase data
+                  ((simple-array (unsigned-byte 8) (*)) data)
+                  (string (babel:string-to-octets data :encoding :utf-8))
+                  (vector (coerce data '(simple-array (unsigned-byte 8) (*)))))))
+    (make-oci-digest algorithm (%hex (crypto-protocol:digest octets :algorithm key)))))
 
-         (digest-obj (ironclad:make-digest (intern (string-upcase algorithm) :keyword)))
-         (_ (ironclad:update-digest digest-obj octets))
-         (result (ironclad:produce-digest digest-obj)))
-    (declare (ignore _))
-    (make-oci-digest algorithm (ironclad:byte-array-to-hex-string result))))
+(defconstant +file-buffer-size+ (* 256 1024)
+  "Octets COMPUTE-FILE-DIGEST reads at a time.")
 
 (defun compute-file-digest (path &key (algorithm "sha256"))
   "Compute a digest of the file at PATH by streaming its contents.
    Returns a DIGEST instance.  Avoids loading the whole file into memory."
-  (make-oci-digest algorithm
-                   (ironclad:byte-array-to-hex-string
-                    (ironclad:digest-file (intern (string-upcase algorithm) :keyword) path))))
+  (let ((hasher (crypto-protocol:make-hasher crypto-protocol:*crypto-backend*
+                                             (%algorithm-keyword algorithm)))
+        (buffer (make-array +file-buffer-size+ :element-type '(unsigned-byte 8))))
+    (with-open-file (in path :element-type '(unsigned-byte 8))
+      (loop for n = (read-sequence buffer in)
+            while (plusp n)
+            do (crypto-protocol:update! hasher buffer :end n)))
+    (make-oci-digest algorithm (%hex (crypto-protocol:finalize hasher)))))
 
 (defun parse-digest (digest-string)
   "Parse a digest string like 'sha256:abcdef...' into a DIGEST instance."
