@@ -27,7 +27,7 @@
                 #:refresh-stale-installs
                 #:client-tree-entry-satisfied-p #:client-tree-unlocked
                 #:client-tree-lock-entries #:settle-client-tree-drift
-                #:client-copies-over-replaced)
+                #:client-copies-over-replaced #:lockfile-entry-unavailable)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form
                 #:quiet-deps-form)
@@ -872,16 +872,23 @@ install tree, since the project's .asd is read in this image."
    dependency it loads from the install tree (CLIENT-COPIES-OVER-REPLACED,
    #182), at the client's version, until none is left. The project image
    would otherwise compile it at the client's fasl path against another
-   dependency than the client's. → the packages installed."
+   dependency than the client's. A registry without its tag leaves the
+   client's copy in use, with a warning. → the packages tried."
   (let ((done '()))
     (loop repeat 20
           for over = (remove-if (lambda (pair) (member (car pair) done :test #'string=))
                                 (client-copies-over-replaced (project-closure dir system)))
           while over
-          do (dolist (pair over)
+          do (dolist (entry (client-tree-lock-entries over))
                (msg "~&; cl-repo: the client's ~a ~a needs a dependency the project loads ~
-                     from the install tree; installing it there too~%" (car pair) (cdr pair)))
-             (install-lockfile-entries (client-tree-lock-entries over))
+                     from the install tree; installing it there too~%"
+                    (lockfile-entry-system entry) (lockfile-entry-version entry))
+               ;; a registry without the tag: the client's copy stays in use
+               (handler-case (install-lockfile-entries (list entry))
+                 ((or cl-oci-client/conditions:not-found-error lockfile-entry-unavailable) (e)
+                   (msg "~&; cl-repo: WARNING: could not install ~a ~a (~a); the project ~
+                         loads the client's copy~%"
+                        (lockfile-entry-system entry) (lockfile-entry-version entry) e))))
              (setf done (append done (mapcar #'car over)))
              (register-project dir))
     done))

@@ -1871,3 +1871,47 @@
         (ok (null (closure-client-packages '("cl-repo-lk-u" "cl-repo-lk-b")))
             "and nothing from the client's tree")
         (ng (client-tree-lock-p dir "cl-repo-lk-u") "lk-u is an install-tree entry")))))
+
+(deftest issue-172-the-running-clients-own-package-is-left-alone
+  "cl-stack's pins-test depends on the client itself (cl-oci-0.31.0/ in the
+   client's tree, CL_REPOSITORY_CLIENT_DIR). 0.31.0 locked it and, since it
+   needs a dependency the project loads from the install tree, tried to
+   install cl-oci 0.31.0 from cl-systems, which does not publish it: 404,
+   the sync failed. The running client is the tool: it gets no lock entry
+   and is never installed for the project."
+  (with-fake-registry (dir)
+    (let ((*spec* (append *spec* '(("cl-repo-lk-own" ("1.0" "cl-repo-lk-b"))))))
+      (write-asd dir '("cl-repo-lk-own"))
+      (with-client-tree (dir dest ("cl-repo-lk-b" "1.0") ("cl-repo-lk-own" "1.0" ("cl-repo-lk-b")))
+        (let ((old (uiop:getenv "CL_REPOSITORY_CLIENT_DIR")))
+          (setf (uiop:getenv "CL_REPOSITORY_CLIENT_DIR")
+                (namestring (merge-pathnames "cl-repo-lk-own-1.0/" dest)))
+          (unwind-protect
+               (progn
+                 (let ((error (sync-error dir)))
+                   (ok (null error) (format nil "the sync passes: ~a" error)))
+                 (ok (null (assoc "cl-repo-lk-own" (calls-installs *calls*) :test #'string=))
+                     (format nil "the client's own package is not installed: ~s"
+                             (calls-installs *calls*)))
+                 (ng (lock-entry-of dir "cl-repo-lk-own") "nor locked"))
+            (setf (uiop:getenv "CL_REPOSITORY_CLIENT_DIR") (or old ""))))))))
+
+(deftest issue-182-a-client-package-the-registry-lacks-stays-in-the-client-tree
+  "Moving a client-tree package over a replaced dependency into the install
+   tree pulls it by its tag. A registry without that tag leaves the
+   client's copy in use, with a warning: the sync does not fail on it."
+  (with-fake-registry (dir)
+    (let ((*spec* (append *spec* '(("cl-repo-lk-u" ("1.0" "cl-repo-lk-b"))))))
+      (write-asd dir '("cl-repo-lk-u"))
+      (with-client-tree (dir dest ("cl-repo-lk-b" "1.0") ("cl-repo-lk-u" "1.0" ("cl-repo-lk-b")))
+        (with-stubs ((cl-repository-client/installer:install-system
+                      (lambda (url repository reference &key type)
+                        (if (string= (repository-name repository) "cl-repo-lk-u")
+                            (error 'cl-oci-client/conditions:not-found-error
+                                   :url (format nil "https://fake.test/v2/~a/manifests/~a"
+                                                repository reference))
+                            (fake-install url repository reference :type type)))))
+          (let ((error (sync-error dir)))
+            (ok (null error) (format nil "the sync passes: ~a" error))))
+        (ok (equal '(("cl-repo-lk-u" . "1.0")) (closure-client-packages '("cl-repo-lk-u")))
+            "lk-u still loads from the client's tree")))))

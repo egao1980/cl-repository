@@ -21,7 +21,8 @@
                 #:lockfile-entry-index-digest #:lockfile-entry-registry
                 #:lockfile-entry-client-tree)
   (:import-from :cl-repository-client/protected-systems #:implementation-system-p)
-  (:import-from :cl-repository-client/asdf-integration #:registry-search)
+  (:import-from :cl-repository-client/asdf-integration #:registry-search
+                #:running-client-directories)
   (:import-from :cl-repository-client/integrity #:load-manifest)
   (:import-from :cl-repository-client/dep-satisfy #:asd-form-version)
   (:import-from :cl-oci/digest #:format-digest #:compute-digest)
@@ -896,14 +897,38 @@
              when name collect name)
        :test #'string=))))
 
+(defun client-own-file-p (file)
+  "True when FILE lies in one of the running client's own directories
+   (RUNNING-CLIENT-DIRECTORIES): the client package itself
+   (~/.cl-repository-client/cl-oci-0.31.0/). The client is the tool that
+   runs the sync, not a dependency to lock or install for the project, and
+   cl-systems does not publish it."
+  (let ((true (and file (uiop:truename* file))))
+    (and true
+         (some (lambda (dir)
+                 (let ((dir-true (uiop:truename* (uiop:ensure-directory-pathname dir))))
+                   (and dir-true (uiop:subpathp true dir-true))))
+               (running-client-directories))
+         t)))
+
+(defun dependency-client-package (name)
+  "(values package version) of the client-tree package a fresh image under
+   the current source registry loads NAME from (CLIENT-TREE-PACKAGE), or
+   NIL: NAME loads from elsewhere, or from the running client's own
+   package (CLIENT-OWN-FILE-P)."
+  (let ((file (registry-search name)))
+    (unless (client-own-file-p file)
+      (client-tree-package file))))
+
 (defun closure-client-packages (names)
   "Alist (package . version), sorted by package, of the client-tree packages
    (CLIENT-TREE-PACKAGE) a fresh image under the current source registry
-   loads the systems NAMES (a dependency closure) from."
+   loads the systems NAMES (a dependency closure) from. The running
+   client's own package is left out (CLIENT-OWN-FILE-P)."
   (let ((packages '()))
     (dolist (name names)
       (unless (implementation-system-p name)
-        (multiple-value-bind (package version) (client-tree-package (registry-search name))
+        (multiple-value-bind (package version) (dependency-client-package name)
           (when (and package (not (assoc package packages :test #'string=)))
             (push (cons package version) packages)))))
     (sort packages #'string< :key #'car)))
@@ -1095,7 +1120,7 @@
     (when client-packages
       (dolist (name names)
         (unless (implementation-system-p name)
-          (multiple-value-bind (package version) (client-tree-package (registry-search name))
+          (multiple-value-bind (package version) (dependency-client-package name)
             (when (and package
                        (not (assoc package result :test #'string=))
                        (some (lambda (dep)
