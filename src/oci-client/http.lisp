@@ -22,9 +22,6 @@
                 #:http-connection-error
                 #:http-timeout-error
                 #:http-tls-error
-                #:http-protocol-error
-                #:unsupported-operation
-                #:unsupported-content-coding
                 #:http-retry
                 #:make-http-retry
                 #:retry-should-retry-p
@@ -188,16 +185,16 @@ CL_REPO_HTTP_BACKEND=async). What loading the backend prints goes to
 
 (defun transport-failure-p (condition)
   "True when CONDITION means the request got no complete response: a
-   connection, TLS or timeout failure, a truncated response (http-backend-async
-   signals \"incomplete HTTP response\" as an HTTP-PROTOCOL-ERROR), or, on the
-   dexador backend, a socket or stream error it lets through unwrapped. Not an
-   unsupported operation or coding: retrying those cannot help."
+   connection, TLS or timeout failure (a truncated response is
+   HTTP-INCOMPLETE-RESPONSE, a connection error, since http-protocol 0.4.3 and
+   http-backend-async 0.2.28), or, on the dexador backend, a socket or stream
+   error it lets through unwrapped. Other HTTP-PROTOCOL-ERRORs (a response
+   that does not parse, an unsupported operation or coding) are not: sending
+   again cannot help (#161)."
   (flet ((named-type-p (package name)
            (let ((type (and (find-package package) (find-symbol name package))))
              (and type (typep condition type)))))
     (or (typep condition '(or http-connection-error http-timeout-error http-tls-error))
-        (and (typep condition 'http-protocol-error)
-             (not (typep condition '(or unsupported-operation unsupported-content-coding))))
         (typep condition 'stream-error)
         (named-type-p "USOCKET" "SOCKET-ERROR")
         (named-type-p "USOCKET" "NS-ERROR")
@@ -206,8 +203,8 @@ CL_REPO_HTTP_BACKEND=async). What loading the backend prints goes to
 (defclass transport-retry (http-retry) ()
   (:documentation
    "http-protocol's retry policy, also retrying every TRANSPORT-FAILURE-P
-    condition (a truncated response is an HTTP-PROTOCOL-ERROR, which the base
-    policy does not retry) as a connection failure."))
+    condition (dexador's unwrapped socket and stream errors, which the base
+    policy does not know) as a connection failure."))
 
 (defmethod retry-should-retry-p ((retry transport-retry) attempt method
                                  &key status condition response)

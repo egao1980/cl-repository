@@ -119,7 +119,7 @@ Python の参照実装と比べるテスト（`uv run --with psutil …`）に�
 
 ### プライベートパッケージ
 
-`cl-repo` は認証情報が見つからない限り匿名で pull します。順番は `CL_REPO_REGISTRY_TOKEN`、GitHub Actions の `GITHUB_TOKEN`、`docker login` の `config.json` です。
+`cl-repo` は認証情報が見つからない限り匿名で pull します。順番は `CL_REPO_REGISTRY_TOKEN`、GitHub Actions の `GITHUB_TOKEN`、`docker login` の `config.json` です。`cl-repo publish` も同じ認証情報で push します。
 
 ```sh
 CL_REPO_REGISTRY_TOKEN=$(gh auth token) cl-repo test

@@ -328,6 +328,8 @@ Platform overlays は加算的です。先に pure-Lisp パッケージを公開
 cl-repo publish my-cffi-lib --registry ghcr.io --namespace my-org/my-project
 ```
 
+push には [プライベートパッケージ](#プライベートパッケージ) と同じ認証情報を使います: `CL_REPO_REGISTRY_TOKEN`（ghcr.io では `write:packages` 付きのトークン）、`GITHUB_TOKEN` + `GITHUB_ACTOR`、または `docker login`。どれもなければ `cl-repo` は警告して匿名で push します。ローカルレジストリは受け付けますが、ghcr.io は 401 を返します。
+
 2. **各対象プラットフォームでネイティブライブラリをビルド**（CI またはローカル）。
 
 3. **overlay を `.asd` に書き、そのあと公開する。** `add-overlay` はファイルだけを、しかもそのシステムの `:overlays` の値だけを編集する（コメント・`#+`・レイアウトはそのまま）。フラグなしはこのマシンの os と arch。`--os` / `--arch` / `--lisp` のどれかを渡すと、渡した部分だけがキーになる（値なしはそのマシン）。成果物は `lib/<key>/`、grovel は `grovel/<key>/`。
@@ -365,7 +367,7 @@ cl-repo prune --delete
 | `GITHUB_TOKEN` と `GITHUB_ACTOR`（GitHub Actions が両方を設定） | `ghcr.io` のみ | `GITHUB_ACTOR` |
 | Docker の `config.json`（`$DOCKER_CONFIG`、なければ `~/.docker`）の `auths`。`docker login` が書く形式 | そのエントリのホスト | エントリのもの |
 
-空の変数は未設定として扱います。credential helper（`credsStore`、`credHelpers`）は読みません。代わりに `CL_REPO_REGISTRY_TOKEN` を使ってください。認証情報はレジストリのトークンエンドポイント（Basic 認証を求めるレジストリならレジストリ自身）にだけ送られ、他のホストには送られず、表示されることもありません。レジストリが拒否すると、`cl-repo` は変数名またはファイル名（値ではなく）を示すエラーで停止します。匿名 pull へのフォールバックはしません。フォールバックするとプライベートパッケージが「存在しない」と報告されるためです。匿名で pull するには変数を外してください。公開（publish）ではこの認証情報を使いません。
+空の変数は未設定として扱います。credential helper（`credsStore`、`credHelpers`）は読みません。代わりに `CL_REPO_REGISTRY_TOKEN` を使ってください。認証情報はレジストリのトークンエンドポイント（Basic 認証を求めるレジストリならレジストリ自身）にだけ送られ、他のホストには送られず、表示されることもありません。レジストリが拒否すると、`cl-repo` は変数名またはファイル名（値ではなく）を示すエラーで停止します。匿名 pull へのフォールバックはしません。フォールバックするとプライベートパッケージが「存在しない」と報告されるためです。匿名で pull するには変数を外してください。`cl-repo publish` も同じ認証情報で push します。`sync` / `test` が不足した依存を公開する場合は匿名のままです。
 
 ローカルでは GitHub CLI を使います（トークンには `read:packages` が必要）。
 

@@ -119,7 +119,7 @@ Workflow вызывает `cl-repo sync` и `cl-repo test`. Не копируй�
 
 ### Приватные пакеты
 
-`cl-repo` скачивает анонимно, пока не найдёт учётные данные: `CL_REPO_REGISTRY_TOKEN`, затем `GITHUB_TOKEN` в GitHub Actions, затем `config.json` от `docker login`.
+`cl-repo` скачивает анонимно, пока не найдёт учётные данные: `CL_REPO_REGISTRY_TOKEN`, затем `GITHUB_TOKEN` в GitHub Actions, затем `config.json` от `docker login`. `cl-repo publish` отправляет пакет с теми же учётными данными.
 
 ```sh
 CL_REPO_REGISTRY_TOKEN=$(gh auth token) cl-repo test

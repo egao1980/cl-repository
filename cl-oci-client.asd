@@ -9,7 +9,9 @@
   ;; cl+ssl. The primary system, not cl-stack-ssl/paths: setup-client skips
   ;; "foo/bar" dependencies.
   ;; http-backend-dexador: fallback when the async/libuv stack cannot load.
-  :depends-on ((:version "cl-stack-ssl" "3.5.9.4") "cl-oci-client/all" "http-backend-dexador")
+  ;; http-protocol 0.4.3: a truncated response is HTTP-INCOMPLETE-RESPONSE (#161).
+  :depends-on ((:version "cl-stack-ssl" "3.5.9.4") (:version "http-protocol" "0.4.3")
+               "cl-oci-client/all" "http-backend-dexador")
   :in-order-to ((test-op (test-op "cl-oci-client/tests"))))
 
 (defsystem "cl-oci-client/tests"
