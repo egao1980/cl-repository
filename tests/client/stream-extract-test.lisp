@@ -125,7 +125,6 @@
              (ok (equalp (%file-octets (merge-pathnames "lib.so" dir)) new))))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
-#+sbcl
 (deftest re-extract-of-identical-content-keeps-the-file
   "A forced reinstall of the same version must not touch unchanged files:
    no remapping, and no new mtimes that make ASDF recompile everything."
@@ -135,9 +134,9 @@
     (unwind-protect
          (progn
            (extract-layer (gzip-stored (make-tar-bytes "same.so" bytes)) dir)
-           (let ((inode (sb-posix:stat-ino (sb-posix:stat path))))
+           (let ((id (cl-stack-pathlib:file-identity path)))
              (extract-layer (gzip-stored (make-tar-bytes "same.so" bytes)) dir)
-             (ok (= inode (sb-posix:stat-ino (sb-posix:stat path))))
+             (ok (equal id (cl-stack-pathlib:file-identity path)) "the same file, not a new one")
              (ok (equalp (%file-octets path) bytes))))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 

@@ -309,7 +309,7 @@
               (installed (installed (cl-repository-client/installer:systems-root)
                                     "http-protocol" "0.4.3" "http-protocol")))
           (asd "cffi-grovel-0.24.1/" "cffi-grovel")
-          (setf (uiop:getenv "CL_REPOSITORY_DEST") (namestring dest))
+          (setf (process-protocol:environment-variable "CL_REPOSITORY_DEST") (namestring dest))
           (unwind-protect
               (progn
                 (ok (equal '("http-protocol" "0.4.2") (package-of http)))
@@ -324,9 +324,9 @@
                     "the install tree is not the client's tree")
                 (ok (null (package-of (merge-pathnames "elsewhere/x.asd" root)))
                     "nor is a file outside CL_REPOSITORY_DEST")
-                (setf (uiop:getenv "CL_REPOSITORY_DEST") "")
+                (setf (process-protocol:environment-variable "CL_REPOSITORY_DEST") "")
                 (ok (null (package-of http)) "no CL_REPOSITORY_DEST, no client tree"))
-            (setf (uiop:getenv "CL_REPOSITORY_DEST") (or old ""))))))))
+            (setf (process-protocol:environment-variable "CL_REPOSITORY_DEST") (or old ""))))))))
 
 ;;; --- links on Windows and ECL (#222) ---
 
@@ -503,11 +503,11 @@
     (unwind-protect
          (progn
            (let ((home (merge-pathnames "cl-repo-xdg-294/" (uiop:temporary-directory))))
-             (setf (uiop:getenv "XDG_DATA_HOME") (uiop:native-namestring home))
+             (setf (process-protocol:environment-variable "XDG_DATA_HOME") (uiop:native-namestring home))
              (ok (uiop:pathname-equal (cl-repository-client/installer:systems-root)
                                       (merge-pathnames "cl-repository/systems/" home))
                  "under XDG_DATA_HOME"))
-           (setf (uiop:getenv "XDG_DATA_HOME") "")
+           (setf (process-protocol:environment-variable "XDG_DATA_HOME") "")
            (ok (equal (cl-repository-client/installer:systems-root)
                       (merge-pathnames ".local/share/cl-repository/systems/"
                                        (user-homedir-pathname)))
@@ -515,4 +515,4 @@
            (let ((cl-repository-client/installer::*systems-root* #p"/elsewhere/"))
              (ok (equal #p"/elsewhere/" (cl-repository-client/installer:systems-root))
                  "a bound root wins")))
-      (setf (uiop:getenv "XDG_DATA_HOME") (or saved "")))))
+      (setf (process-protocol:environment-variable "XDG_DATA_HOME") (or saved "")))))

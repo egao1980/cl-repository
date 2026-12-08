@@ -165,7 +165,7 @@
                         (make-instance 'cl-system-config :system-name name :version version
                                                          :depends-on (spec-deps name version)))))
                (cl-oci/runtime:*quiet* t))
-           (setf (uiop:getenv "CL_REPO_CONFIG_CACHE") "off")
+           (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") "off")
            (with-stubs ((cl-repository-client/installer:install-system #'fake-install)
                         (cl-oci-client/pull:pull-manifest-raw #'fake-manifest)
                         (cl-oci-client/content-discovery:list-tags
@@ -183,7 +183,7 @@
                            (error "network request in a test: ~s" args))))
              (funcall thunk dir)))
       (forget-systems)
-      (setf (uiop:getenv "CL_REPO_CONFIG_CACHE") (or old-store ""))
+      (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (or old-store ""))
       (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
 
@@ -543,7 +543,7 @@
       (with-open-file (o (merge-pathnames "cl-repo-lk-b.asd" lk-b)
                          :direction :output :if-exists :supersede)
         (format o "(defsystem \"cl-repo-lk-b\" :version \"1.0\")~%"))
-      (setf (uiop:getenv "CL_REPOSITORY_DEST") (namestring dest))
+      (setf (process-protocol:environment-variable "CL_REPOSITORY_DEST") (namestring dest))
       (unwind-protect
           (progn
             (sync dir)
@@ -553,7 +553,7 @@
             (ok (equal '(("cl-repo-lk-b" . "2.0")) (closure-packages '("cl-repo-lk-b")))
                 (format nil "and a fresh image loads it, not ~a"
                         (asdf/source-registry:sysdef-source-registry-search "cl-repo-lk-b"))))
-        (setf (uiop:getenv "CL_REPOSITORY_DEST") (or old-dest ""))))))
+        (setf (process-protocol:environment-variable "CL_REPOSITORY_DEST") (or old-dest ""))))))
 
 (deftest issue-167-a-client-tree-package-at-the-newest-version-is-not-installed-again
   "cl-repository#167, the other side: the client's tree has lk-b 2.0, the
@@ -568,7 +568,7 @@
       (with-open-file (o (merge-pathnames "cl-repo-lk-b.asd" lk-b)
                          :direction :output :if-exists :supersede)
         (format o "(defsystem \"cl-repo-lk-b\" :version \"2.0\")~%"))
-      (setf (uiop:getenv "CL_REPOSITORY_DEST") (namestring dest))
+      (setf (process-protocol:environment-variable "CL_REPOSITORY_DEST") (namestring dest))
       (unwind-protect
           (let ((calls (sync dir)))
             (ok (null (assoc "cl-repo-lk-b" (calls-installs calls) :test #'string=))
@@ -578,7 +578,7 @@
                  (uiop:truename* (asdf/source-registry:sysdef-source-registry-search
                                   "cl-repo-lk-b")))
                 "the project registry still finds the client's copy"))
-        (setf (uiop:getenv "CL_REPOSITORY_DEST") (or old-dest ""))))))
+        (setf (process-protocol:environment-variable "CL_REPOSITORY_DEST") (or old-dest ""))))))
 
 (deftest issue-169-a-sync-for-a-fresh-image-does-not-say-it-runs-the-client-copy
   "cl-repository#169: the client image runs lk-b 1.0, the project needs
@@ -1666,12 +1666,12 @@
     (ensure-directories-exist dest)
     (loop for (name version depends-on) in packages
           do (write-client-package dest name version depends-on))
-    (setf (uiop:getenv "CL_REPOSITORY_DEST") (namestring dest))
+    (setf (process-protocol:environment-variable "CL_REPOSITORY_DEST") (namestring dest))
     (unwind-protect
          (with-stubs ((cl-oci-client/pull:head-manifest #'fake-head)
                       (cl-oci-client/registry:registry-request-batch #'fake-batch))
            (funcall thunk dest))
-      (setf (uiop:getenv "CL_REPOSITORY_DEST") (or old-dest "")))))
+      (setf (process-protocol:environment-variable "CL_REPOSITORY_DEST") (or old-dest "")))))
 
 (defmacro with-client-tree ((dir dest &rest packages) &body body)
   `(call-with-client-tree ,dir (quote ,packages)
@@ -1910,7 +1910,7 @@
       (write-asd dir '("cl-repo-lk-own"))
       (with-client-tree (dir dest ("cl-repo-lk-b" "1.0") ("cl-repo-lk-own" "1.0" ("cl-repo-lk-b")))
         (let ((old (uiop:getenv "CL_REPOSITORY_CLIENT_DIR")))
-          (setf (uiop:getenv "CL_REPOSITORY_CLIENT_DIR")
+          (setf (process-protocol:environment-variable "CL_REPOSITORY_CLIENT_DIR")
                 (namestring (merge-pathnames "cl-repo-lk-own-1.0/" dest)))
           (unwind-protect
                (progn
@@ -1920,7 +1920,7 @@
                      (format nil "the client's own package is not installed: ~s"
                              (calls-installs *calls*)))
                  (ng (lock-entry-of dir "cl-repo-lk-own") "nor locked"))
-            (setf (uiop:getenv "CL_REPOSITORY_CLIENT_DIR") (or old ""))))))))
+            (setf (process-protocol:environment-variable "CL_REPOSITORY_CLIENT_DIR") (or old ""))))))))
 
 (deftest issue-182-a-client-package-the-registry-lacks-stays-in-the-client-tree
   "Moving a client-tree package over a replaced dependency into the install

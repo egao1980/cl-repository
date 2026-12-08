@@ -45,7 +45,7 @@
   (let ((previous (uiop:getenv "CL_REPO_ENV_TEST")))
     (unwind-protect
          (progn
-           (setf (uiop:getenv "CL_REPO_ENV_TEST") "libev")
+           (setf (process-protocol:environment-variable "CL_REPO_ENV_TEST") "libev")
            (multiple-value-bind (install load)
                (expand-ci-env '(("CL_REPO_ENV_TEST"
                                  :default "libuv"
@@ -56,7 +56,7 @@
              (ok (equal install '("event-backend-libev")))
              (ok (equal load '("event-backend-libev")))))
       (if previous
-          (setf (uiop:getenv "CL_REPO_ENV_TEST") previous)
+          (setf (process-protocol:environment-variable "CL_REPO_ENV_TEST") previous)
           (uiop:run-program "unset CL_REPO_ENV_TEST" :ignore-error-status t)))))
 
 (deftest ci-env-rejects-unknown-values
@@ -110,9 +110,9 @@
 (defun call-with-env (name value fn)
   (let ((previous (uiop:getenv name)))
     (unwind-protect
-         (progn (setf (uiop:getenv name) value)
+         (progn (setf (process-protocol:environment-variable name) value)
                 (funcall fn))
-      (setf (uiop:getenv name) (or previous "")))))
+      (setf (process-protocol:environment-variable name) (or previous "")))))
 
 (deftest registry-keeps-the-client-install-tree
   ;; ci-base: CL_REPOSITORY_CLIENT_DIR is .../cl-oci-X/, its deps live in DEST.
@@ -1489,24 +1489,26 @@
 
 (deftest cl-repo-run-drops-its-own-sbcl-home
   "#153: SBCL_HOME naming this SBCL's own home (Roswell set it) is unset
-   before `cl-repo run` starts its command; another one stays."
-  #+(and sbcl (not win32))
-  (let ((saved (uiop:getenv "SBCL_HOME"))
-        (own (funcall (find-symbol "SBCL-HOMEDIR-PATHNAME" "SB-INT"))))
+   before `cl-repo run` starts its command; another one stays. Only SBCL off
+   Windows drops it; elsewhere SBCL_HOME is left alone."
+  (let* ((saved (process-protocol:environment-variable "SBCL_HOME"))
+         (fn (find-symbol "SBCL-HOMEDIR-PATHNAME" "SB-INT"))
+         (own (if fn (funcall fn) (uiop:temporary-directory))))
     (unwind-protect
          (progn
-           (setf (uiop:getenv "SBCL_HOME") (uiop:native-namestring own))
-           (ok (cl-repository-client/project::drop-own-sbcl-home))
-           (ok (null (uiop:getenv "SBCL_HOME")))
-           (setf (uiop:getenv "SBCL_HOME") (uiop:native-namestring (uiop:temporary-directory)))
+           (setf (process-protocol:environment-variable "SBCL_HOME") (uiop:native-namestring own))
+           (cond ((and fn (not (uiop:os-windows-p)))
+                  (ok (cl-repository-client/project::drop-own-sbcl-home))
+                  (ok (null (process-protocol:environment-variable "SBCL_HOME"))))
+                 (t
+                  (ng (cl-repository-client/project::drop-own-sbcl-home))
+                  (ok (process-protocol:environment-variable "SBCL_HOME") "left alone")))
+           (setf (process-protocol:environment-variable "SBCL_HOME")
+                 (uiop:native-namestring (uiop:temporary-directory)))
            (ng (cl-repository-client/project::drop-own-sbcl-home))
-           (ok (uiop:getenv "SBCL_HOME") "another directory stays"))
-      (if saved
-          (setf (uiop:getenv "SBCL_HOME") saved)
-          (sb-alien:alien-funcall
-           (sb-alien:extern-alien "unsetenv" (function sb-alien:int sb-alien:c-string))
-           "SBCL_HOME"))))
-  #-(and sbcl (not win32)) (skip "SBCL off Windows only"))
+           (ok (process-protocol:environment-variable "SBCL_HOME") "another directory stays"))
+      ;; NIL removes it again.
+      (setf (process-protocol:environment-variable "SBCL_HOME") saved))))
 
 (deftest a-test-image-killed-by-a-signal-says-so
   "#210: exit code 137 is signal 9, not a failed assertion."

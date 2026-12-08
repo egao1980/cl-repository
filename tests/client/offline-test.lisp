@@ -75,13 +75,13 @@
                (cl-oci-client/http::*http-backend-kind* :dexador)
                (cl-oci-client/http::*http-clients* '())
                (cl-oci-client/http:*host-outcomes* (make-hash-table :test 'equal)))
-           (setf (uiop:getenv "CL_REPO_CONFIG_CACHE") "off")
+           (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") "off")
            (asdf:initialize-source-registry
             `(:source-registry (:tree ,(namestring systems)) :ignore-inherited-configuration))
            (funcall fn backend))
       (dolist (name packages)
         (asdf:clear-system name))
-      (setf (uiop:getenv "CL_REPO_CONFIG_CACHE") (or old-store ""))
+      (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (or old-store ""))
       (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
 
@@ -204,8 +204,8 @@
   (let ((old (uiop:getenv "CL_REPOSITORY_CLIENT_DIR")))
     (unwind-protect
          (progn
-           (setf (uiop:getenv "CL_REPOSITORY_CLIENT_DIR") "/tmp/cl-repo-189/cl-oci-9.8.7/")
+           (setf (process-protocol:environment-variable "CL_REPOSITORY_CLIENT_DIR") "/tmp/cl-repo-189/cl-oci-9.8.7/")
            (let ((out (with-output-to-string (s) (cmd-client-version s))))
              (ok (search "cl-repo 9.8.7 (" out) out)
              (ok (search "cl-oci-9.8.7" out) out)))
-      (setf (uiop:getenv "CL_REPOSITORY_CLIENT_DIR") (or old "")))))
+      (setf (process-protocol:environment-variable "CL_REPOSITORY_CLIENT_DIR") (or old "")))))
