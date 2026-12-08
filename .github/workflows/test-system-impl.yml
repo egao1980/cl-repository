@@ -126,8 +126,10 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      # ros install ecl builds from source (~6 min); keep the impl tree.
+      # ros install ecl builds from source (~6 min); keep the impl tree. Not
+      # on a self-hosted runner: its ~/.roswell is shared (#314).
       - name: Cache Roswell impl
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v5
         with:
           path: ~/.roswell/impls/*/*/${{ inputs.lisp }}
@@ -137,6 +139,16 @@ jobs:
         run: |
           set -euo pipefail
           spec="${LISP_IMPL}${LISP_IMPL_VERSION:+/${LISP_IMPL_VERSION}}"
+          # A self-hosted runner shares ~/.roswell with other jobs and its
+          # user: ros use / ros install would change everyone's default Lisp
+          # (#314). There the Lisp must be installed already; the client and
+          # the tests run it with `ros -L` (CL_REPOSITORY_LISP, ci action).
+          if [[ "${RUNNER_ENVIRONMENT:-github-hosted}" != github-hosted ]]; then
+            ros -L "$spec" -e '(format t "~&lisp ~A ~A~%" (lisp-implementation-type) (lisp-implementation-version))' -q \
+              || { echo "::error::$spec is not installed on this self-hosted runner; run 'ros install $spec' there once"; exit 1; }
+            echo "CL_REPOSITORY_LISP=$spec" >> "$GITHUB_ENV"
+            exit 0
+          fi
           # ros install asks GitHub (releases.atom, release assets) before it
           # downloads; one failed request used to fail the job. Retry with
           # backoff and wipe a half-installed tree between attempts.
@@ -157,15 +169,28 @@ jobs:
           fi
           ros -e '(format t "~&lisp ~A ~A~%" (lisp-implementation-type) (lisp-implementation-version))' -q
 
+      # Cached: Maven Central rate-limits CI runners with 429 (#303). A
+      # self-hosted runner keeps ~/jna itself.
+      - name: Cache JNA jars
+        if: inputs.lisp == 'abcl-bin' && runner.environment == 'github-hosted'
+        uses: actions/cache@v5
+        with:
+          path: ~/jna
+          key: jna-5.14.0
+
       - name: Install JNA (CFFI on ABCL)
         if: inputs.lisp == 'abcl-bin'
         run: |
           JNA_VER=5.14.0
           mkdir -p "$HOME/jna"
-          curl -fsSL --retry 8 --retry-all-errors --retry-delay 5 -o "$HOME/jna/jna-${JNA_VER}.jar" \
-            "https://repo1.maven.org/maven2/net/java/dev/jna/jna/${JNA_VER}/jna-${JNA_VER}.jar"
-          curl -fsSL --retry 8 --retry-all-errors --retry-delay 5 -o "$HOME/jna/jna-platform-${JNA_VER}.jar" \
-            "https://repo1.maven.org/maven2/net/java/dev/jna/jna-platform/${JNA_VER}/jna-platform-${JNA_VER}.jar"
+          fetch() {
+            [[ -s "$HOME/jna/$1-${JNA_VER}.jar" ]] && return 0
+            # a rate limit wants a long wait: 15 s, then up to 6 retries
+            curl -fsSL --retry 6 --retry-all-errors --retry-delay 15 -o "$HOME/jna/$1-${JNA_VER}.jar" \
+              "https://repo1.maven.org/maven2/net/java/dev/jna/$1/${JNA_VER}/$1-${JNA_VER}.jar"
+          }
+          fetch jna
+          fetch jna-platform
           {
             echo "CLASSPATH=$HOME/jna/jna-${JNA_VER}.jar:$HOME/jna/jna-platform-${JNA_VER}.jar${CLASSPATH:+:$CLASSPATH}"
             echo "JAVA_TOOL_OPTIONS=--enable-native-access=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED ${JAVA_TOOL_OPTIONS:-}"

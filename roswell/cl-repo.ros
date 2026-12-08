@@ -149,7 +149,7 @@ exec ros +Q -- $0 "$@"
                 #:cmd-lock #:cmd-restore #:cmd-verify
                 #:*default-registry* #:*default-namespace*)
   (:import-from :cl-repository-client/project
-                #:cmd-sync #:cmd-test #:cmd-run #:cmd-grovel #:client-source-tree
+                #:cmd-sync #:cmd-lock-project #:cmd-test #:cmd-run #:cmd-grovel #:client-source-tree
                 #:cmd-client-version
                 #:expand-lisp-command
                 #:ensure-default-registry #:discover-project-system #:command-system
@@ -198,7 +198,8 @@ exec ros +Q -- $0 "$@"
   (format t "  list                  List installed systems~%")
   (format t "  search <query>        Search for systems~%")
   (format t "  info <refs...>        Show system info~%")
-  (format t "  lock                  Generate/update lockfile from installed systems~%")
+  (format t "  lock                  In a project: sync, then lock its dependency closure;~%")
+  (format t "                        elsewhere: a lock of the installed systems~%")
   (format t "  restore               Install every cl-repo.lock entry, current or not~%")
   (format t "  verify [name]         Verify installed systems against file manifests~%")
   (format t "  prune [--delete]      List superseded versions in the systems store; --delete removes them.~%")
@@ -543,7 +544,7 @@ exec ros +Q -- $0 "$@"
              (publish-project cmd-args opts registry-url namespace))
 
             ((string-equal command "lock")
-             (cmd-lock))
+             (cmd-lock-project))
 
             ((string-equal command "restore")
              (cmd-sync :locked :restore))

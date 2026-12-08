@@ -11,6 +11,9 @@
 ;;;; still prints, and a file under *OWN-DIRECTORIES*, the project's own,
 ;;;; prints everything as before. CL_REPO_VERBOSE (not empty, not 0) turns it
 ;;;; off.
+;;;;
+;;;; The project's own files also recompile when their fasl has the same
+;;;; write date as the source (#201, at the end).
 
 (defpackage :cl-repo-quiet-deps
   (:use :cl)
@@ -62,3 +65,20 @@
                                       (find-restart 'muffle-warning condition))
                              (muffle-warning condition)))))
           (call-next-method)))))
+
+;;; A fasl written in the same second as the project's own source was edited
+;;; (cl-repository#201). FILE-WRITE-DATE has a one-second resolution, and
+;;; ASDF counts an output as current when it is not older than its input:
+;;; an edit right after a compile (an agent, a script) was never compiled.
+;;; For a file under *OWN-DIRECTORIES*, equal dates count as stale. The new
+;;; compile writes the fasl a second or more later, so this settles.
+
+(defmethod asdf:operation-done-p :around ((o asdf:compile-op) (c asdf:cl-source-file))
+  (let ((done (call-next-method)))
+    (if (and done (own-file-p (asdf:component-pathname c)))
+        (let* ((source (asdf:component-pathname c))
+               (fasl (first (asdf:output-files o c)))
+               (source-date (and source (ignore-errors (file-write-date source))))
+               (fasl-date (and fasl (ignore-errors (file-write-date fasl)))))
+          (not (and source-date fasl-date (= source-date fasl-date))))
+        done)))

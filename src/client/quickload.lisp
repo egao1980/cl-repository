@@ -101,28 +101,37 @@
 
 ;;; System presence checks
 
+(defun installed-version-directories (name)
+  "The version directories of NAME in the install tree, following a provides
+   link. Behind a link systems/NAME -> OTHER/, only those that define NAME
+   (an .asd named NAME at any depth): a link left from an OTHER that once
+   carried NAME does not make NAME installed at OTHER's versions (#148)."
+  (let ((dir (merge-pathnames (format nil "~a/" name) (systems-root))))
+    (handler-case
+        (let* ((real (truename dir))
+               (subdirs (and real (uiop:subdirectories real))))
+          (if (and subdirs (provides-link-target name))
+              (remove-if-not
+               (lambda (d)
+                 (directory (merge-pathnames
+                             (make-pathname :directory '(:relative :wild-inferiors)
+                                            :name (string-downcase name) :type "asd")
+                             d)))
+               subdirs)
+              subdirs))
+      (error () nil))))
+
 (defun system-already-installed-p (name)
   "Check if any version of NAME is installed locally, following symlinks."
-  (let ((dir (merge-pathnames (format nil "~a/" name) (systems-root))))
-    (or (and (probe-file dir)
-             (uiop:subdirectories dir))
-        (handler-case
-            (let ((real (truename dir)))
-              (and real (uiop:subdirectories real)))
-          (error () nil)))))
+  (and (installed-version-directories name) t))
 
 (defun installed-system-version (name)
   "Return installed version string for NAME, or NIL."
-  (let ((dir (merge-pathnames (format nil "~a/" name) (systems-root))))
-    (handler-case
-        (let ((real-dir (truename dir)))
-          (when real-dir
-            (let ((subdirs (uiop:subdirectories real-dir)))
-              (when subdirs
-                ;; the newest, not the last in path order (0.9.0 after 0.10.0)
-                (select-preferred-version
-                 (mapcar (lambda (d) (car (last (pathname-directory d)))) subdirs))))))
-      (error () nil))))
+  (let ((subdirs (installed-version-directories name)))
+    (when subdirs
+      ;; the newest, not the last in path order (0.9.0 after 0.10.0)
+      (select-preferred-version
+       (mapcar (lambda (d) (car (last (pathname-directory d)))) subdirs)))))
 
 ;;; Lockfile integration
 

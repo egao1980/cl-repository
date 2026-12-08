@@ -1,6 +1,6 @@
 (defpackage :cl-repository-client/tests/sync-lock-test
   (:use :cl :rove)
-  (:import-from :cl-repository-client/project #:cmd-sync #:cmd-test)
+  (:import-from :cl-repository-client/project #:cmd-sync #:cmd-test #:cmd-lock-project)
   (:import-from :cl-repository-client/sync-lock
                 #:lockfile-not-current #:lockfile-stale-reason #:closure-packages
                 #:closure-line-conflicts #:lockfile-tag-moved #:project-inputs)
@@ -224,6 +224,28 @@
           "every package of the closure, the :with extra and the transitive lk-b included,
            with the digests of its install")
       (ok (null (lockfile-stale-reason dir)) "the lock is current"))))
+
+(deftest cmd-lock-in-a-project-writes-its-closure
+  "#159: `cl-repo lock` in a project locks the dependency closure. An
+   installed system outside it, and a lock an older `cl-repo lock` wrote
+   with every installed system, leave no entry."
+  (with-fake-registry (dir)
+    (preinstall-with-version-file "cl-repo-lk-zz" "9.9")
+    (setf *calls* (make-calls))
+    (forget-systems)
+    (cmd-lock-project :directory dir)
+    (ok (equal *closure-lock* (lock-of dir)) "no lock: the closure")
+    (write-lockfile (cons (make-instance 'lockfile-entry
+                                         :system "cl-repo-lk-zz" :version "9.9"
+                                         :index-digest "sha256:zz"
+                                         :registry "https://fake.test")
+                          (read-lockfile (merge-pathnames "cl-repo.lock" dir)))
+                    (merge-pathnames "cl-repo.lock" dir))
+    (setf *calls* (make-calls))
+    (forget-systems)
+    (cmd-lock-project :directory dir)
+    (ok (equal *closure-lock* (lock-of dir)) "an every-installed lock: the closure")
+    (ok (null (lockfile-stale-reason dir)) "the lock is current")))
 
 (deftest a-current-lock-is-installed-without-resolving
   (with-fake-registry (dir)

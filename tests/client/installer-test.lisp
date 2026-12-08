@@ -238,6 +238,24 @@
                                    "html-protocol" '("html-protocol"))))
       (ok (equal '("html-backend-plump" "html-protocol") (asd-names shared))))))
 
+(deftest a-stale-provides-link-is-not-an-install
+  "#148: yaml-protocol -> json-protocol/ is left from a json-protocol that
+   carried yaml-protocol. json-protocol's versions are not yaml-protocol's:
+   it is not installed, so the walk installs the real package."
+  (with-temp-systems-root (root)
+    (installed root "json-protocol" "0.2.3" "json-protocol")
+    (installed root "cffi" "0.24.1" "cffi" "cffi-toolchain")
+    (link root "yaml-protocol" "json-protocol")
+    (link root "cffi-toolchain" "cffi")
+    (ng (cl-repository-client/quickload::system-already-installed-p "yaml-protocol"))
+    (ng (cl-repository-client/quickload:installed-system-version "yaml-protocol"))
+    (ok (cl-repository-client/quickload::system-already-installed-p "cffi-toolchain")
+        "a link whose target defines the name still counts")
+    (ok (equal "0.24.1"
+               (cl-repository-client/quickload:installed-system-version "cffi-toolchain")))
+    (ok (equal "0.2.3"
+               (cl-repository-client/quickload:installed-system-version "json-protocol")))))
+
 (deftest still-missing-message-names-an-install-without-its-asd
   (with-temp-systems-root (root)
     (installed root "json-protocol" "0.2.1" "json-backend-yason")

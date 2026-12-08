@@ -14,8 +14,8 @@
 ;;;; Here each compile-op of a Lisp file holds an exclusive flock(2) on
 ;;;; <fasl>.lock beside its fasl, and each load-op a shared one, so no image
 ;;;; opens a fasl while another replaces it. The kernel drops a lock with its
-;;;; process. SBCL off Windows only; on other Lisps the methods run their
-;;;; operation unlocked. Nothing is printed: stdout of `cl-repo run` is the
+;;;; process. SBCL and CCL off Windows (#173); on other Lisps the methods
+;;;; run their operation unlocked. Nothing is printed: stdout of `cl-repo run` is the
 ;;;; command's (#130). An image that enters the debugger while it holds
 ;;;; locks (a REPL whose load signals) unlocks them first, so the other
 ;;;; images do not wait on it while it sits there.
@@ -43,12 +43,28 @@
     (unless (= (sb-alien:get-errno) sb-unix:eintr)
       (return nil))))
 
+#+(and ccl (not windows))
+(defun flock (fd operation)
+  "flock(2) FD with OPERATION through CCL's FFI, again when a signal
+   interrupts the wait (EINTR, 4). → T when the lock is taken."
+  (loop
+    (when (zerop (ccl:external-call "flock" :int fd :int operation :int))
+      (return t))
+    (unless (= (abs (ccl::%get-errno)) 4)
+      (return nil))))
+
+(defun stream-fd (stream)
+  "The file descriptor of the open file STREAM."
+  #+sbcl (sb-sys:fd-stream-fd stream)
+  #+ccl (ccl::stream-device stream :output)
+  #-(or sbcl ccl) (declare (ignore stream)))
+
 (defun fasl-lock-file (fasl)
   "The lock file of FASL: <FASL>.lock, beside it."
   (let ((file (uiop:physicalize-pathname fasl)))
     (make-pathname :name (file-namestring file) :type "lock" :version nil :defaults file)))
 
-#+(and sbcl (not win32))
+#+(or (and sbcl (not win32)) (and ccl (not windows)))
 (defun letting-go-debugger-hook (previous)
   "An SB-EXT:*INVOKE-DEBUGGER-HOOK* that unlocks every lock of *HELD* (the
    locks of the thread entering the debugger), then calls PREVIOUS, the hook
@@ -65,7 +81,7 @@
     (dolist (held *held*)
       (when (open-stream-p (cdr held))
         ;; LOCK_UN
-        (flock (sb-sys:fd-stream-fd (cdr held)) 8)))
+        (flock (stream-fd (cdr held)) 8)))
     (when previous
       (funcall previous condition previous))))
 
@@ -76,11 +92,11 @@
    Lisp without flock, when the lock file cannot be opened (a read-only
    output directory) or when it cannot be locked (a file system without
    flock)."
-  #-(and sbcl (not win32))
+  #-(or (and sbcl (not win32)) (and ccl (not windows)))
   (declare (ignore fasl exclusive))
-  #-(and sbcl (not win32))
+  #-(or (and sbcl (not win32)) (and ccl (not windows)))
   (funcall thunk)
-  #+(and sbcl (not win32))
+  #+(or (and sbcl (not win32)) (and ccl (not windows)))
   (let ((lock (and fasl (fasl-lock-file fasl))))
     (if (or (null lock) (assoc lock *held* :test #'equal))
         (funcall thunk)
@@ -93,9 +109,12 @@
               (funcall thunk)
               (unwind-protect
                   (let ((*held* (acons lock stream *held*))
+                        #+sbcl
                         (sb-ext:*invoke-debugger-hook*
-                         (letting-go-debugger-hook sb-ext:*invoke-debugger-hook*)))
-                    (flock (sb-sys:fd-stream-fd stream) (if exclusive 2 1))
+                          (letting-go-debugger-hook sb-ext:*invoke-debugger-hook*))
+                        #+ccl
+                        (*debugger-hook* (letting-go-debugger-hook *debugger-hook*)))
+                    (flock (stream-fd stream) (if exclusive 2 1))
                     (funcall thunk))
                 ;; closing the descriptor releases the lock
                 (close stream)))))))

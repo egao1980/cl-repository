@@ -174,3 +174,26 @@ runs:
         GITHUB_TOKEN: ${{ inputs.token }}
         GITHUB_ACTOR: ${{ inputs.username }}
       run: bash "${GITHUB_ACTION_PATH}/setup-client.sh"
+
+    # The `cl-repo` command for the rest of the job (#150): tests that start
+    # child images with `cl-repo run` find it on PATH. It runs the client's
+    # own launcher, roswell/cl-repo; on Windows a .cmd shim runs it with bash.
+    - name: Put cl-repo on PATH
+      shell: bash
+      run: |
+        bin="${RUNNER_TEMP:-${HOME}}/cl-repo-bin"
+        mkdir -p "${bin}"
+        client="${CL_REPOSITORY_CLIENT_DIR%/}"
+        if command -v cygpath >/dev/null 2>&1; then
+          client="$(cygpath -u "${client}")"
+          bin="$(cygpath -u "${bin}")"
+        fi
+        [[ -f "${client}/roswell/cl-repo" ]] || { echo "::warning::no roswell/cl-repo in ${client}; cl-repo not put on PATH"; exit 0; }
+        printf '#!/bin/sh\nexec /bin/sh "%s/roswell/cl-repo" "$@"\n' "${client}" > "${bin}/cl-repo"
+        chmod +x "${bin}/cl-repo"
+        if command -v cygpath >/dev/null 2>&1; then
+          printf '@bash "%%~dp0cl-repo" %%*\r\n' > "${bin}/cl-repo.cmd"
+          bin="$(cygpath -w "${bin}")"
+        fi
+        echo "${bin}" >> "${GITHUB_PATH}"
+        echo "cl-repo on PATH: ${bin}"
