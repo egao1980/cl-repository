@@ -619,8 +619,13 @@
          (format nil "the install of ~a ~a did not produce ~a.asd (in ~a)"
                  primary version primary (uiop:native-namestring dir)))
         ((and minimum (tag-older-than-p version minimum))
-         (format nil "system ~a ~a is installed (~a) but below the required ~a"
-                 target version (uiop:native-namestring dir) minimum))
+         ;; what the registry has, as with nothing installed (#165, #362)
+         (let ((published (handler-case (sort (copy-list (published-versions primary)) #'version<)
+                            (system-lookup-error () nil))))
+           (format nil "system ~a ~a is installed (~a) but below the required ~a~
+                        ~@[; the registry has ~a~]~@[ (published versions: ~{~a~^, ~})~]"
+                   target version (uiop:native-namestring dir) minimum
+                   (car (last published)) published)))
         (minimum
          (resolved-elsewhere (format nil "meets the required ~a for ~a" minimum target)))
         (t

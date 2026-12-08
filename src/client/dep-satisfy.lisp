@@ -77,13 +77,31 @@
                        (not (equal (uiop:truename* file) (uiop:truename* own)))))
           file)))))
 
+(defun asd-version-value (file spec)
+  "The version a :VERSION SPEC in the .asd FILE gives, without loading FILE:
+   a literal string, or what (:read-file-form ...) / (:read-file-line ...)
+   reads from the file it names beside FILE, with UIOP's safe readers as
+   ASDF does (usocket's version.sexp, #362). ASDF's own NORMALIZE-VERSION
+   needs the component the .asd defines, which is not loaded here. NIL for
+   anything else, or a file that does not read."
+  (cond
+    ((stringp spec) spec)
+    ((and (consp spec) (member (first spec) '(:read-file-form :read-file-line)))
+     (let ((version
+             (ignore-errors
+              (destructuring-bind (subpath &key (at 0)) (rest spec)
+                (let ((path (uiop:subpathname file subpath)))
+                  (if (eq (first spec) :read-file-form)
+                      (uiop:safe-read-file-form path :at at :package :asdf-user)
+                      (uiop:safe-read-file-line path :at at)))))))
+       (and (stringp version) (uiop:parse-version version nil) version)))))
+
 (defun asd-form-version (file name)
-  "The literal :VERSION of system NAME in FILE; for a secondary system without
-   one, its primary system's. NIL when none is a literal string."
+  "The :VERSION of system NAME in FILE; for a secondary system without one,
+   its primary system's (ASD-VERSION-VALUE). NIL when none gives a string."
   (flet ((literal (system)
-           (let* ((form (asd-defsystem-form file system))
-                  (version (and form (ignore-errors (getf (cddr form) :version)))))
-             (and (stringp version) version))))
+           (let ((form (asd-defsystem-form file system)))
+             (and form (asd-version-value file (ignore-errors (getf (cddr form) :version)))))))
     (let ((n (string-downcase (string name))))
       (or (literal n)
           (let ((primary (asdf:primary-system-name n)))
@@ -105,15 +123,15 @@
    runs its own copy (the client's tree under CL_REPOSITORY_DEST), but the
    registry puts the installed systems first, so `cl-repo run` / `cl-repo
    test` children get the installed copy (#119). NIL when the registry has
-   the same file, has none, or the copy's :version is not a literal string."
+   the same file, has none, or the copy's :version gives no string
+   (ASD-VERSION-VALUE: a version read from a file counts, #362)."
   (let* ((n (string-downcase (string name)))
          (file (ignore-errors (registry-search n)))
          (own (ignore-errors (asdf:system-source-file sys))))
     (when (and file own
                (not (equal (uiop:truename* file) (uiop:truename* own))))
-      (let* ((form (asd-defsystem-form file n))
-             (version (and form (ignore-errors (getf (cddr form) :version)))))
-        (and (stringp version) version)))))
+      (let ((form (asd-defsystem-form file n)))
+        (and form (asd-version-value file (ignore-errors (getf (cddr form) :version))))))))
 
 (defun system-satisfied-p (name &optional minimum)
   "True when NAME is findable from OCI or the project, new enough, and not a Quicklisp tree.
