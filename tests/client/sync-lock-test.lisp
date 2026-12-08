@@ -1471,3 +1471,83 @@
              (ng (funcall same "clack-handler-woo" "2ef0d22" "lev" "0.1.0")
                  "no manifest to compare"))
         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+
+;;; cl-repository#362: an installed copy below the floor whose .asd reads
+;;; its :version from a file (usocket: (:read-file-form "version.sexp"))
+
+(defun preinstall-with-version-file (name version)
+  "NAME VERSION in the install tree, its .asd taking :version from
+   version.sexp, as usocket's does."
+  (let ((dir (system-install-path name version)))
+    (ensure-directories-exist dir)
+    (with-open-file (o (merge-pathnames (format nil "~a.asd" name) dir)
+                       :direction :output :if-exists :supersede)
+      (format o "(defsystem ~s :version (:read-file-form \"version.sexp\"))~%" name))
+    (with-open-file (o (merge-pathnames "version.sexp" dir)
+                       :direction :output :if-exists :supersede)
+      (format o "~s~%" version))))
+
+(defun call-with-client-copy (dir name version thunk)
+  "Run THUNK while this image runs the client's own NAME VERSION, loaded
+   from a tree beside the project DIR, as the client runs usocket."
+  (let ((client (merge-pathnames "client/" (uiop:pathname-parent-directory-pathname dir)))
+        (project-registry asdf:*source-registry-parameter*)
+        (asdf/session:*asdf-session* nil))
+    (ensure-directories-exist client)
+    (with-open-file (o (merge-pathnames (format nil "~a.asd" name) client)
+                       :direction :output :if-exists :supersede)
+      (format o "(defsystem ~s :version ~s)~%" name version))
+    (asdf:clear-system name)
+    (asdf:initialize-source-registry
+     `(:source-registry (:directory ,(namestring client)) :ignore-inherited-configuration))
+    (asdf:load-system name)
+    (asdf:initialize-source-registry project-registry)
+    (let ((cl-oci-client/pin::*pinned* nil)
+          (cl-oci-client/pin::*checked* nil))
+      (handler-bind ((cl-oci-client/pin:loaded-system-shadows-newer #'muffle-warning))
+        (funcall thunk)))))
+
+(deftest issue-362-an-install-below-the-floor-pulls-the-newer-version
+  "cl-repository#362: the project needs (:version \"usocket\" \"0.9.0\"), the
+   store has usocket 0.8.9 and the registry 0.9.0; the client runs its own
+   0.9.0. The installed .asd reads :version from version.sexp, so the check
+   of the copy a fresh image loads found no literal version and took the
+   client's 0.9.0 as enough: nothing was pulled, and the sync failed with
+   \"0.8.9 is installed but below the required 0.9.0\"."
+  (with-fake-registry (dir)
+    (write-asd dir '((:version "cl-repo-lk-b" "2.0")))
+    (preinstall-with-version-file "cl-repo-lk-b" "1.0")
+    (call-with-client-copy
+     dir "cl-repo-lk-b" "2.0"
+     (lambda ()
+       (setf *calls* (make-calls))
+       (asdf:clear-system *project*)
+       (let ((error (handler-case (progn (cmd-sync :directory dir) nil)
+                      (error (e) e))))
+         (ok (null error) (format nil "the sync passes: ~a" error))
+         (ok (member '("cl-repo-lk-b" . "2.0") (calls-installs *calls*) :test #'equal)
+             (format nil "2.0 is pulled (installs: ~s)" (calls-installs *calls*)))
+         (ok (equal '(("cl-repo-lk-b" . "2.0")) (closure-packages '("cl-repo-lk-b")))
+             "a fresh image loads 2.0"))))))
+
+(deftest issue-362-an-install-below-an-unpublished-floor-names-the-published-versions
+  "cl-repository#362: as above, with a floor of 3.0 that no published
+   version meets. The sync fails and names what the registry has."
+  (with-fake-registry (dir)
+    (write-asd dir '((:version "cl-repo-lk-b" "3.0")))
+    (preinstall-with-version-file "cl-repo-lk-b" "1.0")
+    (call-with-client-copy
+     dir "cl-repo-lk-b" "2.0"
+     (lambda ()
+       (setf *calls* (make-calls))
+       (asdf:clear-system *project*)
+       (let ((e (handler-case (progn (cmd-sync :directory dir) nil)
+                  (cl-repository-client/quickload:unsatisfied-dependencies (e) e))))
+         (ok e "UNSATISFIED-DEPENDENCIES")
+         (ok (and e (equal '(("cl-repo-lk-b" . "3.0"))
+                           (cl-repository-client/quickload:unsatisfied-dependencies-systems e)))
+             "names the system and its floor")
+         (ok (and e (search "published versions: 1.0, 2.0" (princ-to-string e)))
+             (format nil "names the published versions: ~a" e))
+         (ok (null (calls-installs *calls*))
+             (format nil "nothing installed: ~s" (calls-installs *calls*))))))))

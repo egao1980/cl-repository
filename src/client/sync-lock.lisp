@@ -419,7 +419,7 @@
      *LOCKED-VERSIONS*) holds S's own package at OV, installed here.
    P is the stale line either way. The second needs P V's install to hold
    other files than S's own (SAME-INSTALL-FILES-P): the same checkout shipped
-   by both is one line. Only literal, differing :version strings
+   by both is one line. Only differing :version strings (ASD-FORM-VERSION)
    count: a package that provides S at S's own version (cffi-grovel and
    cffi) mixes nothing. A system loaded outside the install tree (the
    project, CL_SOURCE_REGISTRY, the client's trees) shadows on purpose."
