@@ -239,6 +239,18 @@ A lock that mixes package lines is not current either: an old multi-system image
 
 `latest` is a tag that moves: when it names another digest than the lock records, the locked digest is pulled while the registry serves it, and when it does not, the lock is not current and a sync resolves (`--locked` fails). A release tag that names another digest still fails (`lockfile-digest-mismatch`).
 
+### Packages from the client's own tree
+
+The client keeps its own dependencies (alexandria, babel, http-protocol, …) in `~/.cl-repository-client` (`CL_REPOSITORY_DEST`), and the project registry searches that tree after the install tree. A package the project loads from there is locked too, at the client's version, with `:client-tree t` and the digest its tag names; it is not copied into the install tree ([#172](https://github.com/egao1980/cl-repository/issues/172)). Each sync checks these entries against the client that runs:
+
+- the client has the locked version: it is used as it is;
+- the client has no copy of the package: the entry is installed like any other;
+- the client has another version (it was upgraded, or the lock comes from a machine with another client): the sync fails with `cl-repo.lock locks alexandria 1.0.1, but the client's own tree has alexandria 1.0.2, …` (condition `client-tree-version-mismatch`), so the project never runs another version than the lock says. `--client-tree install` installs the locked version into the install tree, which the project searches first; `--client-tree accept` uses the client's copy and writes it into the lock, with `--locked` too. `CL_REPO_CLIENT_TREE=install|accept` does the same. In Lisp these are the restarts `install-locked-version` and `use-client-version`. A resolving sync checks the old lock the same way.
+
+A lock an older client wrote has no such entries. It stays current, and a sync without `--locked` adds them.
+
+When the project loads a package from the client's tree whose dependency it loads from the install tree while the client loads its own copy of that dependency (a newer one, or the one the lock pins), the package is installed into the install tree too, at the client's version. The project image and the client share one fasl root, and the project would otherwise recompile the client's copy against another dependency than the client's ([#182](https://github.com/egao1980/cl-repository/issues/182)).
+
 ## cl-repo test
 
 `cl-repo test` runs the suite in a fresh image of the same SBCL that only gets the source registry, so none of the client's own systems (dexador, cl+ssl, its OpenSSL) are loaded there. `CL_REPO_TEST_IN_PROCESS=1` runs it in the client's image instead. There, the compiles of the project's dependencies print no compiler notes, style-warnings or `; compiling file` lines; their real warnings still print, and the project's own files print everything. `CL_REPO_VERBOSE=1` prints the dependencies' notes too.
@@ -461,6 +473,7 @@ Use `--force` to override all protection and force-update.
 | `CL_REPO_REGISTRY_RETRIES` | Retries for a busy registry (default 4) |
 | `CL_REPO_REGISTRY_TOKEN`, `CL_REPO_REGISTRY_HOST`, `CL_REPO_REGISTRY_USERNAME` | Credentials ([Private packages](#private-packages)) |
 | `CL_REPO_FORCE_ALIASES=1` | Publish: mount into provided names whose tag holds another package |
+| `CL_REPO_CLIENT_TREE` | `install`, `accept` or `error`: what sync does when the client's own tree has another version of a package than `cl-repo.lock` ([Packages from the client's own tree](#packages-from-the-clients-own-tree)) |
 | `CL_REPO_FULL_RESCAN` | Set to anything: scan the whole store after every install, as before 0.27.74 (by default an install registers only its own new directory) |
 | `XDG_DATA_HOME`, `XDG_CACHE_HOME` | Where the store and the caches live |
 | `CL_REPOSITORY_DEST`, `CL_REPO_BIN_DIR`, `CL_REPOSITORY_CLIENT_VERSION`, `CL_REPOSITORY_REF` | `install.sh` ([The client install](#the-client-install)) |

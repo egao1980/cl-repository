@@ -24,7 +24,10 @@
                 #:install-lockfile-entries #:lockfile-tag-moved
                 #:closure-line-conflicts #:line-conflict-package #:describe-line-conflict
                 #:lockfile-line-gap #:mixed-package-lines #:repair-stale-line-trees
-                #:refresh-stale-installs)
+                #:refresh-stale-installs
+                #:client-tree-entry-satisfied-p #:client-tree-unlocked
+                #:client-tree-lock-entries #:settle-client-tree-drift
+                #:client-copies-over-replaced)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form
                 #:quiet-deps-form)
@@ -801,11 +804,17 @@ install tree, since the project's .asd is read in this image."
    (--locked), a lock that is not current signals LOCKFILE-NOT-CURRENT.
    A lock with no inputs record (an older client wrote it) is current when
    the other checks pass; without STRICT the record is then added to it,
-   entries unchanged. --locked leaves the file as it is."
+   entries unchanged. --locked leaves the file as it is.
+   Packages the closure loads from the client's own tree (#172): an entry
+   the client serves is not installed, and one the client holds at another
+   version signals CLIENT-TREE-VERSION-MISMATCH (SETTLE-CLIENT-TREE-LOCK).
+   USE-CLIENT-VERSION writes the lock, with --locked too; a lock with no
+   entry for such a package gets one without STRICT."
   (let* ((path (lockfile-path dir))
          (entries '())
          (reason nil)
-         (unrecorded nil))
+         (unrecorded nil)
+         (rewrite nil))
     (multiple-value-setq (reason unrecorded) (lockfile-stale-reason dir))
     (unless reason
       (handler-case (setf entries (read-lockfile path))
@@ -821,10 +830,15 @@ install tree, since the project's .asd is read in this image."
     (unless reason
       ;; a mutable tag (latest) that moved off a digest the registry no
       ;; longer serves: the lock cannot be installed as written (#222)
-      (handler-case (when (install-lockfile-entries entries)
+      (handler-case (when (install-lockfile-entries
+                           ;; a :client-tree entry the client's own tree serves (#172)
+                           (remove-if #'client-tree-entry-satisfied-p entries))
                       (register-project dir))
         (lockfile-tag-moved (e)
           (setf reason (princ-to-string e)))))
+    (unless reason
+      (multiple-value-setq (entries rewrite)
+        (settle-client-tree-lock dir system entries :strict strict)))
     (unless reason
       (let ((gap (locked-defsystem-depends-on-gap dir)))
         (when gap
@@ -840,9 +854,10 @@ install tree, since the project's .asd is read in this image."
                           closure :locked cl-repository-client/asdf-integration:*locked-versions*)))))
     (cond ((null reason)
            (msg "~&; cl-repo: dependencies from cl-repo.lock (~d package~:p)~%" (length entries))
-           (when (and unrecorded (not strict) (not *dry-run*))
+           (when (and (or rewrite (and unrecorded (not strict))) (not *dry-run*))
              (write-lockfile entries path (project-inputs dir))
-             (msg "~&; cl-repo: recorded the project's inputs in cl-repo.lock~%"))
+             (msg "~&; cl-repo: ~:[recorded the project's inputs in~;updated~] cl-repo.lock~%"
+                  rewrite))
            t)
           (strict
            (error 'lockfile-not-current :path path :reason reason))
@@ -850,6 +865,63 @@ install tree, since the project's .asd is read in this image."
            (when (probe-file path)
              (msg "~&; cl-repo: cl-repo.lock is not current (~a); resolving~%" reason))
            nil))))
+
+(defun isolate-client-dependents (dir system)
+  "Install into the install tree each package the closure of the project in
+   DIR (SYSTEM only, when given) loads from the client's own tree over a
+   dependency it loads from the install tree (CLIENT-COPIES-OVER-REPLACED,
+   #182), at the client's version, until none is left. The project image
+   would otherwise compile it at the client's fasl path against another
+   dependency than the client's. → the packages installed."
+  (let ((done '()))
+    (loop repeat 20
+          for over = (remove-if (lambda (pair) (member (car pair) done :test #'string=))
+                                (client-copies-over-replaced (project-closure dir system)))
+          while over
+          do (dolist (pair over)
+               (msg "~&; cl-repo: the client's ~a ~a needs a dependency the project loads ~
+                     from the install tree; installing it there too~%" (car pair) (cdr pair)))
+             (install-lockfile-entries (client-tree-lock-entries over))
+             (setf done (append done (mapcar #'car over)))
+             (register-project dir))
+    done))
+
+(defun settle-client-tree-lock (dir system entries &key strict)
+  "The checks of SYNC-FROM-LOCKFILE for packages the closure of the project
+   in DIR loads from the client's own tree (#172, #182): each one ENTRIES
+   lock at another version signals CLIENT-TREE-VERSION-MISMATCH
+   (SETTLE-CLIENT-TREE-DRIFT); client-tree packages over a replaced
+   dependency go into the install tree (ISOLATE-CLIENT-DEPENDENTS); without
+   STRICT, those ENTRIES do not lock at all (a lock an older client wrote)
+   get an entry. → (values entries rewrite), REWRITE true when the lock
+   file should be written."
+  (let ((rewrite nil))
+    (multiple-value-bind (settled installed accepted)
+        (settle-client-tree-drift (project-closure dir system) entries)
+      (setf entries settled
+            rewrite accepted)
+      (when installed
+        (register-project dir)))
+    (unless *dry-run*
+      (isolate-client-dependents dir system))
+    (unless strict
+      (let ((unlocked (client-tree-unlocked (project-closure dir system) entries)))
+        (when unlocked
+          (msg "~&; cl-repo: locking ~{~a~^, ~} from the client's tree~%" (mapcar #'car unlocked))
+          (setf entries (sort (append entries (client-tree-lock-entries unlocked :previous entries))
+                              #'string< :key #'lockfile-entry-system)
+                rewrite t))))
+    (values entries rewrite)))
+
+(defun settle-resolved-client-tree (dir system)
+  "After a resolving sync of the project in DIR: SETTLE-CLIENT-TREE-DRIFT
+   against the old cl-repo.lock, so the client's copy of a package does not
+   silently replace the version the lock had (#182)."
+  (let* ((path (lockfile-path dir))
+         (previous (and (probe-file path) (ignore-errors (read-lockfile path)))))
+    (when previous
+      (when (nth-value 1 (settle-client-tree-drift (project-closure dir system) previous))
+        (register-project dir)))))
 
 (defun sync-resolving (dir system)
   "Install what the .asd files and qlfile of DIR ask for (SYSTEM only, when
@@ -1028,7 +1100,11 @@ install tree, since the project's .asd is read in this image."
                 (when (refresh-project-trees dir system :installs installs :checked checked)
                   (sync-resolving dir system))))
             (unless *dry-run*
-              (settle-package-lines dir system))
+              (settle-package-lines dir system)
+              (when outer
+                (when *use-lockfile*
+                  (settle-resolved-client-tree dir system))
+                (isolate-client-dependents dir system)))
             (when (and outer *use-lockfile* (not *dry-run*))
               (write-project-lock dir system installs)))))))))
 

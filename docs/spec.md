@@ -365,6 +365,20 @@ Readers that take the first form only (older clients) ignore it. A lock
 without it is current when the other checks pass, and a sync (not
 `--locked`) that installs from it adds the record.
 
+An entry may end with `:client-tree t` (cl-repository#172): the project
+loads that package from the client's own tree (`CL_REPOSITORY_DEST`), not
+from the install tree. Its version is the client's, and its digest and
+registry are those of the published tag, so a machine whose client lacks
+the package installs it like any other entry. A client that holds another
+version makes a sync signal `client-tree-version-mismatch`. Readers that do
+not know the key (older clients) read the entry as a plain one.
+
+```lisp
+(:system "alexandria" :version "1.0.1"
+ :index-digest "sha256:abc..." :registry "https://ghcr.io"
+ :client-tree t)
+```
+
 ## Registry Naming Convention
 
 Systems are pushed to registries using the naming pattern:

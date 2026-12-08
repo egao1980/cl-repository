@@ -13,11 +13,13 @@
                 #:install-result-index-digest #:install-result-source-digest
                 #:install-result-overlay-digest #:install-result-overlay-digests
                 #:install-result-registry-url #:provides-link-target #:installed-index-digest
-                #:*replace-install* #:install-swap-failed)
+                #:*replace-install* #:install-swap-failed
+                #:client-tree-package #:split-package-directory)
   (:import-from :cl-repository-client/lockfile
                 #:lockfile-entry #:lockfile-path #:read-lockfile-inputs
                 #:lockfile-entry-system #:lockfile-entry-version
-                #:lockfile-entry-index-digest #:lockfile-entry-registry)
+                #:lockfile-entry-index-digest #:lockfile-entry-registry
+                #:lockfile-entry-client-tree)
   (:import-from :cl-repository-client/protected-systems #:implementation-system-p)
   (:import-from :cl-repository-client/asdf-integration #:registry-search)
   (:import-from :cl-repository-client/integrity #:load-manifest)
@@ -34,6 +36,20 @@
                 #:verify-lockfile-entry-digest #:*default-namespace* #:lockfile-digest-mismatch
                 #:lockfile-digest-mismatch-actual)
   (:export #:lockfile-not-current
+           #:closure-client-packages
+           #:client-tree-lock-entries
+           #:client-tree-entry-satisfied-p
+           #:client-tree-unlocked
+           #:client-tree-drift
+           #:client-tree-version-mismatch
+           #:client-tree-version-mismatch-system
+           #:client-tree-version-mismatch-locked
+           #:client-tree-version-mismatch-client
+           #:install-locked-version
+           #:use-client-version
+           #:*client-tree-drift*
+           #:settle-client-tree-drift
+           #:client-copies-over-replaced
            #:project-inputs
            #:lockfile-not-current-path
            #:lockfile-not-current-reason
@@ -304,12 +320,21 @@
 
 (defun closure-lock-entries (names &key installs previous)
   "Lock entries, sorted, for the packages the dependency closure NAMES is
-   loaded from (CLOSURE-PACKAGES), at the versions the registry resolves.
-   Digests come from INSTALLS and PREVIOUS before anything is asked of a
-   registry (LOCK-ENTRY)."
+   loaded from: those in the install tree (CLOSURE-PACKAGES), at the
+   versions the registry resolves, and those in the client's own tree
+   (CLOSURE-CLIENT-PACKAGES), marked :CLIENT-TREE (#172). Digests come from
+   INSTALLS and PREVIOUS before anything is asked of a registry (LOCK-ENTRY,
+   CLIENT-TREE-LOCK-ENTRIES)."
   (load-digest-cache)
-  (loop for (package . version) in (closure-packages names)
-        collect (lock-entry package version :installs installs :previous previous)))
+  (let* ((installed (loop for (package . version) in (closure-packages names)
+                          collect (lock-entry package version :installs installs
+                                                              :previous previous)))
+         (client (remove-if (lambda (pair)
+                              (find (car pair) installed :key #'lockfile-entry-system
+                                                         :test #'string=))
+                            (closure-client-packages names))))
+    (sort (append installed (client-tree-lock-entries client :previous previous))
+          #'string< :key #'lockfile-entry-system)))
 
 ;;; Is a lock current?
 
@@ -353,7 +378,8 @@
    which is installed is no gap: this machine needs nothing from a registry."
   (let ((lost (loop for entry in entries
                     when (and (unreproducible-entry-p entry)
-                              (not (lock-entry-installed-p entry)))
+                              (not (lock-entry-installed-p entry))
+                              (not (client-tree-entry-satisfied-p entry)))
                       collect (format nil "~a ~a" (lockfile-entry-system entry)
                                       (lockfile-entry-version entry)))))
     (when lost
@@ -843,3 +869,240 @@
                           (error 'lockfile-entry-unavailable
                                  :system (lockfile-entry-system entry) :version version
                                  :registry url :cause e)))))))
+
+;;; Client-tree packages (#172, #182). The client keeps its own
+;;; dependencies in CL_REPOSITORY_DEST/NAME-VERSION/ (alexandria, babel,
+;;; http-protocol, ...), and the project registry searches that tree after
+;;; the install tree. A package the closure loads from there is locked like
+;;; any other, at the client's version, marked :client-tree t, and is not
+;;; copied into the install tree. A sync then checks each such entry
+;;; against the client that runs: another version there would load
+;;; silently, so it signals CLIENT-TREE-VERSION-MISMATCH. A machine whose
+;;; client lacks the package installs the entry like any other.
+
+(defun client-tree-root ()
+  "The client's own tree, CL_REPOSITORY_DEST, or NIL."
+  (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST"))
+
+(defun client-tree-package-names ()
+  "Names of the packages the client's tree holds a release of
+   (NAME-VERSION directories, SPLIT-PACKAGE-DIRECTORY)."
+  (let ((root (client-tree-root)))
+    (when root
+      (remove-duplicates
+       (loop for dir in (ignore-errors (uiop:subdirectories root))
+             for leaf = (car (last (pathname-directory dir)))
+             for name = (and (stringp leaf) (split-package-directory leaf dir))
+             when name collect name)
+       :test #'string=))))
+
+(defun closure-client-packages (names)
+  "Alist (package . version), sorted by package, of the client-tree packages
+   (CLIENT-TREE-PACKAGE) a fresh image under the current source registry
+   loads the systems NAMES (a dependency closure) from."
+  (let ((packages '()))
+    (dolist (name names)
+      (unless (implementation-system-p name)
+        (multiple-value-bind (package version) (client-tree-package (registry-search name))
+          (when (and package (not (assoc package packages :test #'string=)))
+            (push (cons package version) packages)))))
+    (sort packages #'string< :key #'car)))
+
+(defun client-tree-lock-entries (pairs &key previous)
+  "Lock entries, marked :CLIENT-TREE, for PAIRS ((package . version) ...),
+   packages the closure loads from the client's tree. The digest and
+   registry are PREVIOUS's (the old lock's) for the package at that
+   version, else what the registry serves for the tag: one batch of HEADs
+   (SERVED-DIGESTS), REMOTE-DIGEST for latest. They let a machine whose
+   client lacks the package install it. No answer leaves them empty."
+  (flet ((prior (package version)
+           (find-if (lambda (e)
+                      (and (equal (lockfile-entry-system e) package)
+                           (same-version-p version (lockfile-entry-version e))
+                           (plusp (length (or (lockfile-entry-index-digest e) "")))))
+                    previous)))
+    (let* ((ask (remove-if (lambda (pair)
+                             (or (prior (car pair) (cdr pair)) (mutable-tag-p (cdr pair))))
+                           pairs))
+           (served (and ask (served-digests ask))))
+      (loop for (package . version) in pairs
+            for old = (prior package version)
+            collect (multiple-value-bind (digest url)
+                        (cond (old (values (lockfile-entry-index-digest old)
+                                           (lockfile-entry-registry old)))
+                              ((mutable-tag-p version) (remote-digest package version))
+                              (t (let ((answer (nth (position (cons package version) ask
+                                                              :test #'equal)
+                                                    served)))
+                                   (values (first answer) (second answer)))))
+                      (make-instance 'lockfile-entry
+                                     :system package :version version
+                                     :index-digest (or digest "") :registry (or url "")
+                                     :client-tree t))))))
+
+(defun install-tree-holds-p (package)
+  "True when the install tree has any version of PACKAGE."
+  (let ((dir (merge-pathnames (format nil "~a/" package) (systems-root))))
+    (and (uiop:directory-exists-p dir)
+         (uiop:subdirectories dir)
+         t)))
+
+(defun client-tree-entry-satisfied-p (entry)
+  "True when ENTRY is a :CLIENT-TREE entry the client's tree serves on this
+   machine: the client holds a release of its package and the install tree,
+   searched first, has none. Which release the client holds is checked
+   later (CLIENT-TREE-DRIFT). Otherwise the entry is installed like any
+   other, as on a machine whose client lacks the package."
+  (let ((package (lockfile-entry-system entry)))
+    (and (lockfile-entry-client-tree entry)
+         (not (install-tree-holds-p package))
+         (member package (client-tree-package-names) :test #'string=)
+         t)))
+
+(defun client-tree-unlocked (names entries)
+  "(package . version) of each package the closure NAMES loads from the
+   client's tree that ENTRIES do not lock at all: a lock an older client
+   wrote."
+  (remove-if (lambda (pair)
+               (find (car pair) entries :key #'lockfile-entry-system :test #'string=))
+             (closure-client-packages names)))
+
+(defun client-tree-drift (names entries)
+  "(package locked-version client-version) for each package the closure
+   NAMES loads from the client's tree that ENTRIES lock at another version."
+  (loop for (package . version) in (closure-client-packages names)
+        for entry = (find package entries :key #'lockfile-entry-system :test #'string=)
+        when (and entry (not (same-version-p version (lockfile-entry-version entry))))
+          collect (list package (princ-to-string (lockfile-entry-version entry)) version)))
+
+(define-condition client-tree-version-mismatch (error)
+  ((system :initarg :system :reader client-tree-version-mismatch-system)
+   (locked :initarg :locked :reader client-tree-version-mismatch-locked)
+   (client :initarg :client :reader client-tree-version-mismatch-client))
+  (:documentation
+   "cl-repo.lock locks a package at one version, and the project would load
+    another one from the running client's own tree (#172, #182): the
+    client was upgraded, or the lock comes from a machine with another
+    client. Restarts: INSTALL-LOCKED-VERSION puts the locked version into
+    the install tree, which the project registry searches first;
+    USE-CLIENT-VERSION takes the client's copy and writes it into the lock.")
+  (:report (lambda (c s)
+             (format s "cl-repo.lock locks ~a ~a, but the client's own tree has ~a ~a, ~
+                        which the project would load instead. Run again with ~
+                        --client-tree install (install ~a ~a for the project) or ~
+                        --client-tree accept (use ~a and update cl-repo.lock); ~
+                        CL_REPO_CLIENT_TREE sets the same."
+                     (client-tree-version-mismatch-system c)
+                     (client-tree-version-mismatch-locked c)
+                     (client-tree-version-mismatch-system c)
+                     (client-tree-version-mismatch-client c)
+                     (client-tree-version-mismatch-system c)
+                     (client-tree-version-mismatch-locked c)
+                     (client-tree-version-mismatch-client c)))))
+
+(defvar *client-tree-drift* :error
+  "What a sync does about a CLIENT-TREE-VERSION-MISMATCH no handler takes:
+   :ERROR lets it go up (the CLI exits with its report), :INSTALL invokes
+   INSTALL-LOCKED-VERSION, :ACCEPT USE-CLIENT-VERSION. The CLI sets it from
+   --client-tree or CL_REPO_CLIENT_TREE.")
+
+(defun install-locked-version (&optional condition)
+  "Invoke the INSTALL-LOCKED-VERSION restart of CONDITION
+   (CLIENT-TREE-VERSION-MISMATCH), when there is one."
+  (let ((restart (find-restart 'install-locked-version condition)))
+    (when restart (invoke-restart restart))))
+
+(defun use-client-version (&optional condition)
+  "Invoke the USE-CLIENT-VERSION restart of CONDITION
+   (CLIENT-TREE-VERSION-MISMATCH), when there is one."
+  (let ((restart (find-restart 'use-client-version condition)))
+    (when restart (invoke-restart restart))))
+
+(defun settle-client-tree-drift (names entries)
+  "Signal CLIENT-TREE-VERSION-MISMATCH for each CLIENT-TREE-DRIFT of the
+   closure NAMES against ENTRIES (lock entries), with the restarts
+   INSTALL-LOCKED-VERSION (install the entry: the install tree is searched
+   first) and USE-CLIENT-VERSION (replace the entry with the client's
+   version). *CLIENT-TREE-DRIFT* picks one when no handler does.
+   → (values entries installed accepted): ENTRIES with the accepted ones
+   replaced; INSTALLED true when something was installed (register the
+   project again); ACCEPTED true when an entry changed (write the lock)."
+  (let ((installed nil) (accepted nil))
+    (dolist (drift (client-tree-drift names entries))
+      (destructuring-bind (package locked client) drift
+        (let ((entry (find package entries :key #'lockfile-entry-system :test #'string=)))
+          (restart-case
+              (handler-bind ((client-tree-version-mismatch
+                               (lambda (c)
+                                 (case *client-tree-drift*
+                                   (:install (install-locked-version c))
+                                   (:accept (use-client-version c))))))
+                (error 'client-tree-version-mismatch
+                       :system package :locked locked :client client))
+            (install-locked-version ()
+              :report (lambda (s)
+                        (format s "Install ~a ~a, as cl-repo.lock says, for the project."
+                                package locked))
+              (msg "~&; cl-repo: cl-repo.lock locks ~a ~a, the client's tree has ~a; ~
+                    installing ~a for the project~%" package locked client locked)
+              (install-lockfile-entries (list entry))
+              (setf installed t))
+            (use-client-version ()
+              :report (lambda (s)
+                        (format s "Use the client's ~a ~a and write it into cl-repo.lock."
+                                package client))
+              (msg "~&; cl-repo: cl-repo.lock locks ~a ~a; taking the client's ~a~%"
+                   package locked client)
+              (setf entries (substitute (first (client-tree-lock-entries
+                                                (list (cons package client))))
+                                        entry entries)
+                    accepted t))))))
+    (values entries installed accepted)))
+
+;;; A client-tree package over a replaced dependency (#182). The client
+;;; process and the images it starts share one fasl root, so a system in
+;;; the client's tree has one fasl path for all of them. When the project
+;;; loads a client-tree package U whose dependency D it loads from the
+;;; install tree (a newer D, #167, or one the lock pins), while the client
+;;; loads its own D, the project image rewrites U's fasl compiled against
+;;; its D, and the client then loads that fasl against the other one. U goes
+;;; into the install tree too, at the client's version: its own path.
+
+(defun dependency-spec-name (spec)
+  "The system name a :depends-on SPEC names, or NIL."
+  (cond ((or (stringp spec) (symbolp spec)) (asdf:coerce-name spec))
+        ((and (consp spec) (eq (first spec) :version)) (dependency-spec-name (second spec)))
+        ((and (consp spec) (eq (first spec) :feature)) (dependency-spec-name (third spec)))
+        (t nil)))
+
+(defun dependency-names (name)
+  "Primary names of the systems NAME's registered definition depends on."
+  (let ((system (asdf:registered-system name)))
+    (when system
+      (remove-duplicates
+       (loop for spec in (asdf:system-depends-on system)
+             for dep = (ignore-errors (dependency-spec-name spec))
+             when dep collect (asdf:primary-system-name dep))
+       :test #'string=))))
+
+(defun client-copies-over-replaced (names)
+  "(package . version), sorted, of each package the closure NAMES loads from
+   the client's tree with a system that depends on a system the closure
+   loads from the install tree while the client's tree holds a release of
+   that system's package too (#182)."
+  (let ((client-packages (client-tree-package-names))
+        (result '()))
+    (when client-packages
+      (dolist (name names)
+        (unless (implementation-system-p name)
+          (multiple-value-bind (package version) (client-tree-package (registry-search name))
+            (when (and package
+                       (not (assoc package result :test #'string=))
+                       (some (lambda (dep)
+                               (and (not (implementation-system-p dep))
+                                    (let ((from (installed-package (registry-search dep))))
+                                      (and from
+                                           (member from client-packages :test #'string=)))))
+                             (dependency-names name)))
+              (push (cons package version) result))))))
+    (sort result #'string< :key #'car)))

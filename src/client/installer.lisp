@@ -61,6 +61,7 @@
            #:claim-system-directory
            #:drop-stale-provides-links
            #:parse-ocicl-layer-info
+           #:split-package-directory
            #:client-tree-package))
 (in-package :cl-repository-client/installer)
 

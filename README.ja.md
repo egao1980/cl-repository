@@ -77,7 +77,7 @@ cl-repo install cffi:0.24.1          # 名前とバージョンで 1 つのパ�
 
 ### lock ファイル
 
-`cl-repo sync` は依存閉包を `cl-repo.lock` に記録します。lock が最新である間（プロジェクトの `.asd`、`qlfile`、`qlfile.lock`、`cl-repo.conf` の内容が変わっていない間）、sync は lock からインストールします。そうでなければ解決し直して lock を書き直します。`--locked` は lock が最新でないと失敗し、`--no-lock` は lock を使いません。`cl-repo restore` は lock の全エントリを入れ直します。詳細: [docs/reference.ja.md](docs/reference.ja.md#lock-ファイル)。
+`cl-repo sync` は依存閉包を `cl-repo.lock` に記録します。lock が最新である間（プロジェクトの `.asd`、`qlfile`、`qlfile.lock`、`cl-repo.conf` の内容が変わっていない間）、sync は lock からインストールします。そうでなければ解決し直して lock を書き直します。`--locked` は lock が最新でないと失敗し、`--no-lock` は lock を使いません。`cl-repo restore` は lock の全エントリを入れ直します。プロジェクトがクライアント自身のツリーからロードするパッケージも `:client-tree t` 付きで lock されます。クライアントがそのパッケージの別バージョンを持つと、`--client-tree install` か `--client-tree accept` でどちらを使うか指定するまで sync は失敗します。詳細: [docs/reference.ja.md](docs/reference.ja.md#lock-ファイル)。
 
 ### ストア
 

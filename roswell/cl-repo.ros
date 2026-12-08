@@ -211,6 +211,10 @@ exec ros +Q -- $0 "$@"
   (format t "~%Options:~%")
   (format t "  --locked              sync, test: install cl-repo.lock; fail if it is not current~%")
   (format t "  --no-lock             sync, test: resolve; neither read nor write cl-repo.lock~%")
+  (format t "  --client-tree <m>     sync, test: the client's own tree has another version of a package~%")
+  (format t "                        than cl-repo.lock: install (the locked one, for the project),~%")
+  (format t "                        accept (the client's, into the lock) or error (default).~%")
+  (format t "                        Env: CL_REPO_CLIENT_TREE~%")
   (format t "  --coverage            test: compile the project's code with sb-cover (SBCL 2.6+),~%")
   (format t "                        print expression, branch and line coverage per file and in total~%")
   (format t "  --coverage-min <pct>  test: fail when the total expression coverage is under <pct>~%")
@@ -432,6 +436,20 @@ exec ros +Q -- $0 "$@"
                             :priority :prepend))
             (dolist (name (getf opts :protect))
               (pushnew name *protected-system-prefixes* :test #'string=))
+            ;; #172, #182: the client's own tree holds another version of a
+            ;; package than cl-repo.lock locks. By name: an older client
+            ;; tree has no such variable.
+            (let ((mode (or (getf opts :client-tree) (uiop:getenv "CL_REPO_CLIENT_TREE")))
+                  (var (find-symbol "*CLIENT-TREE-DRIFT*" "CL-REPOSITORY-CLIENT/SYNC-LOCK")))
+              (when (and var (stringp mode) (plusp (length mode)))
+                (setf (symbol-value var)
+                      (cond ((string-equal mode "install") :install)
+                            ((string-equal mode "accept") :accept)
+                            ((string-equal mode "error") :error)
+                            (t (format *error-output*
+                                       "~&Error: --client-tree takes install, accept or error, not ~a~%"
+                                       mode)
+                               (ros:quit 1))))))
             (cond
             ((string-equal command "load")
              (unless cmd-args

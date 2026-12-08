@@ -239,6 +239,18 @@ cl-repo が起動するイメージ（クライアント、テストイメージ
 
 `latest` は動くタグである。lock が記録したのと別の digest を指すとき、レジストリがまだ提供していれば lock の digest を取得し、提供していなければ lock は最新でなく sync は解決する（`--locked` は失敗する）。リリースタグが別の digest を指すときは従来どおり失敗する（`lockfile-digest-mismatch`）。
 
+### クライアント自身のツリーのパッケージ
+
+クライアントは自分の依存（alexandria、babel、http-protocol など）を `~/.cl-repository-client`（`CL_REPOSITORY_DEST`）に置き、プロジェクトのレジストリはインストールツリーの後にこのツリーを探す。プロジェクトがそこからロードするパッケージも lock される。バージョンはクライアントのもので、`:client-tree t` と、そのタグが指す digest が付く。インストールツリーにはコピーしない（[#172](https://github.com/egao1980/cl-repository/issues/172)）。sync のたびに、これらのエントリを動いているクライアントと照らし合わせる。
+
+- クライアントが lock のバージョンを持つ: そのまま使う。
+- クライアントがそのパッケージを持たない: 他のエントリと同じくインストールする。
+- クライアントが別のバージョンを持つ（クライアントを更新した、または別のクライアントのマシンで lock を書いた）: sync は `cl-repo.lock locks alexandria 1.0.1, but the client's own tree has alexandria 1.0.2, …`（コンディション `client-tree-version-mismatch`）で失敗する。プロジェクトが lock と違うバージョンで動くことはない。`--client-tree install` は lock のバージョンを、プロジェクトが最初に探すインストールツリーに入れる。`--client-tree accept` はクライアントのコピーを使い、lock に書く（`--locked` でも）。`CL_REPO_CLIENT_TREE=install|accept` も同じ。Lisp ではリスタート `install-locked-version` と `use-client-version`。解決し直す sync も古い lock と同じように照らし合わせる。
+
+古いクライアントが書いた lock にはこのエントリがない。lock は最新のままで、`--locked` でない sync がエントリを加える。
+
+プロジェクトがクライアントのツリーからロードするパッケージの依存を、プロジェクトはインストールツリーから、クライアントは自分のコピー（より新しいもの、または lock が固定したもの）からロードする場合、そのパッケージもクライアントのバージョンでインストールツリーに入れる。プロジェクトのイメージとクライアントは fasl のルートを共有するので、そうしないとプロジェクトがクライアントのコピーを別の依存に対してコンパイルし直してしまう（[#182](https://github.com/egao1980/cl-repository/issues/182)）。
+
 ## cl-repo test
 
 `cl-repo test` は同じ SBCL の新しいイメージでテストを実行し、そこにはソースレジストリだけを渡す。クライアント自身のシステム（dexador、cl+ssl とその OpenSSL）はロードされない。`CL_REPO_TEST_IN_PROCESS=1` でクライアントのイメージ内で実行する。そこでは、プロジェクトの依存のコンパイルはコンパイラの note、style-warning、`; compiling file` の行を出さない。依存の本当の warning は出し、プロジェクト自身のファイルはすべて出す。`CL_REPO_VERBOSE=1` で依存の note も出す。
@@ -461,6 +473,7 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_REGISTRY_RETRIES` | 混雑したレジストリへの再試行回数（既定 4） |
 | `CL_REPO_REGISTRY_TOKEN`、`CL_REPO_REGISTRY_HOST`、`CL_REPO_REGISTRY_USERNAME` | 認証情報（[プライベートパッケージ](#プライベートパッケージ)） |
 | `CL_REPO_FORCE_ALIASES=1` | 公開: 別パッケージが入ったタグの提供名にもマウントする |
+| `CL_REPO_CLIENT_TREE` | `install`、`accept`、`error`: クライアント自身のツリーに `cl-repo.lock` と別のバージョンがあるときの sync の動作（[クライアント自身のツリーのパッケージ](#クライアント自身のツリーのパッケージ)） |
 | `CL_REPO_FULL_RESCAN` | 何か値を設定すると、0.27.74 より前と同じく、インストールのたびにストア全体を走査する（既定ではインストールした新しいディレクトリだけを登録する） |
 | `XDG_DATA_HOME`、`XDG_CACHE_HOME` | ストアとキャッシュの場所 |
 | `CL_REPOSITORY_DEST`、`CL_REPO_BIN_DIR`、`CL_REPOSITORY_CLIENT_VERSION`、`CL_REPOSITORY_REF` | `install.sh`（[クライアントのインストール](#クライアントのインストール)） |
