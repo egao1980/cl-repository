@@ -37,6 +37,7 @@
            #:log-stage
            #:client-fasl-directory
            #:client-fasl-translations
+           #:call-keeping-loaded-systems
            #:load-keeping-loaded-systems
            #:*extra-with*
            #:*extra-sources*))
@@ -373,16 +374,23 @@
         (list (list (list root :**/ :*.*.*)
                     (list fasl :**/ :*.*.*)))))))
 
-(defun load-keeping-loaded-systems (names)
-  "ASDF:LOAD-SYSTEM each of NAMES while every system this image already runs
-   resolves to the .asd it was loaded from (cl-oci-client/pin, as the client
-   loads the packager for `cl-repo publish`). The install tree can hold a newer
-   copy of a system the client runs (fast-http 0.3.1 over the client's 0.3.0);
-   loading it over the live one fails with an incompatible DEFSTRUCT
-   (cl-repository#370). → T. A client without the pin loads plainly."
+
+(defun call-keeping-loaded-systems (thunk &key except)
+  "Call THUNK while every system this image already runs resolves to the .asd
+   it was loaded from (cl-oci-client/pin), systems under the EXCEPT
+   directories left out. The install tree can hold a newer copy of a system
+   the client runs (fast-http 0.3.1 over the client's 0.3.0). A FIND-SYSTEM
+   that reads that .asd registers the system anew, no longer loaded, and a
+   LOAD-SYSTEM then compiles it over the live code: incompatible DEFSTRUCT
+   (cl-repository#370). So the scope must cover the dependency walk as well
+   as the load. A client without the pin calls THUNK plainly."
   (let* ((pkg (find-package "CL-OCI-CLIENT/PIN"))
-         (call (and pkg (find-symbol "CALL-WITH-LOADED-SYSTEMS-PINNED" pkg)))
-         (thunk (lambda () (dolist (name names t) (asdf:load-system name)))))
+         (call (and pkg (find-symbol "CALL-WITH-LOADED-SYSTEMS-PINNED" pkg))))
     (if (and call (fboundp call))
-        (funcall call thunk :warn-shadowing nil)
+        (funcall call thunk :except except :warn-shadowing nil)
         (funcall thunk))))
+
+(defun load-keeping-loaded-systems (names)
+  "ASDF:LOAD-SYSTEM each of NAMES inside CALL-KEEPING-LOADED-SYSTEMS. → T."
+  (call-keeping-loaded-systems
+   (lambda () (dolist (name names t) (asdf:load-system name)))))

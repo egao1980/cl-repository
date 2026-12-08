@@ -477,3 +477,32 @@
      (ok (uiop:subpathp (truename (asdf:system-source-file (asdf:registered-system dep)))
                        (truename old)))
      (ok (equal "0.3.0" (asdf:component-version (asdf:registered-system dep)))))))
+
+(deftest walk-outside-the-pin-replaces-the-loaded-registration
+  "0.30.8 pinned only the load. The publish dependency walk had already read
+   the newer .asd: DEP was registered anew, no longer loaded, so the pin had
+   nothing to keep and the load took the newer copy."
+  (call-with-two-struct-copies
+   (lambda (top dep old)
+     (asdf:find-system dep)
+     (ok (not (asdf:component-loaded-p dep)))
+     (let ((*error-output* (make-broadcast-stream)))
+       (ignore-errors (cl-repository-ci-lib:load-keeping-loaded-systems (list top))))
+     (ok (not (uiop:subpathp (truename (asdf:system-source-file (asdf:registered-system dep)))
+                             (truename old)))))))
+
+(deftest call-keeping-loaded-systems-covers-the-walk
+  "CALL-KEEPING-LOADED-SYSTEMS around the walk and the load: DEP keeps the
+   copy this image runs, TOP loads against it."
+  (call-with-two-struct-copies
+   (lambda (top dep old)
+     (ok (cl-repository-ci-lib:call-keeping-loaded-systems
+          (lambda ()
+            (asdf:find-system dep)
+            (asdf:find-system top)
+            (asdf:load-system top)
+            t)))
+     (ok (asdf:component-loaded-p top))
+     (ok (asdf:component-loaded-p dep))
+     (ok (uiop:subpathp (truename (asdf:system-source-file (asdf:registered-system dep)))
+                        (truename old))))))

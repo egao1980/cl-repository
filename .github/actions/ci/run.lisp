@@ -253,6 +253,14 @@
         (format t "~&; ci: hid .cl-repository -> ~a~%" dest)))))
 
 (defun %ensure-packager ()
+  "Install the packager and the checkout's deps, then load the packager. All of
+   it with the systems this image runs pinned: the dependency walk reads the
+   .asd of a newer install-tree copy (fast-http 0.3.1) and registers it over
+   the loaded one, which the load then compiles over the live code (#370)."
+  (cl-repository-ci-lib:call-keeping-loaded-systems
+   #'%ensure-packager-pinned :except (list (uiop:getcwd))))
+
+(defun %ensure-packager-pinned ()
   (cl-repository-ci-lib:log-stage "resolve" "registries, system")
   (cl-repo:add-registry "https://ghcr.io" :namespace "egao1980/cl-repository" :priority :prepend)
   (cl-repo:add-registry "https://ghcr.io" :namespace "egao1980/cl-systems" :priority :append)
@@ -293,8 +301,6 @@
      (%registry-form (remove nil (list (namestring (cl-repo:systems-root))
                                        (cl-repository-ci-lib:nonempty-env "CL_REPOSITORY_DEST")))))
     (cl-repository-ci-lib:log-stage "load packager")
-    ;; This image already runs cl-oci-client and its deps (fast-http through
-    ;; dexador). Newer copies in the install tree stay out of it (#370).
     (unwind-protect
          (%ci-muffle
           (lambda ()

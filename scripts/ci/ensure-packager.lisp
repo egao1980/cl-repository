@@ -50,7 +50,7 @@
   (let ((v (uiop:getenv name)))
     (if (and v (plusp (length v))) v default)))
 
-(defun %ensure-packager ()
+(defun %ensure-packager-pinned ()
   (cl-repo:add-registry "https://ghcr.io" :namespace "egao1980/cl-repository" :priority :prepend)
   (cl-repo:add-registry "https://ghcr.io" :namespace "egao1980/cl-systems" :priority :append)
   (let ((ver (%env "PACKAGER_VERSION")))
@@ -63,17 +63,20 @@
            (cl-repo:ensure-systems "cl-repository-packager" :default-source :oci))
        (cl-repo:ensure-systems "cl-oci-client" :default-source :oci))))
   (cl-repository-client/asdf-integration:configure-asdf-source-registry)
-  ;; Systems the client already runs (fast-http via dexador) stay where they
-  ;; were loaded from; a newer install-tree copy is not loaded over them (#370).
+  (%ci-muffle
+   (lambda ()
+     (asdf:load-system "cl-repository-packager")
+     (asdf:load-system "cl-oci-client"))))
+
+(defun %ensure-packager ()
+  "Install and load the packager with the systems the client runs pinned
+   (fast-http via dexador): reading or loading a newer install-tree copy
+   would replace the live one (#370)."
   (let* ((pkg (find-package "CL-OCI-CLIENT/PIN"))
-         (pin (and pkg (find-symbol "CALL-WITH-LOADED-SYSTEMS-PINNED" pkg)))
-         (load (lambda ()
-                 (asdf:load-system "cl-repository-packager")
-                 (asdf:load-system "cl-oci-client"))))
-    (%ci-muffle
-     (lambda ()
-       (if (and pin (fboundp pin))
-           (funcall pin load :warn-shadowing nil)
-           (funcall load))))))
+         (pin (and pkg (find-symbol "CALL-WITH-LOADED-SYSTEMS-PINNED" pkg))))
+    (if (and pin (fboundp pin))
+        (funcall pin #'%ensure-packager-pinned :except (list (uiop:getcwd))
+                     :warn-shadowing nil)
+        (%ensure-packager-pinned))))
 
 (%ensure-packager)
