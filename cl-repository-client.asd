@@ -10,10 +10,12 @@
 
 (defsystem "cl-repository-client/tests"
   :pathname "tests/client"
-  ;; sb-posix: stream-extract-test stats inodes. It came with ironclad before.
+  ;; cl-stack-pathlib: file identity (stream-extract-test); process-protocol:
+  ;; set / unset environment variables. No sb-posix: both are portable.
   ;; http-backend-dexador, http-encoding-chipz: the HTTP backend the client
   ;; loads on demand, loaded here so no-ironclad-test sees it (dexador, cl-cookie).
-  :depends-on ("cl-repository-client" "rove" (:feature :sbcl (:require "sb-posix"))
+  :depends-on ("cl-repository-client" "rove"
+               (:version "cl-stack-pathlib" "0.13.0") (:version "process-protocol" "0.5.0")
                "http-backend-dexador" "http-encoding-chipz")
   :serial t
   :components ((:file "platform-resolver-test")

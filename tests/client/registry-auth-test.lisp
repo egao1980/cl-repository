@@ -28,11 +28,11 @@
   (let ((old (mapcar (lambda (v) (cons v (uiop:getenv v))) *variables*)))
     (unwind-protect
          (progn
-           (dolist (v *variables*) (setf (uiop:getenv v) ""))
-           (loop for (k . v) in bindings do (setf (uiop:getenv k) v))
+           (dolist (v *variables*) (setf (process-protocol:environment-variable v) ""))
+           (loop for (k . v) in bindings do (setf (process-protocol:environment-variable k) v))
            (let ((*docker-config-file* docker))
              (funcall fn)))
-      (loop for (k . v) in old do (setf (uiop:getenv k) (or v ""))))))
+      (loop for (k . v) in old do (setf (process-protocol:environment-variable k) (or v ""))))))
 
 (defmacro with-env ((&rest bindings) &body body)
   "BINDINGS: (name value) ... and an optional (:docker pathname)."

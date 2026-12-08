@@ -58,9 +58,9 @@
                    (let ((entry (assoc version (fake-package fake name) :test #'string=)))
                      (and entry (fake-config name version (cdr entry))))))
                (cl-oci/runtime:*quiet* t))
-           (setf (uiop:getenv "CL_REPO_FETCH_JOBS") jobs)
+           (setf (process-protocol:environment-variable "CL_REPO_FETCH_JOBS") jobs)
            (funcall thunk fake))
-      (setf (uiop:getenv "CL_REPO_FETCH_JOBS") (or old-jobs ""))
+      (setf (process-protocol:environment-variable "CL_REPO_FETCH_JOBS") (or old-jobs ""))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
 
 (defmacro with-fake ((fake spec &rest keys) &body body)
@@ -457,7 +457,7 @@
          (old (uiop:getenv "CL_REPO_CONFIG_CACHE")))
     (unwind-protect
          (progn
-           (setf (uiop:getenv "CL_REPO_CONFIG_CACHE") (uiop:native-namestring dir))
+           (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (uiop:native-namestring dir))
            (ok (null (cl-repository-client/config-store:stored-config "https://r" "ns/a" "1.0")))
            (ok (cl-repository-client/config-store:store-config
                 "https://r" "ns/a" "1.0" "sha256:abc" "{\"name\": \"a\"}"))
@@ -466,9 +466,9 @@
              (ok (equal "sha256:abc" digest))
              (ok (search "\"a\"" text)))
            (ok (null (cl-repository-client/config-store:stored-config "https://r" "ns/a" "2.0")))
-           (setf (uiop:getenv "CL_REPO_CONFIG_CACHE") "off")
+           (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") "off")
            (ok (null (cl-repository-client/config-store:config-store-directory))))
-      (setf (uiop:getenv "CL_REPO_CONFIG_CACHE") (or old ""))
+      (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (or old ""))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
 ;;; The batched config fetch, over a scripted registry
@@ -516,7 +516,7 @@
          (old (uiop:getenv "CL_REPO_CONFIG_CACHE")))
     (unwind-protect
          (progn
-           (setf (uiop:getenv "CL_REPO_CONFIG_CACHE") (uiop:native-namestring dir))
+           (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (uiop:native-namestring dir))
            (setf (fdefinition sym)
                  (lambda (requests)
                    (mapcar (lambda (r)
@@ -568,5 +568,5 @@
                    "b moved: its new config, not the stored one")
                (ok (member '(:get "/v2/ns/b/manifests/2.0") sent :test #'equal)))))
       (setf (fdefinition sym) orig)
-      (setf (uiop:getenv "CL_REPO_CONFIG_CACHE") (or old ""))
+      (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (or old ""))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
