@@ -44,6 +44,12 @@ jobs:
 
 テストのステップは `cl-repo test --coverage` を実行する（SBCL 2.6+、クライアント 0.28.0+）。各 OS がカバレッジの集計を出し、`coverage/lcov.info` と `coverage/html/` をアーティファクト `coverage-<os>`（Linux、macOS、Windows）としてアップロードする。`coverage-min` だけでもカバレッジが有効になる。自分のジョブでは `ci` アクションの test フェーズに `coverage` / `coverage-min` を渡す。詳細: [reference.ja.md](reference.ja.md#カバレッジ)。
 
+## クライアントツリーの lock エントリ
+
+`cl-repo.lock` は、プロジェクトがクライアント自身のツリーからロードするパッケージを `:client-tree t` 付きで、lock を書いたクライアントのバージョンで記録する。CI のクライアントは `latest` に従うので、開発マシンの lock はランナーのクライアントと別のバージョンを指すことが多い。CI では、用意された workflow と `ci` アクションはそのときランナーのコピーを使う（`CL_REPO_CLIENT_TREE=accept`）。ジョブは失敗せず、lock のバージョンもインストールせず、checkout の `cl-repo.lock` も書き換えない。ローカルの `cl-repo sync` は、デフォルトでは今まで通り `client-tree-version-mismatch` で止まる。
+
+変えるには `client-tree: install`（lock のバージョンをインストール）か `client-tree: error` を `test-system.yml`、`test-system-impl.yml`、`publish-source.yml` または `ci` アクションに渡す。自分のジョブでは `env:` に `CL_REPO_CLIENT_TREE` を置いてもよい。アクションの入力が優先される。詳細: [reference.ja.md](reference.ja.md#クライアント自身のツリーのパッケージ)。
+
 ## 他の処理系
 
 他の処理系（ECL / CCL / ABCL）は `test-system-impl.yml` を使います。同じ

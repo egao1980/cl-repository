@@ -506,3 +506,38 @@
      (ok (asdf:component-loaded-p dep))
      (ok (uiop:subpathp (truename (asdf:system-source-file (asdf:registered-system dep)))
                         (truename old))))))
+
+;;; cl-repository#375: the ci action takes the client's copy of a package
+;;; cl-repo.lock locks at another version (accept), and keeps the lock.
+
+(deftest issue-375-client-tree-mode-defaults-to-accept
+  (ok (eq :accept (cl-repository-ci-lib:client-tree-mode nil)) "unset: accept")
+  (ok (eq :accept (cl-repository-ci-lib:client-tree-mode "")) "empty: accept")
+  (ok (eq :install (cl-repository-ci-lib:client-tree-mode "install")))
+  (ok (eq :accept (cl-repository-ci-lib:client-tree-mode " Accept ")))
+  (ok (eq :error (cl-repository-ci-lib:client-tree-mode "error")))
+  (ok (signals (cl-repository-ci-lib:client-tree-mode "maybe")) "anything else is an error"))
+
+(deftest issue-375-apply-client-tree-mode-sets-the-client
+  "APPLY-CLIENT-TREE-MODE sets the client's *CLIENT-TREE-DRIFT* and turns
+   off the lock write for accept, by name: an older client lacks them."
+  (let ((pkg (make-package (format nil "CI-LIB-TEST-SYNC-LOCK-~a" (random 1000000)) :use '())))
+    (unwind-protect
+         (let ((drift (intern "*CLIENT-TREE-DRIFT*" pkg))
+               (writes (intern "*CLIENT-TREE-ACCEPT-WRITES-LOCK*" pkg)))
+           (setf (symbol-value drift) :error
+                 (symbol-value writes) t)
+           (ok (eq :accept (cl-repository-ci-lib:apply-client-tree-mode
+                            :accept :package (package-name pkg))))
+           (ok (eq :accept (symbol-value drift)))
+           (ok (null (symbol-value writes)) "accept leaves cl-repo.lock alone")
+           (cl-repository-ci-lib:apply-client-tree-mode :install :package (package-name pkg))
+           (ok (eq :install (symbol-value drift)))
+           (unintern writes pkg)
+           (ok (eq :error (cl-repository-ci-lib:apply-client-tree-mode
+                           :error :package (package-name pkg)))
+               "a client without the lock switch still gets the mode")
+           (ok (eq :error (symbol-value drift))))
+      (delete-package pkg)))
+  (ok (null (cl-repository-ci-lib:apply-client-tree-mode :accept :package "NO-SUCH-PACKAGE-375"))
+      "no client package: nothing set"))

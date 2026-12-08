@@ -49,6 +49,7 @@
            #:install-locked-version
            #:use-client-version
            #:*client-tree-drift*
+           #:*client-tree-accept-writes-lock*
            #:settle-client-tree-drift
            #:client-copies-over-replaced
            #:project-inputs
@@ -1031,6 +1032,12 @@
    INSTALL-LOCKED-VERSION, :ACCEPT USE-CLIENT-VERSION. The CLI sets it from
    --client-tree or CL_REPO_CLIENT_TREE.")
 
+(defvar *client-tree-accept-writes-lock* t
+  "True: USE-CLIENT-VERSION writes the client's version into cl-repo.lock.
+   NIL: the sync uses the client's copy and leaves the lock as it is. The
+   ci action binds NIL (cl-repository#375): CI takes the runner's client
+   and does not change the committed lock.")
+
 (defun install-locked-version (&optional condition)
   "Invoke the INSTALL-LOCKED-VERSION restart of CONDITION
    (CLIENT-TREE-VERSION-MISMATCH), when there is one."
@@ -1051,7 +1058,8 @@
    version). *CLIENT-TREE-DRIFT* picks one when no handler does.
    → (values entries installed accepted): ENTRIES with the accepted ones
    replaced; INSTALLED true when something was installed (register the
-   project again); ACCEPTED true when an entry changed (write the lock)."
+   project again); ACCEPTED true when an entry changed (write the lock,
+   unless *CLIENT-TREE-ACCEPT-WRITES-LOCK* is NIL)."
   (let ((installed nil) (accepted nil))
     (dolist (drift (client-tree-drift names entries))
       (destructuring-bind (package locked client) drift
@@ -1076,8 +1084,9 @@
               :report (lambda (s)
                         (format s "Use the client's ~a ~a and write it into cl-repo.lock."
                                 package client))
-              (msg "~&; cl-repo: cl-repo.lock locks ~a ~a; taking the client's ~a~%"
-                   package locked client)
+              (msg "~&; cl-repo: cl-repo.lock locks ~a ~a; taking the client's ~a~:[ ~
+                    (cl-repo.lock left as it is)~;~]~%"
+                   package locked client *client-tree-accept-writes-lock*)
               (setf entries (substitute (first (client-tree-lock-entries
                                                 (list (cons package client))))
                                         entry entries)

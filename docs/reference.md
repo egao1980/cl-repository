@@ -245,7 +245,9 @@ The client keeps its own dependencies (alexandria, babel, http-protocol, …) in
 
 - the client has the locked version: it is used as it is;
 - the client has no copy of the package: the entry is installed like any other;
-- the client has another version (it was upgraded, or the lock comes from a machine with another client): the sync fails with `cl-repo.lock locks alexandria 1.0.1, but the client's own tree has alexandria 1.0.2, …` (condition `client-tree-version-mismatch`), so the project never runs another version than the lock says. `--client-tree install` installs the locked version into the install tree, which the project searches first; `--client-tree accept` uses the client's copy and writes it into the lock, with `--locked` too. `CL_REPO_CLIENT_TREE=install|accept` does the same. In Lisp these are the restarts `install-locked-version` and `use-client-version`. A resolving sync checks the old lock the same way.
+- the client has another version (it was upgraded, or the lock comes from a machine with another client): the sync fails with `cl-repo.lock locks alexandria 1.0.1, but the client's own tree has alexandria 1.0.2, …` (condition `client-tree-version-mismatch`), so the project never runs another version than the lock says. `--client-tree install` installs the locked version into the install tree, which the project searches first; `--client-tree accept` uses the client's copy and writes it into the lock, with `--locked` too. `CL_REPO_CLIENT_TREE=install|accept` does the same. In Lisp these are the restarts `install-locked-version` and `use-client-version`; `*client-tree-accept-writes-lock*` NIL makes `use-client-version` leave the lock as it is. A resolving sync checks the old lock the same way.
+
+The default is `error`. In CI the `ci` action and the canned workflows default to `accept`, and there the lock is not written: the job uses the runner's client and leaves the committed `cl-repo.lock` alone ([#375](https://github.com/egao1980/cl-repository/issues/375), [CI](ci.md#client-tree-lock-entries)). A resolving sync (the lock is not current) still writes a new lock in the checkout, as any resolving sync does.
 
 A lock an older client wrote has no such entries. It stays current, and a sync without `--locked` adds them.
 
@@ -473,7 +475,7 @@ Use `--force` to override all protection and force-update.
 | `CL_REPO_REGISTRY_RETRIES` | Retries for a busy registry (default 4) |
 | `CL_REPO_REGISTRY_TOKEN`, `CL_REPO_REGISTRY_HOST`, `CL_REPO_REGISTRY_USERNAME` | Credentials ([Private packages](#private-packages)) |
 | `CL_REPO_FORCE_ALIASES=1` | Publish: mount into provided names whose tag holds another package |
-| `CL_REPO_CLIENT_TREE` | `install`, `accept` or `error`: what sync does when the client's own tree has another version of a package than `cl-repo.lock` ([Packages from the client's own tree](#packages-from-the-clients-own-tree)) |
+| `CL_REPO_CLIENT_TREE` | `install`, `accept` or `error`: what sync does when the client's own tree has another version of a package than `cl-repo.lock` ([Packages from the client's own tree](#packages-from-the-clients-own-tree)). Default `error`; the `ci` action: `accept`, without writing the lock |
 | `CL_REPO_FULL_RESCAN` | Set to anything: scan the whole store after every install, as before 0.27.74 (by default an install registers only its own new directory) |
 | `XDG_DATA_HOME`, `XDG_CACHE_HOME` | Where the store and the caches live |
 | `CL_REPOSITORY_DEST`, `CL_REPO_BIN_DIR`, `CL_REPOSITORY_CLIENT_VERSION`, `CL_REPOSITORY_REF` | `install.sh` ([The client install](#the-client-install)) |

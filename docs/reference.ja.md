@@ -245,7 +245,9 @@ cl-repo が起動するイメージ（クライアント、テストイメージ
 
 - クライアントが lock のバージョンを持つ: そのまま使う。
 - クライアントがそのパッケージを持たない: 他のエントリと同じくインストールする。
-- クライアントが別のバージョンを持つ（クライアントを更新した、または別のクライアントのマシンで lock を書いた）: sync は `cl-repo.lock locks alexandria 1.0.1, but the client's own tree has alexandria 1.0.2, …`（コンディション `client-tree-version-mismatch`）で失敗する。プロジェクトが lock と違うバージョンで動くことはない。`--client-tree install` は lock のバージョンを、プロジェクトが最初に探すインストールツリーに入れる。`--client-tree accept` はクライアントのコピーを使い、lock に書く（`--locked` でも）。`CL_REPO_CLIENT_TREE=install|accept` も同じ。Lisp ではリスタート `install-locked-version` と `use-client-version`。解決し直す sync も古い lock と同じように照らし合わせる。
+- クライアントが別のバージョンを持つ（クライアントを更新した、または別のクライアントのマシンで lock を書いた）: sync は `cl-repo.lock locks alexandria 1.0.1, but the client's own tree has alexandria 1.0.2, …`（コンディション `client-tree-version-mismatch`）で失敗する。プロジェクトが lock と違うバージョンで動くことはない。`--client-tree install` は lock のバージョンを、プロジェクトが最初に探すインストールツリーに入れる。`--client-tree accept` はクライアントのコピーを使い、lock に書く（`--locked` でも）。`CL_REPO_CLIENT_TREE=install|accept` も同じ。Lisp ではリスタート `install-locked-version` と `use-client-version`。`*client-tree-accept-writes-lock*` が NIL なら `use-client-version` は lock を書き換えない。解決し直す sync も古い lock と同じように照らし合わせる。
+
+デフォルトは `error`。CI では `ci` アクションと用意された workflow のデフォルトが `accept` で、lock は書かれない。ジョブはランナーのクライアントを使い、コミット済みの `cl-repo.lock` はそのまま（[#375](https://github.com/egao1980/cl-repository/issues/375)、[CI](ci.ja.md#クライアントツリーの-lock-エントリ)）。解決し直す sync（lock が最新でない）は、他の解決する sync と同じく checkout に新しい lock を書く。
 
 古いクライアントが書いた lock にはこのエントリがない。lock は最新のままで、`--locked` でない sync がエントリを加える。
 
@@ -473,7 +475,7 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_REGISTRY_RETRIES` | 混雑したレジストリへの再試行回数（既定 4） |
 | `CL_REPO_REGISTRY_TOKEN`、`CL_REPO_REGISTRY_HOST`、`CL_REPO_REGISTRY_USERNAME` | 認証情報（[プライベートパッケージ](#プライベートパッケージ)） |
 | `CL_REPO_FORCE_ALIASES=1` | 公開: 別パッケージが入ったタグの提供名にもマウントする |
-| `CL_REPO_CLIENT_TREE` | `install`、`accept`、`error`: クライアント自身のツリーに `cl-repo.lock` と別のバージョンがあるときの sync の動作（[クライアント自身のツリーのパッケージ](#クライアント自身のツリーのパッケージ)） |
+| `CL_REPO_CLIENT_TREE` | `install`、`accept`、`error`: クライアント自身のツリーに `cl-repo.lock` と別のバージョンがあるときの sync の動作（[クライアント自身のツリーのパッケージ](#クライアント自身のツリーのパッケージ)）。デフォルトは `error`。`ci` アクションでは `accept`（lock は書かない） |
 | `CL_REPO_FULL_RESCAN` | 何か値を設定すると、0.27.74 より前と同じく、インストールのたびにストア全体を走査する（既定ではインストールした新しいディレクトリだけを登録する） |
 | `XDG_DATA_HOME`、`XDG_CACHE_HOME` | ストアとキャッシュの場所 |
 | `CL_REPOSITORY_DEST`、`CL_REPO_BIN_DIR`、`CL_REPOSITORY_CLIENT_VERSION`、`CL_REPOSITORY_REF` | `install.sh`（[クライアントのインストール](#クライアントのインストール)） |

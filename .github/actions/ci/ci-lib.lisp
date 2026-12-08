@@ -39,6 +39,8 @@
            #:client-fasl-translations
            #:call-keeping-loaded-systems
            #:load-keeping-loaded-systems
+           #:client-tree-mode
+           #:apply-client-tree-mode
            #:*extra-with*
            #:*extra-sources*))
 (in-package :cl-repository-ci-lib)
@@ -394,3 +396,35 @@
   "ASDF:LOAD-SYSTEM each of NAMES inside CALL-KEEPING-LOADED-SYSTEMS. → T."
   (call-keeping-loaded-systems
    (lambda () (dolist (name names t) (asdf:load-system name)))))
+
+;;; cl-repository#375: cl-repo.lock locks a package from the client's own
+;;; tree at another version than the runner's client holds. CI takes the
+;;; client's copy (accept) and leaves the committed lock as it is.
+
+(defun client-tree-mode (&optional (value (nonempty-env "CL_REPO_CLIENT_TREE")))
+  "The mode CL_REPO_CLIENT_TREE (VALUE) names: :INSTALL, :ACCEPT or :ERROR.
+   Unset or empty: :ACCEPT, the CI default. Anything else signals an error."
+  (let ((value (and value (string-trim '(#\Space #\Tab #\Newline #\Return) value))))
+    (cond ((or (null value) (zerop (length value))) :accept)
+          ((string-equal value "install") :install)
+          ((string-equal value "accept") :accept)
+          ((string-equal value "error") :error)
+          (t (error "CL_REPO_CLIENT_TREE (client-tree input) takes install, accept or error, not ~s"
+                    value)))))
+
+(defun apply-client-tree-mode (&optional (mode (client-tree-mode))
+                               &key (package "CL-REPOSITORY-CLIENT/SYNC-LOCK"))
+  "Set the loaded client's *CLIENT-TREE-DRIFT* to MODE. With :ACCEPT also set
+   *CLIENT-TREE-ACCEPT-WRITES-LOCK* to NIL: the sync uses the client's copy
+   and does not write cl-repo.lock. By name: an older client lacks them.
+   → MODE, or NIL when the client has no *CLIENT-TREE-DRIFT*."
+  (let* ((pkg (find-package package))
+         (drift (and pkg (find-symbol "*CLIENT-TREE-DRIFT*" pkg)))
+         (writes (and pkg (find-symbol "*CLIENT-TREE-ACCEPT-WRITES-LOCK*" pkg))))
+    (when (and drift (boundp drift))
+      (setf (symbol-value drift) mode)
+      (when (and writes (boundp writes))
+        (setf (symbol-value writes) (not (eq mode :accept))))
+      (format t "~&; ci: client-tree ~(~a~)~:[~; (cl-repo.lock is not written)~]~%"
+              mode (and (eq mode :accept) writes (boundp writes)))
+      mode)))

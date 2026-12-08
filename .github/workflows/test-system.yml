@@ -10,7 +10,9 @@
 # sbcl-dynamic-space-mb (default 4096; macOS SBCL defaults to 1 GB),
 # coverage ("true": sb-cover summary + coverage-<os> artifact with
 # lcov.info and html/), coverage-min (percent; fails under it, implies coverage),
-# uv ("true": uv on PATH for tests that run Python reference tools).
+# uv ("true": uv on PATH for tests that run Python reference tools),
+# client-tree (accept | install | error, default accept: a cl-repo.lock
+# :client-tree entry at another version than the runner's client, #375).
 # Optional secret: registry-token (a read:packages token for private GHCR
 # dependencies the job's GITHUB_TOKEN cannot read; README "Private packages").
 # Caller does not copy ci-install.lisp / ci-test.lisp.
@@ -42,6 +44,15 @@ on:
         required: false
         type: string
         default: "26.02.116"
+      client-tree:
+        description: >-
+          cl-repo.lock locks a package from the client's own tree at another
+          version than the runner's client holds: accept (use the client's
+          copy, cl-repo.lock is not written), install (the locked version) or
+          error (cl-repository#375).
+        required: false
+        type: string
+        default: "accept"
       client-version:
         description: setup-client OCI tag (default latest anchor)
         required: false
@@ -178,6 +189,7 @@ jobs:
         with:
           phase: install
           system: ${{ inputs.system }}
+          client-tree: ${{ inputs.client-tree }}
           sbcl-dynamic-space-mb: ${{ inputs.sbcl-dynamic-space-mb }}
           with: ${{ inputs.extra-with }}
 
@@ -185,6 +197,7 @@ jobs:
         with:
           phase: test
           system: ${{ inputs.system }}
+          client-tree: ${{ inputs.client-tree }}
           sbcl-dynamic-space-mb: ${{ inputs.sbcl-dynamic-space-mb }}
           coverage: ${{ inputs.coverage }}
           coverage-min: ${{ inputs.coverage-min }}

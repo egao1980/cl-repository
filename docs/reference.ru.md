@@ -245,7 +245,9 @@ Lock, в котором смешаны линии пакетов, тоже не 
 
 - у клиента зафиксированная версия: она и используется;
 - у клиента нет этого пакета: запись ставится как любая другая;
-- у клиента другая версия (клиент обновили, или lock записан на машине с другим клиентом): sync завершается ошибкой `cl-repo.lock locks alexandria 1.0.1, but the client's own tree has alexandria 1.0.2, …` (условие `client-tree-version-mismatch`), так что проект никогда не запускается с другой версией, чем в lock. `--client-tree install` ставит зафиксированную версию в дерево установки, где проект ищет первым; `--client-tree accept` берёт копию клиента и записывает её в lock, в том числе с `--locked`. `CL_REPO_CLIENT_TREE=install|accept` делает то же. В Lisp это рестарты `install-locked-version` и `use-client-version`. Sync с разрешением зависимостей так же сверяется со старым lock.
+- у клиента другая версия (клиент обновили, или lock записан на машине с другим клиентом): sync завершается ошибкой `cl-repo.lock locks alexandria 1.0.1, but the client's own tree has alexandria 1.0.2, …` (условие `client-tree-version-mismatch`), так что проект никогда не запускается с другой версией, чем в lock. `--client-tree install` ставит зафиксированную версию в дерево установки, где проект ищет первым; `--client-tree accept` берёт копию клиента и записывает её в lock, в том числе с `--locked`. `CL_REPO_CLIENT_TREE=install|accept` делает то же. В Lisp это рестарты `install-locked-version` и `use-client-version`; при `*client-tree-accept-writes-lock*` = NIL `use-client-version` оставляет lock как есть. Sync с разрешением зависимостей так же сверяется со старым lock.
+
+По умолчанию `error`. В CI action `ci` и готовые workflow по умолчанию используют `accept`, и там lock не записывается: job берёт клиента раннера и не трогает закоммиченный `cl-repo.lock` ([#375](https://github.com/egao1980/cl-repository/issues/375), [CI](ci.ru.md#записи-lock-из-дерева-клиента)). Sync с разрешением зависимостей (lock не актуален) по-прежнему пишет новый lock в checkout, как любой такой sync.
 
 В lock, записанном старым клиентом, таких записей нет. Он остаётся актуальным, а sync без `--locked` их добавляет.
 
@@ -473,7 +475,7 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_REGISTRY_RETRIES` | Повторы для перегруженного реестра (по умолчанию 4) |
 | `CL_REPO_REGISTRY_TOKEN`, `CL_REPO_REGISTRY_HOST`, `CL_REPO_REGISTRY_USERNAME` | Учётные данные ([Приватные пакеты](#приватные-пакеты)) |
 | `CL_REPO_FORCE_ALIASES=1` | Публикация: монтировать в предоставленные имена, чей тег занят другим пакетом |
-| `CL_REPO_CLIENT_TREE` | `install`, `accept` или `error`: что делает sync, когда в собственном дереве клиента другая версия пакета, чем в `cl-repo.lock` ([Пакеты из собственного дерева клиента](#пакеты-из-собственного-дерева-клиента)) |
+| `CL_REPO_CLIENT_TREE` | `install`, `accept` или `error`: что делает sync, когда в собственном дереве клиента другая версия пакета, чем в `cl-repo.lock` ([Пакеты из собственного дерева клиента](#пакеты-из-собственного-дерева-клиента)). По умолчанию `error`; в action `ci` — `accept`, без записи lock |
 | `CL_REPO_FULL_RESCAN` | Любое значение: после каждой установки сканировать всё хранилище, как до 0.27.74 (по умолчанию регистрируется только каталог новой установки) |
 | `XDG_DATA_HOME`, `XDG_CACHE_HOME` | Где лежат хранилище и кэши |
 | `CL_REPOSITORY_DEST`, `CL_REPO_BIN_DIR`, `CL_REPOSITORY_CLIENT_VERSION`, `CL_REPOSITORY_REF` | `install.sh` ([Установка клиента](#установка-клиента)) |

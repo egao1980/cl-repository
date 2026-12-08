@@ -9,7 +9,7 @@
 #         lisp: ecl
 #
 # Optional inputs: system, extra-with, lisp-version, apt-packages, runs-on, timeout-minutes,
-# roswell-version, client-version. Optional secret: registry-token, as test-system.yml.
+# roswell-version, client-version, client-tree (default accept, as test-system.yml). Optional secret: registry-token, as test-system.yml.
 name: Test CL system (impl)
 
 on:
@@ -53,6 +53,15 @@ on:
         required: false
         type: string
         default: "26.02.116"
+      client-tree:
+        description: >-
+          cl-repo.lock locks a package from the client's own tree at another
+          version than the runner's client holds: accept (use the client's
+          copy, cl-repo.lock is not written), install (the locked version) or
+          error (cl-repository#375).
+        required: false
+        type: string
+        default: "accept"
       client-version:
         required: false
         type: string
@@ -207,12 +216,14 @@ jobs:
         with:
           phase: install
           system: ${{ inputs.system }}
+          client-tree: ${{ inputs.client-tree }}
           with: ${{ inputs.extra-with }}
 
       - uses: egao1980/cl-repository/.github/actions/ci@main
         with:
           phase: test
           system: ${{ inputs.system }}
+          client-tree: ${{ inputs.client-tree }}
 
       - uses: egao1980/cl-repository/.github/actions/dep-cache@main
         if: always() && steps.install.outcome == 'success'

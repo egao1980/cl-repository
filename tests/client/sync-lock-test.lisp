@@ -7,7 +7,8 @@
                 #:closure-client-packages #:client-tree-version-mismatch
                 #:client-tree-version-mismatch-system #:client-tree-version-mismatch-locked
                 #:client-tree-version-mismatch-client #:install-locked-version
-                #:use-client-version #:*client-tree-drift*)
+                #:use-client-version #:*client-tree-drift*
+                #:*client-tree-accept-writes-lock*)
   (:import-from :cl-repository-client/commands #:lockfile-digest-mismatch)
   (:import-from :cl-repository-client/lockfile
                 #:lockfile-entry #:read-lockfile #:write-lockfile #:read-lockfile-inputs
@@ -1837,6 +1838,31 @@
       (let ((*client-tree-drift* :accept))
         (ok (null (sync-error dir)) "accept: no error")
         (ok (equal "1.0" (lockfile-entry-version (lock-entry-of dir "cl-repo-lk-b"))))))))
+
+(deftest issue-375-ci-accept-uses-the-client-copy-and-keeps-the-lock
+  "cl-repository#375: the ci action runs with accept and
+   *CLIENT-TREE-ACCEPT-WRITES-LOCK* NIL. A lock written with another client
+   neither fails the sync nor installs the locked version: the project
+   loads the client's copy, and cl-repo.lock stays as committed."
+  (dolist (locked '(nil t))
+    (with-fake-registry (dir)
+      (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+        (%drifted dir dest)
+        (let* ((path (merge-pathnames "cl-repo.lock" dir))
+               (before (uiop:read-file-string path))
+               (*client-tree-drift* :accept)
+               (*client-tree-accept-writes-lock* nil))
+          (dotimes (run 2)
+            (let ((calls nil) (err nil))
+              (handler-case (setf calls (sync dir :locked locked))
+                (error (e) (setf err e)))
+              (ok (null err) (format nil "~:[sync~;--locked~] run ~d: no error (~a)" locked run err))
+              (ok (null (calls-installs calls))
+                  (format nil "nothing installed: ~s" (calls-installs calls)))
+              (ok (equal before (uiop:read-file-string path))
+                  "cl-repo.lock is left as it was")))
+          (ok (equal '(("cl-repo-lk-b" . "1.0")) (closure-client-packages '("cl-repo-lk-b")))
+              "the project loads the client's copy"))))))
 
 (deftest issue-182-a-resolving-sync-checks-the-old-lock-too
   "The project's .asd changed, so the lock is resolved again: the client's

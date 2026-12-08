@@ -60,6 +60,14 @@ inputs:
       Turns coverage on. Empty → no minimum.
     required: false
     default: ""
+  client-tree:
+    description: >-
+      cl-repo.lock locks a package from the client's own tree at another
+      version than this runner's client holds: accept (use the client's
+      copy; cl-repo.lock is not written), install (install the locked
+      version) or error. Empty → the CL_REPO_CLIENT_TREE env var, else accept.
+    required: false
+    default: ""
   sbcl-dynamic-space-mb:
     description: >-
       SBCL dynamic-space-size (MB) for the ros process. "0" or empty → SBCL
@@ -91,7 +99,10 @@ runs:
         SBCL_DYNAMIC_SPACE_MB: ${{ inputs.sbcl-dynamic-space-mb }}
         CL_REPO_COVERAGE: ${{ inputs.coverage }}
         CL_REPO_COVERAGE_MIN: ${{ inputs.coverage-min }}
+        CL_REPO_CI_CLIENT_TREE: ${{ inputs.client-tree }}
       run: |
+        # cl-repository#375: input, else the job's CL_REPO_CLIENT_TREE, else accept
+        export CL_REPO_CLIENT_TREE="${CL_REPO_CI_CLIENT_TREE:-${CL_REPO_CLIENT_TREE:-accept}}"
         heap=""
         if [[ -n "${SBCL_DYNAMIC_SPACE_MB}" && "${SBCL_DYNAMIC_SPACE_MB}" != 0 ]]; then
           heap="dynamic-space-size=${SBCL_DYNAMIC_SPACE_MB}"
