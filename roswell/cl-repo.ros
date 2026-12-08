@@ -162,7 +162,6 @@ exec ros +Q -- $0 "$@"
   (:import-from :cl-repository-client/platform-resolver
                 #:choose-overlay-plists #:detect-local-platform)
   (:import-from :cl-repository-client/quickload #:add-registry)
-  (:import-from :cl-repository-client/registry-auth #:publish-registry)
   (:import-from :cl-repository-client/protected-systems
                 #:*protected-system-prefixes*)
   (:import-from :cl-repository-client/coverage
@@ -368,8 +367,11 @@ exec ros +Q -- $0 "$@"
   (ensure-defsystem-depends-on (uiop:getcwd))
   (let* ((system-name (or (first cmd-args) (getf opts :system) (discover-project-system)))
          (spec (funcall (psym :cl-repository-packager/asdf-plugin "AUTO-PACKAGE-SPEC") system-name))
-         ;; Push credentials from the environment (#188, #200).
-         (reg (publish-registry (or registry-url *default-registry*)))
+         ;; Push credentials from the environment (#188, #200). Looked up
+         ;; by name: this script also runs over an older client's tree (#355).
+         (reg (let ((url (or registry-url *default-registry*))
+                    (f (find-symbol "PUBLISH-REGISTRY" :cl-repository-client/registry-auth)))
+                (if (and f (fboundp f)) (funcall f url) url)))
          (ns (or namespace *default-namespace*))
          (version-fn (psym :cl-repository-packager/build-matrix "PACKAGE-SPEC-VERSION"))
          (forced (or (getf opts :version) (getf opts :tag)))
