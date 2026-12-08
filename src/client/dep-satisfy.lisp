@@ -4,6 +4,7 @@
   (:import-from :cl-repository-client/protected-systems #:implementation-system-p)
   (:import-from :cl-oci-client/pin #:pinned-system-p #:asd-defsystem-form)
   (:import-from :cl-repository-client/asdf-integration #:registry-search)
+  (:import-from :cl-repository-client/installer #:installed-package)
   (:export #:asdf-dep-spec
            #:system-direct-dep-specs
            #:quicklisp-source-p
@@ -124,14 +125,28 @@
    registry puts the installed systems first, so `cl-repo run` / `cl-repo
    test` children get the installed copy (#119). NIL when the registry has
    the same file, has none, or the copy's :version gives no string
-   (ASD-VERSION-VALUE: a version read from a file counts, #362)."
+   (ASD-VERSION-VALUE: a version read from a file counts, #362). A copy
+   with no :version installed under a commit tag (cl-utilities dce2d2f)
+   gives "0": it meets no floor, so a floor pulls the published version
+   that does (#367)."
   (let* ((n (string-downcase (string name)))
          (file (ignore-errors (registry-search n)))
          (own (ignore-errors (asdf:system-source-file sys))))
     (when (and file own
                (not (equal (uiop:truename* file) (uiop:truename* own))))
       (let ((form (asd-defsystem-form file n)))
-        (and form (asd-version-value file (ignore-errors (getf (cddr form) :version))))))))
+        (and form
+             (or (asd-version-value file (ignore-errors (getf (cddr form) :version)))
+                 (install-tag-version file)))))))
+
+(defun install-tag-version (file)
+  "For FILE in the install tree, the version its tag stands for: the tag
+   when it starts with a digit (trivial-garbage 0.21), else \"0\" (a commit
+   such as cl-utilities dce2d2f, or latest), which meets no floor. NIL
+   outside the install tree. Used when the .asd gives no :version (#367)."
+  (let ((tag (nth-value 1 (ignore-errors (installed-package file)))))
+    (when (and (stringp tag) (plusp (length tag)))
+      (if (digit-char-p (char tag 0)) tag "0"))))
 
 (defun system-satisfied-p (name &optional minimum)
   "True when NAME is findable from OCI or the project, new enough, and not a Quicklisp tree.
@@ -154,6 +169,8 @@
           (and (not (search "quicklisp" (namestring shadowing) :test #'char-equal))
                (or (null minimum)
                    (let ((have (asd-form-version shadowing name)))
+                     ;; no :version: the install's tag decides (#367)
+                     (setf have (or have (install-tag-version shadowing)))
                      (or (null have) (new-enough-p have))))
                t))))
     (let ((sys (asdf:find-system name nil)))

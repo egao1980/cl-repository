@@ -1573,3 +1573,47 @@
              (format nil "names the published versions: ~a" e))
          (ok (null (calls-installs *calls*))
              (format nil "nothing installed: ~s" (calls-installs *calls*))))))))
+
+;;; cl-repository#367: as #362, with a plain older version, and with a
+;;; commit-tag install whose .asd gives no :version (cl-utilities dce2d2f).
+
+(defun preinstall-plain (name tag &optional version)
+  "NAME in the install tree under TAG, its .asd with VERSION (or none)."
+  (let ((dir (system-install-path name tag)))
+    (ensure-directories-exist dir)
+    (with-open-file (o (merge-pathnames (format nil "~a.asd" name) dir)
+                       :direction :output :if-exists :supersede)
+      (if version
+          (format o "(defsystem ~s :version ~s)~%" name version)
+          (format o "(defsystem ~s)~%" name)))))
+
+(defun %issue-367 (dir tag version &key client)
+  (write-asd dir '((:version "cl-repo-lk-b" "2.0")))
+  (preinstall-plain "cl-repo-lk-b" tag version)
+  (flet ((run ()
+           (setf *calls* (make-calls))
+           (asdf:clear-system *project*)
+           (let ((error (handler-case (progn (cmd-sync :directory dir) nil)
+                          (error (e) e))))
+             (ok (null error) (format nil "the sync passes: ~a" error))
+             (ok (member '("cl-repo-lk-b" . "2.0") (calls-installs *calls*) :test #'equal)
+                 (format nil "2.0 is pulled (installs: ~s)" (calls-installs *calls*))))))
+    (if client
+        (call-with-client-copy dir "cl-repo-lk-b" "2.0" #'run)
+        (run))))
+
+(deftest issue-367-an-older-plain-install-pulls-the-floor
+  (with-fake-registry (dir) (%issue-367 dir "1.0" "1.0")))
+
+(deftest issue-367-an-older-plain-install-with-a-client-copy-pulls-the-floor
+  (with-fake-registry (dir) (%issue-367 dir "1.0" "1.0" :client t)))
+
+(deftest issue-367-a-commit-tag-install-pulls-the-floor
+  (with-fake-registry (dir) (%issue-367 dir "dce2d2f" nil)))
+
+(deftest issue-367-a-commit-tag-install-with-a-client-copy-pulls-the-floor
+  (with-fake-registry (dir) (%issue-367 dir "dce2d2f" nil :client t)))
+
+(deftest issue-367-an-older-unversioned-install-with-a-client-copy-pulls-the-floor
+  "trivial-garbage: installed under 0.21, its .asd with no :version."
+  (with-fake-registry (dir) (%issue-367 dir "1.0" nil :client t)))
