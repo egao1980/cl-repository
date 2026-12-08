@@ -244,6 +244,19 @@
        (ok (search "installed avro333 0.1.2 is another package's image; resolving it again" log)
            log)))))
 
+(deftest a-carrier-reached-only-through-its-provides-link-is-not-pulled
+  "#329: the closure reaches avro333 through the link into schema-avro333's
+   tree. avro333 is resolved to its own release; the carrier, newer on the
+   registry too, is not pulled for it."
+  (with-fake (fake '(("avro333" ("0.1.2" (:image . "schema-avro333"))
+                                ("0.1.3"))
+                     ("schema-avro333" ("0.1.2") ("0.2.0"))))
+    (call-with-provides-store
+     fake
+     (lambda (outdated log)
+       (ok (equal '(("avro333" . "0.1.3")) outdated) (format nil "~s" outdated))
+       (ng (search "schema-avro333 0.1.2 is installed and 0.2.0" log) log)))))
+
 (deftest installed-provides-link-with-no-own-release-stays
   "cffi-toolchain -> cffi/: the provided name's tags are all the provider's."
   (with-fake (fake '(("avro333" ("0.1.1" (:image . "schema-avro333"))

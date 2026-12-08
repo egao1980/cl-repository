@@ -287,6 +287,41 @@ as cuda) is kept as its own overlay."
                                  (cl-repository-packager/build-matrix::effective-overlay-layers e)))
             (setf result (append result (list e))))))))
 
+(defun merge-dep-lists (&rest lists)
+  "The deps of LISTS (NORMALIZE-DEP forms) in order, one per name: a
+   (name . version) wins over a bare name, the higher version over a lower."
+  (let ((out '()))
+    (dolist (dep (apply #'append lists))
+      (let* ((name (if (consp dep) (car dep) dep))
+             (old (find name out :key (lambda (d) (if (consp d) (car d) d)) :test #'string=)))
+        (cond ((null old) (push dep out))
+              ((and (consp dep)
+                    (or (not (consp old))
+                        (uiop:version< (cdr old) (cdr dep))))
+               (setf out (substitute dep old out :test #'equal))))))
+    (nreverse out)))
+
+(defun install-with-systems (system cl-repo)
+  "The secondary systems of SYSTEM's .asd whose dependencies the package
+   carries too (#164), from :cl-repo (:install (:with NAMES)). NAMES is a
+   list of system names, or :ALL for every secondary system ASDF knows of
+   SYSTEM's primary that is not a test system. Unfindable names are skipped
+   with a warning."
+  (let* ((primary (asdf:primary-system-name system))
+         (with (getf (getf cl-repo :install) :with))
+         (names (if (eq with :all)
+                    (loop for n in (asdf:registered-systems)
+                          when (and (string/= n primary)
+                                    (string= (asdf:primary-system-name n) primary)
+                                    (not (test-system-name-p n)))
+                            collect n)
+                    (mapcar (lambda (n) (string-downcase (string n)))
+                            (uiop:ensure-list with)))))
+    (loop for n in names
+          for sys = (asdf:find-system n nil)
+          if sys collect sys
+            else do (msg "~&; cl-repo: :install :with ~a is not findable; skipping~%" n))))
+
 (defun auto-package-spec (system-name &key (derive-native-overlays t))
   "Auto-generate a package-spec by introspecting a loaded ASDF system.
    Reads OCI packaging metadata from the system's :properties under :cl-repo.
@@ -299,8 +334,22 @@ as cuda) is kept as its own overlay."
    Native overlays: the ones derived from the platform directories
    (DERIVED-NATIVE-OVERLAYS; skipped when DERIVE-NATIVE-OVERLAYS is NIL, as the
    CI native publish builds them from artifact directories), with explicit
-   :overlays merged in (MERGE-NATIVE-OVERLAYS)."
-  (let* ((system (asdf:find-system system-name))
+   :overlays merged in (MERGE-NATIVE-OVERLAYS).
+
+   Dependencies: the external ones of the system, and of the secondary
+   systems :cl-repo (:install (:with ...)) names (INSTALL-WITH-SYSTEMS, #164).
+   SYSTEM-NAME may be a secondary system: the package is its primary's, with
+   the secondary's dependencies too (#184)."
+  (let* ((requested (asdf:find-system system-name))
+         ;; A secondary system (frugal-uuid/non-frugal) is packaged as its
+         ;; primary: a slash name is no package name, and the client refuses
+         ;; to install it (#184). Its dependencies come along.
+         (secondary (unless (string= (asdf:primary-system-name requested)
+                                     (asdf:component-name requested))
+                      requested))
+         (system (if secondary
+                     (asdf:find-system (asdf:primary-system-name requested))
+                     requested))
          (cl-repo (system-cl-repo-properties system))
          (source-dir (asdf:system-source-directory system))
          (name (asdf:component-name system))
@@ -314,7 +363,16 @@ as cuda) is kept as its own overlay."
                            (if (member name found :test #'string-equal)
                                (cons name (remove name found :test #'string-equal))
                                found)))
-                       (list name))))
+                       (list name)))
+         (extra-roots (remove-duplicates
+                       (append (when secondary (list secondary))
+                               (install-with-systems system cl-repo))))
+         (depends-on (apply #'merge-dep-lists
+                            (collect-external-depends-on system)
+                            (mapcar #'collect-external-depends-on extra-roots))))
+    (when (and secondary
+               (not (member (asdf:component-name secondary) provides :test #'string-equal)))
+      (setf provides (append provides (list (asdf:component-name secondary)))))
     (make-instance 'package-spec
                    :name (asdf:component-name system)
                    :version (asdf:component-version system)
@@ -323,7 +381,7 @@ as cuda) is kept as its own overlay."
                    :description (normalize-metadata-string (asdf:system-description system))
                    ;; ASDF :author may be a list (esrap) — OCI annotations require strings.
                    :author (normalize-metadata-string (asdf:system-author system))
-                   :depends-on (collect-external-depends-on system)
+                   :depends-on depends-on
                    :provides provides
                    :cffi-libraries (or (getf cl-repo :cffi-libraries)
                                        (mapcar #'asdf:component-name

@@ -345,6 +345,16 @@ cl-repo publish --overlay
 
 A package that provides several systems is pushed to its primary repository, then mounted into the repository of each other non-slash name it provides, under the same tag, and each name gets its `latest` anchor ([spec.md](spec.md#cross-repo-blob-mounting-for-multi-system-packages)). Before it mounts into a provided name, the packager reads what that tag holds now. A tag that holds another package's image is skipped with a warning, and that name keeps its `latest` anchor. `CL_REPO_FORCE_ALIASES=1` (or `cl-repository-packager/publisher:*force-aliases*`) mounts anyway, except over the provided name's own release, which is never overwritten.
 
+A package's dependencies are those of its primary system. When a secondary system in the same `.asd` needs more (`foo/acp`), list it so an install brings its dependencies too:
+
+```lisp
+(defsystem "foo"
+  :properties (:cl-repo (:install (:with ("foo/acp"))))   ; or (:with :all): every non-test secondary
+  ...)
+```
+
+`cl-repo publish foo/acp` publishes package `foo`, with the dependencies of `foo` and `foo/acp`.
+
 ## Removing old versions
 
 `cl-repo install` and `sync` never remove a version from the store. `cl-repo prune` lists the versions nothing uses any more and how much space they take; `cl-repo prune --delete` removes them.

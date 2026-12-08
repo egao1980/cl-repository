@@ -268,3 +268,75 @@
              (ok (equal (sort (copy-list provides) #'string<) '("sib-a" "sib-b" "sib-z")))))
       (dolist (name '("sib-a" "sib-b" "sib-z")) (asdf:clear-system name))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(defun call-with-asd (name text fn)
+  "Write NAME.asd holding TEXT in a fresh directory on the source registry,
+   call FN, then clean up."
+  (let ((dir (uiop:ensure-directory-pathname
+              (merge-pathnames (format nil "cl-repo-asd-~a-~36r/" name (random (expt 36 6)))
+                               (uiop:temporary-directory)))))
+    (ensure-directories-exist dir)
+    (with-open-file (s (merge-pathnames (format nil "~a.asd" name) dir)
+                       :direction :output :if-exists :supersede)
+      (write-string text s))
+    (unwind-protect
+         (progn
+           (asdf:initialize-source-registry
+            `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
+           (asdf:clear-system name)
+           (funcall fn))
+      (dolist (n (asdf:registered-systems))
+        (when (string= (asdf:primary-system-name n) name)
+          (asdf:clear-system n)))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(defparameter *two-systems-asd*
+  "(defsystem \"asd-sec\" :version \"1.2.0\" :depends-on (\"alexandria\")
+     :properties (:cl-repo (:install (:with (\"asd-sec/acp\")))))
+(defsystem \"asd-sec/acp\" :depends-on (\"asd-sec\" (:version \"acp-protocol\" \"0.1.0\")))
+(defsystem \"asd-sec/other\" :depends-on (\"other-dep\"))
+(defsystem \"asd-sec/tests\" :depends-on (\"asd-sec\" \"rove\"))")
+
+(defun dep-names (spec)
+  (mapcar (lambda (d) (if (consp d) (car d) d))
+          (cl-repository-packager/build-matrix:package-spec-depends-on spec)))
+
+(deftest install-with-secondaries-add-their-dependencies
+  "#164: :cl-repo (:install (:with (\"asd-sec/acp\"))) puts the secondary's
+   dependencies into the package metadata; other secondaries stay out."
+  (call-with-asd "asd-sec" *two-systems-asd*
+    (lambda ()
+      (let ((deps (cl-repository-packager/build-matrix:package-spec-depends-on
+                   (auto-package-spec "asd-sec"))))
+        (ok (member "alexandria" deps :test #'equal))
+        (ok (member '("acp-protocol" . "0.1.0") deps :test #'equal))
+        (ng (member "other-dep" deps :test #'equal))
+        (ng (member "asd-sec" deps :test #'equal) "in-tree names stay out")))))
+
+(deftest install-with-all-secondaries
+  (call-with-asd "asd-sec"
+    (uiop:frob-substrings *two-systems-asd* '("(:with (\"asd-sec/acp\"))") "(:with :all)")
+    (lambda ()
+      (let ((names (dep-names (auto-package-spec "asd-sec"))))
+        (ok (member "acp-protocol" names :test #'string=))
+        (ok (member "other-dep" names :test #'string=))
+        (ng (member "rove" names :test #'string=) "test systems stay out")))))
+
+(deftest a-secondary-system-is-packaged-as-its-primary
+  "#184: packaging frugal-uuid/non-frugal gives package frugal-uuid, with
+   the secondary in provides and its dependencies."
+  (call-with-asd "asd-sec" *two-systems-asd*
+    (lambda ()
+      (let ((spec (auto-package-spec "asd-sec/other")))
+        (ok (string= "asd-sec" (package-spec-name spec)))
+        (ok (string= "1.2.0" (package-spec-version spec)))
+        (ok (member "asd-sec/other"
+                    (cl-repository-packager/build-matrix::package-spec-provides spec)
+                    :test #'string=))
+        (ok (member "other-dep" (dep-names spec) :test #'string=))
+        (ok (member "alexandria" (dep-names spec) :test #'string=))))))
+
+(deftest merged-deps-keep-the-highest-floor
+  (ok (equal '(("a" . "1.2") "b")
+             (cl-repository-packager/asdf-plugin::merge-dep-lists
+              '("a" "b") '(("a" . "1.0")) '(("a" . "1.2") "b")))))

@@ -95,6 +95,48 @@
       (asdf:clear-system "cl-ensdep-foo/extra")
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
+(deftest test-ensure-deps-with-checkout-system-is-local
+  "#330: a :with name that another .asd of the checkout defines is a local
+   root. It is not installed from OCI (an older published copy failed its
+   :version check); its own missing deps are."
+  (let* ((dir (uiop:ensure-directory-pathname
+               (uiop:ensure-pathname
+                (format nil "~a/cl-repo-ensdep-~36r/" (uiop:temporary-directory) (random (expt 36 6))))))
+         (calls '())
+         (sym 'cl-repository-client/quickload::ensure-systems)
+         (orig (fdefinition sym)))
+    (ensure-directories-exist dir)
+    (with-open-file (out (merge-pathnames "cl-ensdep-woo.asd" dir) :direction :output :if-exists :supersede)
+      (write-string "(defsystem \"cl-ensdep-woo\" :depends-on ((:version \"cl-ensdep-proto\" \"0.4.0\")))" out))
+    (with-open-file (out (merge-pathnames "cl-ensdep-proto.asd" dir) :direction :output :if-exists :supersede)
+      (write-string "(defsystem \"cl-ensdep-proto\" :version \"0.4.0\" :depends-on (\"cl-ensdep-proto-dep\"))" out))
+    (push dir asdf:*central-registry*)
+    (unwind-protect
+         (progn
+           (setf (fdefinition sym)
+                 (lambda (systems &rest keys)
+                   (declare (ignore keys))
+                   (push (copy-list systems) calls)
+                   (dolist (name systems)
+                     (unless (string= name "cl-ensdep-proto")
+                       (with-open-file (out (merge-pathnames (format nil "~a.asd" name) dir)
+                                            :direction :output :if-exists :supersede)
+                         (format out "(defsystem ~s :depends-on ())" name))
+                       (asdf:clear-system name)))
+                   nil))
+           (let ((*standard-output* (make-broadcast-stream)))
+             (cl-repository-client/quickload:ensure-system-dependencies
+              "cl-ensdep-woo" :also-tests nil :with '("cl-ensdep-proto")))
+           (let ((installed (reduce #'append calls)))
+             (ok (member "cl-ensdep-proto-dep" installed :test #'string=))
+             (ng (member "cl-ensdep-proto" installed :test #'string=)
+                 "the checkout's own system is not installed")))
+      (setf (fdefinition sym) orig)
+      (setf asdf:*central-registry* (remove dir asdf:*central-registry*))
+      (dolist (n '("cl-ensdep-woo" "cl-ensdep-proto" "cl-ensdep-proto-dep"))
+        (asdf:clear-system n))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
 (deftest test-compute-plan-ql-only-queues-fallback
   "cl-stack#165: :ql source must not die with 'not found in any registry'
    and must queue the system for Quicklisp fallback."
