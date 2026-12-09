@@ -67,10 +67,12 @@
 (defun ascii-octets (string)
   (map '(simple-array (unsigned-byte 8) (*)) #'char-code string))
 
-(defun make-tar-bytes (name content)
+(defun make-tar-bytes (name content &key mode)
   (let* ((header (make-array 512 :element-type '(unsigned-byte 8) :initial-element 0))
          (pad (mod (- 512 (mod (length content) 512)) 512)))
     (replace header (ascii-octets name))
+    (when mode
+      (replace header (ascii-octets (format nil "~7,'0o" mode)) :start1 100))
     (replace header (ascii-octets (format nil "~11,'0o " (length content))) :start1 124)
     (setf (aref header 156) (char-code #\0))
     (concatenate '(simple-array (unsigned-byte 8) (*))
@@ -138,6 +140,34 @@
              (extract-layer (gzip-stored (make-tar-bytes "same.so" bytes)) dir)
              (ok (equal id (cl-stack-pathlib:file-identity path)) "the same file, not a new one")
              (ok (equalp (%file-octets path) bytes))))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(defun %owner-executable-p (path)
+  (logtest #o100 (cl-stack-pathlib:file-stat-mode (cl-stack-pathlib:stat path))))
+
+(deftest executable-entries-stay-executable
+  "cl-repository#388: cl-protobufs' native/protoc came out 0644. An entry
+   whose tar mode has an execute bit is executable after extract, also when
+   an earlier install left the same bytes without the bit."
+  #+windows (skip "no POSIX modes on Windows")
+  #-windows
+  (let ((dir (%scratch-dir "exec-bit"))
+        (bin (ascii-octets "#!/bin/sh
+echo ok
+"))
+        (lib (ascii-octets "not a program")))
+    (unwind-protect
+         (progn
+           (extract-layer (gzip-stored (make-tar-bytes "native/protoc" bin :mode #o755)) dir)
+           (extract-layer (gzip-stored (make-tar-bytes "native/libx.dylib" lib :mode #o644)) dir)
+           (ok (%owner-executable-p (merge-pathnames "native/protoc" dir)) "0755 entry: executable")
+           (ng (%owner-executable-p (merge-pathnames "native/libx.dylib" dir)) "0644 entry: not executable")
+           (testing "same bytes already on disk without the bit"
+             (let ((stale (merge-pathnames "native/protoc-gen-cl-pb" dir)))
+               (extract-layer (gzip-stored (make-tar-bytes "native/protoc-gen-cl-pb" bin)) dir)
+               (ng (%owner-executable-p stale) "the old install: 0644")
+               (extract-layer (gzip-stored (make-tar-bytes "native/protoc-gen-cl-pb" bin :mode #o755)) dir)
+               (ok (%owner-executable-p stale) "reinstall puts the bit back"))))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
 (deftest atomic-write-of-a-file-without-a-type
