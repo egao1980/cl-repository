@@ -115,7 +115,7 @@ jobs:
 
 `cl-repo test --coverage`（SBCL 2.6+）はプロジェクト自身のコードの式、分岐、行のカバレッジを出します。`--coverage-min N` は N パーセント未満で失敗し、`--coverage-html` / `--coverage-lcov` はレポートを書きます。CI では `with: { coverage: "true" }`。詳細: [docs/reference.ja.md](docs/reference.ja.md#カバレッジ)。
 
-Python の参照実装と比べるテスト（`uv run --with psutil …`）にはランナー上の uv が必要です: `with: { uv: "true" }`。
+Python の参照実装と比べるテスト（`uv run --with psutil …`）にはランナー上の uv が必要です: `with: { uv: "true" }`。 coursier で Maven アーティファクトを解決するテストには `with: { coursier: "true" }`（ネイティブの `cs`、JVM 不要）。
 
 ### プライベートパッケージ
 

@@ -115,7 +115,7 @@ The workflow runs `cl-repo sync` and `cl-repo test`. Do not copy `ci-install.lis
 
 `cl-repo test --coverage` (SBCL 2.6+) prints expression, branch and line coverage of the project's own code; `--coverage-min N` fails under N percent, `--coverage-html` / `--coverage-lcov` write reports. In CI: `with: { coverage: "true" }`. Details: [docs/reference.md](docs/reference.md#coverage).
 
-Tests that compare with a Python reference (`uv run --with psutil …`) need uv on the runner: `with: { uv: "true" }`.
+Tests that compare with a Python reference (`uv run --with psutil …`) need uv on the runner: `with: { uv: "true" }`. Tests that resolve Maven artifacts with coursier: `with: { coursier: "true" }` (native `cs`, no JVM).
 
 ### Private packages
 
