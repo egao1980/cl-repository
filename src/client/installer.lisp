@@ -892,45 +892,50 @@
 (defun extract-tar-stream (stream target-dir &key strip-prefix)
   "Extract tar entries from STREAM to TARGET-DIR.
    When STRIP-PREFIX is given, remove that prefix from each entry name.
-   Signals an error on entries that would escape TARGET-DIR (tar slip)."
-  (loop
-    (let ((header (make-array 512 :element-type '(unsigned-byte 8))))
-      (let ((bytes-read (read-sequence header stream)))
-        (when (or (< bytes-read 512) (every #'zerop header))
-          (return)))
-      (let* ((raw-name (parse-tar-name header))
-             (name (if (and strip-prefix
-                            (>= (length raw-name) (length strip-prefix))
-                            (string= raw-name strip-prefix :end1 (length strip-prefix)))
-                       (subseq raw-name (length strip-prefix))
-                       raw-name))
-             (size (parse-tar-size header))
-             (type (aref header 156)))
-        (when (and (plusp (length name))
-                   (not (string= name "./"))
-                   (not (safe-tar-entry-name-p name)))
-          (error "Refusing to extract unsafe tar entry ~s (path traversal?)" raw-name))
-        (if (or (zerop (length name)) (string= name "./"))
-            (skip-tar-data stream size)
-            (cond
-              ((or (= type (char-code #\5))
-                   (and (or (= type (char-code #\0)) (= type 0))
-                        (plusp (length name))
-                        (char= (char name (1- (length name))) #\/)))
-               (ensure-directories-exist (merge-pathnames (format nil "~a/" name) target-dir))
-               (skip-tar-data stream size))
-              ((or (= type (char-code #\0)) (= type 0))
-               (let* ((content (make-array size :element-type '(unsigned-byte 8)))
-                      (path (merge-pathnames name target-dir)))
-                 (read-sequence content stream)
-                 (let ((remainder (mod size 512)))
-                   (when (plusp remainder)
-                     (let ((pad (make-array (- 512 remainder) :element-type '(unsigned-byte 8))))
-                       (read-sequence pad stream))))
-                 (ensure-directories-exist path)
-                 (install-file-octets path content)))
-              (t
-               (skip-tar-data stream size))))))))
+   Signals an error on entries that would escape TARGET-DIR (tar slip).
+   Entries whose mode has an execute bit come out executable (#388)."
+  (let ((executables '()))
+    (loop
+      (let ((header (make-array 512 :element-type '(unsigned-byte 8))))
+        (let ((bytes-read (read-sequence header stream)))
+          (when (or (< bytes-read 512) (every #'zerop header))
+            (return)))
+        (let* ((raw-name (parse-tar-name header))
+               (name (if (and strip-prefix
+                              (>= (length raw-name) (length strip-prefix))
+                              (string= raw-name strip-prefix :end1 (length strip-prefix)))
+                         (subseq raw-name (length strip-prefix))
+                         raw-name))
+               (size (parse-tar-size header))
+               (type (aref header 156)))
+          (when (and (plusp (length name))
+                     (not (string= name "./"))
+                     (not (safe-tar-entry-name-p name)))
+            (error "Refusing to extract unsafe tar entry ~s (path traversal?)" raw-name))
+          (if (or (zerop (length name)) (string= name "./"))
+              (skip-tar-data stream size)
+              (cond
+                ((or (= type (char-code #\5))
+                     (and (or (= type (char-code #\0)) (= type 0))
+                          (plusp (length name))
+                          (char= (char name (1- (length name))) #\/)))
+                 (ensure-directories-exist (merge-pathnames (format nil "~a/" name) target-dir))
+                 (skip-tar-data stream size))
+                ((or (= type (char-code #\0)) (= type 0))
+                 (let* ((content (make-array size :element-type '(unsigned-byte 8)))
+                        (path (merge-pathnames name target-dir)))
+                   (read-sequence content stream)
+                   (let ((remainder (mod size 512)))
+                     (when (plusp remainder)
+                       (let ((pad (make-array (- 512 remainder) :element-type '(unsigned-byte 8))))
+                         (read-sequence pad stream))))
+                   (ensure-directories-exist path)
+                   (install-file-octets path content)
+                   (when (logtest #o111 (parse-tar-mode header))
+                     (push path executables))))
+                (t
+                 (skip-tar-data stream size)))))))
+    (mark-executable (nreverse executables))))
 
 (defun skip-tar-data (stream size)
   "Skip SIZE bytes of tar data (padded to 512-byte blocks)."
@@ -946,6 +951,29 @@
   (let* ((str (babel:octets-to-string (subseq header 124 136) :encoding :ascii))
          (trimmed (string-trim '(#\Space #\Null) str)))
     (if (zerop (length trimmed)) 0 (parse-integer trimmed :radix 8))))
+
+(defun parse-tar-mode (header)
+  "The permission bits of a tar HEADER (mode field, octal). 0 when blank or
+   unreadable: such an entry gets the process default."
+  (let* ((str (babel:octets-to-string (subseq header 100 108) :encoding :ascii))
+         (trimmed (string-trim '(#\Space #\Null) str)))
+    (or (and (plusp (length trimmed))
+             (ignore-errors (logand #o7777 (parse-integer trimmed :radix 8))))
+        0)))
+
+(defun mark-executable (paths)
+  "chmod +x PATHS, in batches. A file written through a temp and a rename has
+   the process default mode (0644), so an executable from a layer (a native
+   overlay's protoc) needs its bit put back (#388). No-op on Windows."
+  #+windows (declare (ignore paths))
+  #-windows
+  (loop for rest = paths then (nthcdr 200 rest)
+        while rest
+        do (uiop:run-program (list* "chmod" "+x"
+                                    (mapcar #'uiop:native-namestring
+                                            (subseq rest 0 (min 200 (length rest)))))
+                             :output :string :error-output :output))
+  nil)
 
 (defun shared-library-pathname-p (path)
   "True if PATH looks like a loadable shared library (.so/.so.*/.dylib/.dll)."

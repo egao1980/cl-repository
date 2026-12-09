@@ -73,11 +73,32 @@
            (push (cons rel f) files)))))
     (nreverse files)))
 
+(defun executable-files (paths)
+  "A hash table (EQUAL) of the native namestrings among PATHS whose owner
+   execute bit is set: find(1) -perm -100, in batches. Empty on Windows."
+  (declare (ignorable paths))
+  (let ((table (make-hash-table :test 'equal)))
+    #-windows
+    (loop for rest = (mapcar #'uiop:native-namestring paths) then (nthcdr 200 rest)
+          while rest
+          do (dolist (line (uiop:split-string
+                            (uiop:run-program (append (list "find")
+                                                      (subseq rest 0 (min 200 (length rest)))
+                                                      (list "-prune" "-type" "f" "-perm" "-100"))
+                                              :output :string :error-output nil
+                                              :ignore-error-status t)
+                            :separator '(#\Newline)))
+               (when (plusp (length line))
+                 (setf (gethash line table) t))))
+    table))
+
 (defun make-tar-gzip-from-files (file-pairs &key tar-prefix)
   "Create a tar.gz archive from FILE-PAIRS ((relative-path . absolute-path) ...).
    When TAR-PREFIX is given (e.g. \"mylib-1.0/\"), prepend it to every entry name.
+   A file with its owner execute bit set goes in as 0755, any other as 0644 (#388).
    Returns the archive as an octet vector."
-  (let ((output (flexi-streams:make-in-memory-output-stream :element-type '(unsigned-byte 8))))
+  (let ((output (flexi-streams:make-in-memory-output-stream :element-type '(unsigned-byte 8)))
+        (executables (executable-files (mapcar #'cdr file-pairs))))
     (let ((gzip-stream (salza2:make-compressing-stream 'salza2:gzip-compressor output)))
       (dolist (pair file-pairs)
         (let* ((rel-path (car pair))
@@ -86,7 +107,10 @@
                (name (if tar-prefix
                          (concatenate 'string tar-prefix (namestring rel-path))
                          (namestring rel-path))))
-          (write-tar-entry gzip-stream name content)))
+          (write-tar-entry gzip-stream name content
+                           :mode (if (gethash (uiop:native-namestring abs-path) executables)
+                                     #o755
+                                     #o644))))
       (write-tar-eof gzip-stream)
       (close gzip-stream))
     (let* ((raw (flexi-streams:get-output-stream-sequence output))
@@ -162,8 +186,8 @@ fails this must never be published."
             ;; Truncating would silently corrupt the archive; refuse instead.
             (error 'tar-entry-name-too-long :name name)))))
 
-(defun write-tar-entry (stream name content)
-  "Write a single tar entry (POSIX ustar header + data)."
+(defun write-tar-entry (stream name content &key (mode #o644))
+  "Write a single tar entry (POSIX ustar header + data). MODE: permission bits."
   (let* ((split (split-tar-name name))
          (prefix-str (car split))
          (name-str (cdr split))
@@ -173,8 +197,8 @@ fails this must never be published."
          (size (length content)))
     ;; name field (0-99)
     (replace header name-bytes :end1 (min 100 (length name-bytes)))
-    ;; mode field (100-107) - 0644
-    (write-octal header 100 #o644 8)
+    ;; mode field (100-107)
+    (write-octal header 100 mode 8)
     ;; uid/gid (108-123) - 0
     (write-octal header 108 0 8)
     (write-octal header 116 0 8)

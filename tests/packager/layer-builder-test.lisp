@@ -73,6 +73,49 @@
         (when (probe-file file1) (delete-file file1))
         (uiop:delete-directory-tree tmpdir :validate t :if-does-not-exist :ignore)))))
 
+(defun tar-entry-modes (tar-gz-data)
+  "Alist (name . mode) of the entries of a tar.gz archive (no prefix field)."
+  (let ((decomp (chipz:make-decompressing-stream
+                 'chipz:gzip (flexi-streams:make-in-memory-input-stream tar-gz-data)))
+        (modes nil))
+    (loop
+      (let ((header (make-array 512 :element-type '(unsigned-byte 8))))
+        (when (or (< (read-sequence header decomp) 512) (every #'zerop header))
+          (return))
+        (flet ((field (start end)
+                 (string-trim '(#\Space #\Null)
+                              (babel:octets-to-string (subseq header start end) :encoding :ascii))))
+          (let ((size (parse-integer (field 124 136) :radix 8)))
+            (push (cons (field 0 100) (parse-integer (field 100 108) :radix 8)) modes)
+            (dotimes (i (ceiling size 512))
+              (read-sequence (make-array 512 :element-type '(unsigned-byte 8)) decomp))))))
+    (nreverse modes)))
+
+(deftest executable-files-keep-their-bit
+  "cl-repository#388: every entry was written 0644, so the cl-protobufs
+   native overlay shipped protoc without its execute bit."
+  #+windows (skip "no POSIX modes on Windows")
+  #-windows
+  (let* ((dir (uiop:ensure-directory-pathname
+               (merge-pathnames (format nil "cl-repo-lb-mode-~a/" (random 100000000))
+                                (uiop:temporary-directory))))
+         (bin (merge-pathnames "protoc" dir))
+         (lib (merge-pathnames "libx.dylib" dir)))
+    (unwind-protect
+         (progn
+           (ensure-directories-exist bin)
+           (dolist (f (list bin lib))
+             (with-open-file (s f :direction :output :if-exists :supersede)
+               (write-string "x" s)))
+           (uiop:run-program (list "chmod" "755" (uiop:native-namestring bin)))
+           (uiop:run-program (list "chmod" "644" (uiop:native-namestring lib)))
+           (let ((modes (tar-entry-modes
+                         (layer-result-data
+                          (build-layer-from-directory dir "native-library" :tar-prefix "p-1.0/native/")))))
+             (ok (eql #o755 (cdr (assoc "p-1.0/native/protoc" modes :test #'string=))) "executable: 0755")
+             (ok (eql #o644 (cdr (assoc "p-1.0/native/libx.dylib" modes :test #'string=))) "other: 0644")))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
 (deftest split-tar-name-long-entries
   (testing "names <= 100 chars stay in the name field"
     (let ((result (cl-repository-packager/layer-builder::split-tar-name "short/name.lisp")))
