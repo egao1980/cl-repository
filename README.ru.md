@@ -115,7 +115,7 @@ Workflow вызывает `cl-repo sync` и `cl-repo test`. Не копируй�
 
 `cl-repo test --coverage` (SBCL 2.6+) печатает покрытие выражений, ветвлений и строк собственного кода проекта; `--coverage-min N` — ошибка, если меньше N процентов, `--coverage-html` / `--coverage-lcov` пишут отчёты. В CI: `with: { coverage: "true" }`. Подробности: [docs/reference.ru.md](docs/reference.ru.md#покрытие).
 
-Тестам, которые сверяются с эталоном на Python (`uv run --with psutil …`), нужен uv на раннере: `with: { uv: "true" }`. Тестам, которые разрешают Maven-артефакты через coursier: `with: { coursier: "true" }` (нативный `cs`, без JVM).
+Тестам, которые сверяются с эталоном на Python (`uv run --with psutil …`), нужен uv на раннере: `with: { uv: "true" }`. Тестам, которые разрешают Maven-артефакты через coursier: `with: { coursier: "true" }` (нативный `cs`, без JVM). Тестам, которые запускают Maven: `with: { maven: "true" }` (где `mvn` нет, как в Linux-контейнере, ставятся Temurin 21 и закреплённая версия Maven).
 
 ### Приватные пакеты
 

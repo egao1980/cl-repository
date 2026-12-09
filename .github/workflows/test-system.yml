@@ -12,6 +12,7 @@
 # lcov.info and html/), coverage-min (percent; fails under it, implies coverage),
 # uv ("true": uv on PATH for tests that run Python reference tools),
 # coursier ("true": coursier's native launcher on PATH as cs, no JVM),
+# maven ("true": mvn on PATH; JDK 21 + Maven installed only where mvn is missing),
 # client-tree (accept | install | error, default accept: a cl-repo.lock
 # :client-tree entry at another version than the runner's client, #375).
 # Optional secret: registry-token (a read:packages token for private GHCR
@@ -95,6 +96,14 @@ on:
           "true" puts coursier's native launcher on PATH as `cs` (pinned
           release, checksum checked) for tests that resolve Maven artifacts.
           Needs no JVM and installs none.
+        required: false
+        type: string
+        default: "false"
+      maven:
+        description: >-
+          "true" puts `mvn` on PATH for tests that run Maven. Where mvn is
+          missing (the ci-base container) it installs Temurin 21 and a pinned
+          Apache Maven (checksum checked); macOS/Windows runners keep theirs.
         required: false
         type: string
         default: "false"
@@ -219,6 +228,57 @@ jobs:
           rm -f "$dir/$asset"
           echo "$dir_native" >> "$GITHUB_PATH"
           "$dir/cs" version
+
+      # ci-base has no JDK and no mvn; macOS/Windows runners ship both.
+      - name: Check for Maven
+        id: maven
+        if: inputs.maven == 'true'
+        run: |
+          if command -v mvn >/dev/null 2>&1; then
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+            mvn -v
+          else
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          fi
+          if command -v java >/dev/null 2>&1; then
+            echo "java=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "java=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v5
+        if: steps.maven.outputs.missing == 'true' && steps.maven.outputs.java == 'false'
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Maven
+        if: steps.maven.outputs.missing == 'true'
+        env:
+          MAVEN_VERSION: "3.9.16"
+          # apache-maven-$MAVEN_VERSION-bin.tar.gz.sha512 from archive.apache.org
+          MAVEN_SHA512: "831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6"
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/maven"
+          tgz="$RUNNER_TEMP/maven.tar.gz"
+          rel="maven/maven-3/$MAVEN_VERSION/binaries/apache-maven-$MAVEN_VERSION-bin.tar.gz"
+          curl -fsSL --retry 3 -o "$tgz" "https://dlcdn.apache.org/$rel" \
+            || curl -fsSL --retry 3 -o "$tgz" "https://archive.apache.org/dist/$rel"
+          if command -v sha512sum >/dev/null 2>&1; then
+            echo "$MAVEN_SHA512  $tgz" | sha512sum -c -
+          else
+            echo "$MAVEN_SHA512  $tgz" | shasum -a 512 -c -
+          fi
+          mkdir -p "$dir"
+          tar -xzf "$tgz" -C "$dir" --strip-components=1
+          rm -f "$tgz"
+          home="$dir"
+          if command -v cygpath >/dev/null 2>&1; then home="$(cygpath -w "$dir")"; fi
+          echo "MAVEN_HOME=$home" >> "$GITHUB_ENV"
+          echo "M2_HOME=$home" >> "$GITHUB_ENV"
+          echo "$home/bin" >> "$GITHUB_PATH"
+          "$dir/bin/mvn" -v
 
       # uses: cannot interpolate inputs/github — GH parse-time restriction.
       - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
