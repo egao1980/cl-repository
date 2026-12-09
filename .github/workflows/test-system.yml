@@ -11,6 +11,7 @@
 # coverage ("true": sb-cover summary + coverage-<os> artifact with
 # lcov.info and html/), coverage-min (percent; fails under it, implies coverage),
 # uv ("true": uv on PATH for tests that run Python reference tools),
+# coursier ("true": coursier's native launcher on PATH as cs, no JVM),
 # client-tree (accept | install | error, default accept: a cl-repo.lock
 # :client-tree entry at another version than the runner's client, #375).
 # Optional secret: registry-token (a read:packages token for private GHCR
@@ -86,6 +87,14 @@ on:
         description: >-
           "true" puts uv on PATH (astral-sh/setup-uv) for tests that compare
           with a Python reference through `uv run --with <pkg>`.
+        required: false
+        type: string
+        default: "false"
+      coursier:
+        description: >-
+          "true" puts coursier's native launcher on PATH as `cs` (pinned
+          release, checksum checked) for tests that resolve Maven artifacts.
+          Needs no JVM and installs none.
         required: false
         type: string
         default: "false"
@@ -170,6 +179,46 @@ jobs:
 
       - uses: astral-sh/setup-uv@v10.4.2
         if: inputs.uv == 'true'
+
+      # coursier/setup-action installs a JVM when JAVA_HOME is unset (the
+      # ci-base container, self-hosted runners): fetch the native launcher
+      # directly. Checksums match the action's own src/checksums.json.
+      - name: Install coursier
+        if: inputs.coursier == 'true'
+        env:
+          CS_VERSION: "2.1.27"
+        run: |
+          set -euo pipefail
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64)   asset=cs-x86_64-pc-linux.gz;     sum=9bf62b300a043260f39bc738ddb90dd02a1d2cc998931251614e1749d3231e07 ;;
+            Linux-aarch64)  asset=cs-aarch64-pc-linux.gz;    sum=dc85935416e54047233a9ffa449636b02673c5d8bbb6468e949f2f4350f80df1 ;;
+            Darwin-x86_64)  asset=cs-x86_64-apple-darwin.gz; sum=93ba2bf488a5b5d54fa4d3a3187334420a753fb6c752a54b1586a14a0c55ee6c ;;
+            Darwin-arm64)   asset=cs-aarch64-apple-darwin.gz; sum=468a4c08483d77f8896b33bcf474e303f716ad43a3f7fb9639cc1112fca9dc1f ;;
+            MINGW*-x86_64|MSYS*-x86_64) asset=cs-x86_64-pc-win32.zip; sum=89b30670b87a2f592bfbc260e08ed5d232e77adb0b1e21d07728a6240403a5a0 ;;
+            *) echo "::error::no coursier launcher for $(uname -s)-$(uname -m)"; exit 1 ;;
+          esac
+          dir="$RUNNER_TEMP/coursier-bin"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/$asset" \
+            "https://github.com/coursier/coursier/releases/download/v$CS_VERSION/$asset"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "$sum  $dir/$asset" | sha256sum -c -
+          else
+            echo "$sum  $dir/$asset" | shasum -a 256 -c -
+          fi
+          case "$asset" in
+            *.zip)
+              unzip -q -o "$dir/$asset" -d "$dir"
+              mv -f "$dir/cs-x86_64-pc-win32.exe" "$dir/cs.exe"
+              dir_native="$(cygpath -w "$dir")" ;;
+            *.gz)
+              gzip -dc "$dir/$asset" > "$dir/cs"
+              chmod +x "$dir/cs"
+              dir_native="$dir" ;;
+          esac
+          rm -f "$dir/$asset"
+          echo "$dir_native" >> "$GITHUB_PATH"
+          "$dir/cs" version
 
       # uses: cannot interpolate inputs/github — GH parse-time restriction.
       - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
