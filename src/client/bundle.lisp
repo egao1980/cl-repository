@@ -95,7 +95,7 @@
    DIRECTORY/dist/<name>/) with its native libraries. COMPRESSION (or
    :compression in :cl-repo :bundle) compresses the core when the SBCL can.
    Returns the executable's pathname."
-  (let ((command (test-image-command))
+  (let ((command #+sbcl (test-image-command) #-sbcl nil)
         (checkout (uiop:ensure-directory-pathname directory))
         (*use-lockfile* (and *use-lockfile* lock)))
     (unless (and command (bundle-source))

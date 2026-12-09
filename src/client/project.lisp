@@ -1216,9 +1216,11 @@ install tree, since the project's .asd is read in this image."
    toplevel), so the rest of the suite never ran."))
 
 (defun test-image-command ()
-  "Program and options that start a fresh image of the running SBCL, or NIL
-   (another Lisp, or an executable with its core embedded: such a binary
-   ignores --core and would start the client again)."
+  "Program and options that start a fresh image of the running Lisp, or NIL
+   (an SBCL executable with its core embedded ignores --core and would start
+   the client again; an ECL whose argv[0] is not a path). SBCL, CCL, ECL and
+   ABCL (#384: in the client's image a package the client also loads keeps
+   its old exports on ABCL)."
   #+sbcl
   (let ((runtime sb-ext:*runtime-pathname*)
         (core sb-ext:*core-pathname*))
@@ -1229,7 +1231,46 @@ install tree, since the project's .asd is read in this image."
             "--dynamic-space-size"
             (format nil "~DMB" (floor (sb-ext:dynamic-space-size) (* 1024 1024)))
             "--non-interactive" "--no-sysinit" "--no-userinit")))
-  #-sbcl nil)
+  #+ccl
+  (let ((kernel (first ccl:*command-line-argument-list*))
+        (image ccl::*heap-image-name*))
+    (when (and kernel image (uiop:absolute-pathname-p kernel)
+               (probe-file kernel) (probe-file image))
+      (list kernel "--image-name" (uiop:native-namestring image)
+            "--no-init" "--quiet" "--batch")))
+  #+ecl
+  (let ((program (si:argv 0)))
+    (when (and program (uiop:absolute-pathname-p program) (probe-file program))
+      (list program "--norc")))
+  #+abcl
+  (let* ((home (java:jstatic "getProperty" "java.lang.System" "java.home"))
+         (java (and home (probe-file (merge-pathnames "bin/java" (uiop:ensure-directory-pathname home)))))
+         (jar (ignore-errors
+                (java:jcall "getPath"
+                            (java:jcall "getLocation"
+                                        (java:jcall "getCodeSource"
+                                                    (java:jcall "getProtectionDomain"
+                                                                (java:jclass "org.armedbear.lisp.Main")))))))
+         (classpath (uiop:getenv "CLASSPATH"))
+         (separator (java:jstatic "getProperty" "java.lang.System" "path.separator")))
+    (when (and java jar (probe-file jar))
+      (list (uiop:native-namestring java) "-cp"
+            (if (and classpath (plusp (length classpath)))
+                (concatenate 'string jar separator classpath)
+                jar)
+            "org.armedbear.lisp.Main" "--noinit" "--noinform")))
+  #-(or sbcl ccl ecl abcl) nil)
+
+(defun test-image-guard-forms ()
+  "→ (values first-forms last-forms) around a fresh image's --eval forms.
+   SBCL's --non-interactive quits on an unhandled error and at the end; other
+   Lisps get a *DEBUGGER-HOOK* that exits 1 and a final exit 0. The same Lisp
+   reads the forms, so its reader conditionals pick its quit."
+  #+sbcl (values nil nil)
+  #-sbcl
+  (values
+   (list "(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (ignore-errors (format *error-output* \"~&Unhandled ~a: ~a~%\" (type-of c) c)) (finish-output *error-output*) #+ccl (ccl:quit 1) #+ecl (ext:quit 1) #+abcl (ext:quit :status 1)))")
+   (list "(progn (finish-output) #+ccl (ccl:quit 0) #+ecl (ext:quit 0) #+abcl (ext:quit :status 0))")))
 
 (defun asdf-require-form ()
   "Load ASDF in the test image from this SBCL's contrib, as the client did."
@@ -1415,9 +1456,13 @@ install tree, since the project's .asd is read in this image."
                                :type "txt")
       (let* ((code (nth-value 2 (uiop:run-program
                                  (append command
-                                         (loop for form in (test-image-forms name extras pre-test-file
-                                                                             own-directories
-                                                                             marker token coverage)
+                                         (loop for form in (multiple-value-bind (first last)
+                                                               (test-image-guard-forms)
+                                                             (append first
+                                                                     (test-image-forms name extras pre-test-file
+                                                                                       own-directories
+                                                                                       marker token coverage)
+                                                                     last))
                                                append (list "--eval" form)))
                                  :ignore-error-status t
                                  :output :interactive
