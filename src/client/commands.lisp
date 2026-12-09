@@ -223,7 +223,9 @@
       (msg "~&No results for \"~a\"~%" query))))
 
 (defun cmd-info (reference &key registry-url namespace)
-  "Show metadata for a system in the registry."
+  "Show metadata for a system in the registry. → :OK, :NOT-FOUND (no such
+   package or tag) or :FAILED (refused credentials, network, …); `cl-repo info`
+   exits 0, 2 or 1 from these (#385)."
   (multiple-value-bind (host repo tag) (parse-reference reference)
     (let* ((reg-url (or host registry-url *default-registry*))
            (full-repo (if host repo
@@ -243,7 +245,8 @@
                (msg "  Manifests: ~d~%" (length (image-index-manifests obj)))
                (let ((ann (image-index-annotations obj)))
                  (when (plusp (hash-table-count ann))
-                   (maphash (lambda (k v) (msg "  ~a: ~a~%" k v)) ann))))
+                   (maphash (lambda (k v) (msg "  ~a: ~a~%" k v)) ann)))
+               :ok)
               (manifest
                (let* ((ann (manifest-annotations obj))
                       (alias-for (and (hash-table-p ann) (gethash +cl-alias-for+ ann)))
@@ -263,15 +266,19 @@
                     (msg "~&Manifest for ~a:~a~@[ (~a)~]~%" full-repo tag
                          (manifest-artifact-type obj))
                     (when (and (hash-table-p ann) (plusp (hash-table-count ann)))
-                      (maphash (lambda (k v) (msg "  ~a: ~a~%" k v)) ann))))))))
+                      (maphash (lambda (k v) (msg "  ~a: ~a~%" k v)) ann))
+                    :ok))))))
         ;; refused credentials (#186) are not an absent package
         (credentials-rejected (e)
-          (msg "~&Info failed: ~a~%" e))
+          (msg "~&Info failed: ~a~%" e)
+          :failed)
         ;; 401/403 at the token endpoint is how ghcr answers for a repo it lacks (#131)
         ((or not-found-error auth-error) (e)
-          (msg "~&Info failed: ~a: package not found in registry (~a)~%" full-repo e))
+          (msg "~&Info failed: ~a: package not found in registry (~a)~%" full-repo e)
+          :not-found)
         (error (e)
-          (msg "~&Info failed: ~a~%" e))))))
+          (msg "~&Info failed: ~a~%" e)
+          :failed)))))
 
 (defun cmd-update (&key registry-url namespace)
   "Update all installed systems to latest versions.

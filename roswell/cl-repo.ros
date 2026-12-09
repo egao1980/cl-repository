@@ -492,8 +492,13 @@ exec ros +Q -- $0 "$@"
                (format *error-output* "~&Error: info requires a reference~%")
                (ros:quit 1))
              ;; several names in one process: one sbcl per name exhausted RAM (#325)
-             (dolist (ref cmd-args)
-               (cmd-info ref :registry-url registry-url :namespace namespace)))
+             ;; exit 1 on any failure, else 2 when a name is not found, else 0 (#385)
+             (let ((results (mapcar (lambda (ref)
+                                      (cmd-info ref :registry-url registry-url
+                                                    :namespace namespace))
+                                    cmd-args)))
+               (cond ((member :failed results) (ros:quit 1))
+                     ((member :not-found results) (ros:quit 2)))))
 
             ((string-equal command "init")
              (cmd-init (first cmd-args)

@@ -243,3 +243,30 @@
       (ok (null (registry-auth reg)))
       (ok (search "no push credentials for ghcr.io" err))
       (ok (search "CL_REPO_REGISTRY_TOKEN" err)))))
+
+;;; #385: cmd-info reports its outcome; `cl-repo info` exits 0 / 2 / 1 on it.
+
+(defmacro with-stubbed-info ((manifest-thunk) &body body)
+  `(let ((reg (fdefinition 'cl-repository-client/commands::pull-registry))
+         (man (fdefinition 'cl-repository-client/commands::pull-manifest)))
+     (unwind-protect
+          (progn
+            (setf (fdefinition 'cl-repository-client/commands::pull-registry)
+                  (lambda (&rest args) (declare (ignore args)) :registry)
+                  (fdefinition 'cl-repository-client/commands::pull-manifest)
+                  (lambda (&rest args) (declare (ignore args)) (funcall ,manifest-thunk)))
+            ,@body)
+       (setf (fdefinition 'cl-repository-client/commands::pull-registry) reg
+             (fdefinition 'cl-repository-client/commands::pull-manifest) man))))
+
+(deftest cmd-info-outcome
+  (let ((cl-oci/runtime:*quiet* t))
+    (with-stubbed-info ((lambda () (cl-oci/image-index::make-image-index :annotations (make-hash-table :test 'equal))))
+      (ok (eq :ok (cl-repository-client/commands:cmd-info "ghcr.io/x/y:1.0"))))
+    (with-stubbed-info ((lambda () (error 'not-found-error :status 404)))
+      (ok (eq :not-found (cl-repository-client/commands:cmd-info "ghcr.io/x/y:9.9.9"))))
+    (with-stubbed-info ((lambda () (error 'auth-error :status 401)))
+      (ok (eq :not-found (cl-repository-client/commands:cmd-info "ghcr.io/x/y:1.0"))
+          "ghcr answers 401 for a repo it lacks"))
+    (with-stubbed-info ((lambda () (error "network down")))
+      (ok (eq :failed (cl-repository-client/commands:cmd-info "ghcr.io/x/y:1.0"))))))
