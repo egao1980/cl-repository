@@ -25,9 +25,8 @@
       (setf (fdefinition 'cl-oci-client/http:http-exchange) old))))
 
 (deftest download-archive-checks-the-md5
-  "#258: the archive's MD5 from releases.txt is checked. MD5 is the
-   exporter's own dependency (ironclad/digest/md5); cl-oci and the client
-   load no ironclad."
+  "#258: the archive's MD5 from releases.txt is checked. MD5 comes from
+   crypto-protocol's built-in code; no cl-repository system loads ironclad."
   (let ((data nil) (bad nil))
     ;; outside OK: Rove handler-cases the form it checks
     (call-with-archive-server

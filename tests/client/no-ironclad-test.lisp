@@ -4,7 +4,8 @@
 
 ;;; The client computes its digests with crypto-protocol's built-in SHA-256
 ;;; and SHA-512 and loads no ironclad: not itself, not through an HTTP
-;;; backend. Only the QL exporter (MD5) depends on ironclad.
+;;; backend. No system of this repo depends on ironclad: the QL exporter's
+;;; MD5 is crypto-protocol's built-in one too (#394).
 
 (defun %spec-name (spec)
   "The system name in dependency SPEC, or NIL for a (:feature ...) that is off
@@ -42,6 +43,22 @@
     (ok (member "crypto-protocol" closure :test #'string=))
     (ok (member "dexador" closure :test #'string=) "dexador is in the closure")
     (ok (member "cl-cookie" closure :test #'string=) "cl-cookie is in the closure")
+    (ok (notany (lambda (n) (or (string= n "ironclad") (uiop:string-prefix-p "ironclad/" n)))
+                closure)
+        (format nil "no ironclad among ~d systems" (length closure)))))
+
+(defparameter +repo-systems+
+  '("cl-oci" "cl-oci-client" "cl-repository-client" "cl-repository-packager"
+    "cl-repository-ql-exporter" "cl-oci/tests" "cl-oci-client/tests"
+    "cl-repository-client/tests" "cl-repository-packager/tests"
+    "cl-repository-ql-exporter/tests" "cl-repository-integration-tests")
+  "Every system this repo defines (#394: the QL exporter too).")
+
+(deftest no-repo-system-depends-on-ironclad
+  (let ((closure (%closure +repo-systems+)))
+    (ok (member "cl-repository-ql-exporter/exporter" closure :test #'string=)
+        "the walk reaches the exporter's own files")
+    (ok (member "crypto-protocol" closure :test #'string=))
     (ok (notany (lambda (n) (or (string= n "ironclad") (uiop:string-prefix-p "ironclad/" n)))
                 closure)
         (format nil "no ironclad among ~d systems" (length closure)))))

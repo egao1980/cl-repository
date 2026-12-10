@@ -125,7 +125,7 @@ check "source-only index: no note" "r/yason@sha256:src|" \
   "$(pull_args r/yason:1 2>"${work}/err")|$(cat "${work}/err")"
 
 # --- qlfile_seeds: the client's bootstrap deps; rove and dev-only lines out ---
-printf '%s\n' 'ql yason' '# a comment' 'ql ironclad # dev-only: exporter MD5' \
+printf '%s\n' 'ql yason' '# a comment' 'github egao1980/cl-stack-pathlib # dev-only: tests' \
   'github egao1980/rove' 'github egao1980/crypto-protocol # SHA' 'ql yason' > "${work}/qlfile"
 check "qlfile seeds skip rove and dev-only" "yason crypto-protocol" \
   "$(qlfile_seeds "${work}/qlfile" | tr '\n' ' ' | sed 's/ $//')"
