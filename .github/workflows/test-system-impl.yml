@@ -222,15 +222,12 @@ jobs:
           version: ${{ inputs.client-version }}
           roswell-version: ${{ inputs.roswell-version }}
 
+      # Update errors retried, lists checked before the install.
       - name: System packages
         if: runner.os == 'Linux' && (inputs.lisp == 'ecl' || inputs.apt-packages != '')
-        env:
-          APT_PACKAGES: ${{ inputs.apt-packages }}
-        run: |
-          pkgs=($APT_PACKAGES)
-          [[ "$LISP_IMPL" == ecl ]] && pkgs+=(build-essential libffi-dev libgc-dev libgmp-dev)
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+        uses: egao1980/cl-repository/.github/actions/apt-install@agent/apt-retry-7c2e
+        with:
+          packages: ${{ inputs.apt-packages }} ${{ inputs.lisp == 'ecl' && 'build-essential libffi-dev libgc-dev libgmp-dev' || '' }}
 
       - uses: actions/setup-java@v4
         if: inputs.lisp == 'abcl-bin'
