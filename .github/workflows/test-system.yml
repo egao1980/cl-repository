@@ -217,7 +217,12 @@ jobs:
           fi
           case "$asset" in
             *.zip)
-              unzip -q -o "$dir/$asset" -d "$dir"
+              # Git Bash may lack unzip; Windows' tar (bsdtar) reads zip.
+              if command -v unzip >/dev/null 2>&1; then
+                unzip -q -o "$dir/$asset" -d "$dir"
+              else
+                "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$dir/$asset")" -C "$(cygpath -w "$dir")"
+              fi
               mv -f "$dir/cs-x86_64-pc-win32.exe" "$dir/cs.exe"
               dir_native="$(cygpath -w "$dir")" ;;
             *.gz)

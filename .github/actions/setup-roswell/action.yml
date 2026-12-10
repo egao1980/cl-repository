@@ -101,7 +101,13 @@ runs:
           file="roswell_${ROSWELL_VERSION}_amd64.zip"
           zip="$(fetch "https://github.com/roswell/roswell/releases/download/v${ROSWELL_VERSION}/${file}" "${file}")"
           rm -rf /c/roswell && mkdir -p /c/roswell
-          unzip -qo "${zip}" -d /c/roswell
+          # Git Bash on the runner image may lack unzip; Windows' own
+          # tar (bsdtar) reads zip archives.
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -qo "${zip}" -d /c/roswell
+          else
+            "${SYSTEMROOT}/System32/tar.exe" -xf "$(cygpath -w "${zip}")" -C "$(cygpath -w /c/roswell)"
+          fi
         fi
         # GITHUB_PATH entries reach native processes as written: a POSIX
         # /c/roswell/roswell is no directory to CreateProcess, so SBCL's
