@@ -324,7 +324,7 @@ with open(path, encoding="utf-8") as f:
     for raw in f:
         line, _, comment = raw.partition("#")
         line = line.strip()
-        # "ql ironclad # dev-only": for the repo tests and tools, not the client
+        # "github egao1980/cl-stack-pathlib # dev-only": for the repo tests and tools, not the client
         if not line or comment.strip().startswith("dev-only"):
             continue
         parts = line.split()

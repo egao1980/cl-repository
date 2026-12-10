@@ -3,7 +3,8 @@
   (:import-from :cl-oci-client/http #:http-exchange)
   (:import-from :babel #:string-to-octets)
   (:import-from :cl-oci/runtime #:*quiet* #:*dry-run* #:msg)
-  (:import-from :ironclad #:digest-sequence #:byte-array-to-hex-string)
+  (:import-from :crypto-protocol)
+  (:import-from :encoding-protocol)
   (:import-from :cl-oci-client/registry #:registry #:make-registry)
   (:import-from :cl-oci-client/push #:push-blob-check-and-push #:push-manifest)
   (:import-from :cl-oci/media-types #:+oci-image-manifest-v1+ #:+oci-image-index-v1+)
@@ -27,9 +28,11 @@
 (in-package :cl-repository-ql-exporter/exporter)
 
 (defun archive-md5-hex (octets)
-  "Lower-case hex MD5 of OCTETS, as releases.txt gives it (#258). MD5 is only
-   the exporter's: ironclad's MD5 subsystem; the client loads no ironclad."
-  (byte-array-to-hex-string (digest-sequence :md5 octets)))
+  "Lower-case hex MD5 of OCTETS, as releases.txt gives it (#258). MD5 comes
+   from crypto-protocol's built-in code (no backend needed, no ironclad)."
+  (string-downcase
+   (encoding-protocol:encode (crypto-protocol:digest octets :algorithm :md5 :backend nil)
+                             :encoding :base16)))
 
 (defun download-archive (url &key expected-md5)
   "Download a .tgz archive, return as octet vector.
