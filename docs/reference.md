@@ -217,7 +217,7 @@ cl-repo reads `.asd` files as data. A `#.` form is read past and never evaluated
 
 The registry defaults to `https://ghcr.io` / `egao1980/cl-systems`. Source-registry configuration files (`~/.config/common-lisp/source-registry.conf.d`) are not read. The `:tree` / `:directory` entries of a `CL_SOURCE_REGISTRY` you pass are kept, after the project, for sync, test and run alike.
 
-Every image cl-repo starts (the client, the test image, the Lisp of `cl-repo run`) compiles into one fasl root, `$XDG_CACHE_HOME/common-lisp/cl-repo/<impl>/`. On SBCL each compile there holds an exclusive lock on its fasl (`<fasl>.lock` beside it) and each load a shared one, so parallel runs do not delete each other's fasls mid-load.
+Every image cl-repo starts (the client, the test image, the Lisp of `cl-repo run`) compiles into one fasl root, `$XDG_CACHE_HOME/common-lisp/cl-repo/<impl>/`. On SBCL each compile there holds an exclusive lock on its fasl (`<fasl>.lock` beside it) and each load a shared one, so parallel runs do not delete each other's fasls mid-load. `<impl>` is UIOP's implementation identifier. On ECL a short hash of the build's library directory follows it (`ecl-26.5.5-unknown-macosx-arm64-3fb08e56`): an ECL fasl is linked against one libecl, so two ECL builds of one version (Homebrew, Roswell) must not share fasls (#408).
 
 ## Sync and the store
 

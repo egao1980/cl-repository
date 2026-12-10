@@ -84,7 +84,8 @@
    Checkout is added only after the client is loaded, then cleared so the
    next find-system re-reads the system under test."
   (let ((client (cl-repository-ci-lib:nonempty-env "CL_REPOSITORY_DEST")))
-    ;; cl-repo's fasl root (cl-repository#121), as roswell/cl-repo.ros sets it.
+    ;; cl-repo's fasl root (cl-repository#121), as roswell/cl-repo.ros sets it:
+    ;; one directory per Lisp build (#408).
     ;; A Quicklisp image keeps ASDF's default. docker/ci-base/install.sh bakes
     ;; the client's fasls with this same form.
     ;; A prebuilt client tree (cl-repo-bin) brings its fasls in _fasl/;
@@ -93,7 +94,8 @@
                     (cl-repository-ci-lib:client-fasl-translations client)
                     (unless (or (member :quicklisp *features*)
                                 (uiop:getenvp "ASDF_OUTPUT_TRANSLATIONS"))
-                      `((t (,(uiop:xdg-cache-home "common-lisp" "cl-repo" :implementation)
+                      `((t (,(uiop:xdg-cache-home "common-lisp" "cl-repo"
+                                                 (format nil "~a/" (cl-repository-ci-lib:fasl-key)))
                             :**/ :*.*.*)))))))
       (when entries
         (asdf:initialize-output-translations

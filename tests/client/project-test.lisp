@@ -903,7 +903,90 @@
   "#121: the child form prints and reads back with standard syntax."
   (let ((form (cl-repository-client/asdf-integration:output-translations-form)))
     (ok (equal form (with-standard-io-syntax
-                      (read-from-string (prin1-to-string form)))))))
+                      (read-from-string (prin1-to-string form)))))
+    (ok (search "fasl-key.lisp" (prin1-to-string form))
+        "#408: the child loads roswell/fasl-key.lisp for its own key")))
+
+(defun %fasl-key (identifier build)
+  "roswell/fasl-key.lisp's FASL-KEY for an injected IDENTIFIER and BUILD."
+  (cl-repository-client/asdf-integration:fasl-key) ; loads the file
+  (funcall (find-symbol "FASL-KEY" "CL-REPO-FASL-KEY") identifier build))
+
+(deftest issue-408-fasl-key-names-the-build
+  "cl-repository#408: Homebrew's and Roswell's ECL 26.5.5 had one fasl
+   directory, and one loaded the other's fasls (two libecl, abort in
+   GC_init). The key is the implementation identifier plus a hash of the
+   build: two builds of one version differ, one build keeps its key, and the
+   Lisp stays readable at the front."
+  (let* ((id "ecl-26.5.5-unknown-macosx-arm64")
+         (brew (%fasl-key id "/opt/homebrew/Cellar/ecl/26.5.5/lib/ecl-26.5.5/"))
+         (ros (%fasl-key id "/Users/u/.roswell/impls/arm64/darwin/ecl/26.5.5/lib/ecl-26.5.5/")))
+    (ok (string/= brew ros) (format nil "two builds, two keys (~a, ~a)" brew ros))
+    (ok (equal brew (%fasl-key id (copy-seq "/opt/homebrew/Cellar/ecl/26.5.5/lib/ecl-26.5.5/")))
+        "one build, one key")
+    (dolist (key (list brew ros))
+      (ok (and (= (length key) (+ (length id) 9))
+               (uiop:string-prefix-p (concatenate 'string id "-") key)
+               (every (lambda (c) (find c "0123456789abcdef")) (subseq key (1+ (length id)))))
+          (format nil "~a: the identifier, then 8 hex digits" key))))
+  (ok (equal "sbcl-2.6.11-macosx-arm64" (%fasl-key "sbcl-2.6.11-macosx-arm64" nil))
+      "no build identity: the identifier alone")
+  (let ((key (cl-repository-client/asdf-integration:fasl-key)))
+    (ok (equal key (cl-repository-client/asdf-integration:fasl-key)) "stable in one image")
+    #-ecl
+    (progn
+      (ok (equal key (uiop:implementation-identifier))
+          "SBCL, CCL, ABCL keep their old directory")
+      (ok (uiop:pathname-equal (funcall (find-symbol "FASL-ROOT" "CL-REPO-FASL-KEY"))
+                               (uiop:xdg-cache-home "common-lisp" "cl-repo" :implementation))
+          "the same fasl root as before"))
+    #+ecl
+    (ok (/= (length key) (length (uiop:implementation-identifier))) "ECL: build hash added")))
+
+(defun %ecl-fasl-root (program rest)
+  "(root library-directory): the fasl root an ECL started by PROGRAM REST
+   (as `cl-repo run` starts it) gives a file, and that ECL's library
+   directory. NIL when the probe printed nothing."
+  (let* ((out (%run-startup-probe
+               program
+               (append rest
+                       (list (if (equal program "ros") "-e" "-eval")
+                             "(progn (format t \"~&CLREPO-408 ~a|~a~%\" (namestring (asdf:apply-output-translations \"/x/y.lisp\")) (funcall (find-symbol \"GET-LIBRARY-PATHNAME\" \"SI\"))) (finish-output) (uiop:quit 0))"))))
+         (at (search "CLREPO-408 " out))
+         (line (and at (subseq out (+ at 11) (or (position #\Newline out :start at) (length out)))))
+         (bar (and line (position #\| line))))
+    (and bar (list (subseq line 0 bar) (subseq line (1+ bar))))))
+
+#-windows
+(deftest issue-408-two-ecl-builds-two-fasl-roots
+  "cl-repository#408, end to end: `cl-repo run -- ecl` (the ECL on PATH,
+   Homebrew here) and `cl-repo ros -L ecl` (Roswell's) put fasls under
+   their own <identifier>-<hash>/ directory. Skipped when neither is here."
+  (let* ((path-ecl (zerop (nth-value 2 (uiop:run-program '("sh" "-c" "command -v ecl")
+                                                         :output nil :error-output nil
+                                                         :ignore-error-status t))))
+         (probes (append (when path-ecl
+                           (list (cons "ecl" (%ecl-fasl-root "ecl" '()))))
+                         (when (%ros-has-impl-p "ecl")
+                           (list (cons "ros -L ecl" (%ecl-fasl-root "ros" '("-L" "ecl"))))))))
+    (if (null probes)
+        (skip "no ECL on PATH or in Roswell")
+        (progn
+          (loop for (label . probe) in probes
+                for root = (first probe)
+                for dir = (and root (search "/cl-repo/" root)
+                               (subseq root (+ (search "/cl-repo/" root) 9)))
+                for key = (and dir (subseq dir 0 (position #\/ dir)))
+                do (ok (and key (uiop:string-prefix-p "ecl-" key)
+                            (every (lambda (c) (find c "0123456789abcdef"))
+                                   (subseq key (max 0 (- (length key) 8)))))
+                       (format nil "~a: ecl-<…>-<build hash> (~a)" label root)))
+          (when (and (= 2 (length probes)) (every #'cdr probes))
+            (destructuring-bind ((root-a lib-a) (root-b lib-b)) (mapcar #'cdr probes)
+              (if (equal lib-a lib-b)
+                  (ok (equal root-a root-b) (format nil "one ECL build, one root (~a)" lib-a))
+                  (ok (string/= root-a root-b)
+                      (format nil "two ECL builds, two roots (~a, ~a)" root-a root-b)))))))))
 
 (defun %race-system (dir files)
   "Write DIR/cl-repo-race-162.asd, a serial system of FILES tiny files."

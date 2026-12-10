@@ -27,6 +27,7 @@
   (:import-from :cl-repository-client/qlot-integration
                 #:read-qlfile #:read-qlfile-lock #:qlot-entry-name #:qlot-entry-ref)
   (:import-from :cl-repository-client/client-tree #:release-directory-name)
+  (:import-from :cl-repository-client/asdf-integration #:fasl-key)
   (:import-from :cl-repository-client/digest-cache
                 #:*installed-digests* #:load-digest-cache #:save-digest-cache)
   (:import-from :cl-repository-client/project #:client-source-tree)
@@ -201,7 +202,7 @@
    elsewhere (ASDF_OUTPUT_TRANSLATIONS, a Quicklisp image) the fasls are
    not ours and NIL is returned."
   (let* ((root (%fasl-root))
-         (own (merge-pathnames (format nil "~a/" (uiop:implementation-identifier)) root))
+         (own (merge-pathnames (format nil "~a/" (fasl-key)) root))
          (mapped (ignore-errors (asdf:apply-output-translations
                                  (or (uiop:truename* dir)
                                      (uiop:ensure-directory-pathname dir)))))

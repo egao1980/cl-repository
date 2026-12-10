@@ -125,7 +125,8 @@ fi
 # cl-repo's fasl root (cl-repository#121): roswell/cl-repo.ros and the ci
 # action's run.lisp put the client's fasls under
 # ${XDG_CACHE_HOME}/common-lisp/cl-repo/<impl>/ unless Quicklisp is loaded.
-# Bake with the same form, so jobs find them. dep-cache caches
+# Bake with the same form, so jobs find them. This image is SBCL, whose
+# <key> is the implementation identifier (roswell/fasl-key.lisp, #408). dep-cache caches
 # ${XDG_CACHE_HOME}/common-lisp, which holds both roots.
 fasl_root_form='(unless (or (member :quicklisp *features*) (uiop:getenvp "ASDF_OUTPUT_TRANSLATIONS")) (asdf:initialize-output-translations (list :output-translations (list t (list (uiop:xdg-cache-home "common-lisp" "cl-repo" :implementation) :**/ :*.*.*)) :inherit-configuration)))'
 
