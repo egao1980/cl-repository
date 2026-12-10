@@ -13,6 +13,8 @@
 # uv ("true": uv on PATH for tests that run Python reference tools),
 # coursier ("true": coursier's native launcher on PATH as cs, no JVM),
 # maven ("true": mvn on PATH; JDK 21 + Maven installed only where mvn is missing),
+# env (NAME=VALUE lines exported to every later step, e.g. a matrix
+# value the tests read: `env: PY=${{ matrix.python }}`),
 # client-tree (accept | install | error, default accept: a cl-repo.lock
 # :client-tree entry at another version than the runner's client, #375).
 # Optional secret: registry-token (a read:packages token for private GHCR
@@ -107,6 +109,13 @@ on:
         required: false
         type: string
         default: "false"
+      env:
+        description: >-
+          Newline-separated NAME=VALUE lines exported (GITHUB_ENV) to install
+          and test, e.g. a caller matrix value the tests read. Empty: none.
+        required: false
+        type: string
+        default: ""
       dep-cache:
         description: >-
           Cache installed systems + fasls between runs (cl-repository#136; a
@@ -185,6 +194,24 @@ jobs:
           git config --global core.eol lf
 
       - uses: actions/checkout@v5
+
+      - name: Export caller env
+        if: inputs.env != ''
+        env:
+          CALLER_ENV: ${{ inputs.env }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%$'\r'}"
+            [ -z "$line" ] && continue
+            case "$line" in *=*) ;; *) echo "::error::env line has no '=': $line"; exit 1 ;; esac
+            name="${line%%=*}"
+            case "$name" in
+              ''|[0-9]*|*[!A-Za-z0-9_]*) echo "::error::bad env name: $name"; exit 1 ;;
+            esac
+            printf '%s\n' "$line" >> "$GITHUB_ENV"
+            echo "$name exported"
+          done <<< "$CALLER_ENV"
 
       - uses: astral-sh/setup-uv@v10.4.2
         if: inputs.uv == 'true'

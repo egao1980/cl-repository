@@ -117,6 +117,21 @@ The workflow runs `cl-repo sync` and `cl-repo test`. Do not copy `ci-install.lis
 
 Tests that compare with a Python reference (`uv run --with psutil …`) need uv on the runner: `with: { uv: "true" }`. Tests that resolve Maven artifacts with coursier: `with: { coursier: "true" }` (native `cs`, no JVM). Tests that run Maven: `with: { maven: "true" }` (where `mvn` is missing, as in the Linux container, Temurin 21 and a pinned Maven are installed).
 
+Environment for the tests, e.g. one leg per matrix value:
+
+```yaml
+jobs:
+  versions:
+    strategy:
+      matrix:
+        python: ["3.13", "3.14"]
+    uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+    with:
+      os-json: '["ubuntu-latest"]'
+      env: |
+        MY_TEST_PYTHON=${{ matrix.python }}
+```
+
 ### Private packages
 
 `cl-repo` pulls anonymously unless it finds credentials: `CL_REPO_REGISTRY_TOKEN`, then `GITHUB_TOKEN` in GitHub Actions, then `docker login`'s `config.json`. `cl-repo publish` pushes with the same credentials.

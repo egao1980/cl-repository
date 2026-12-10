@@ -117,6 +117,21 @@ jobs:
 
 Python の参照実装と比べるテスト（`uv run --with psutil …`）にはランナー上の uv が必要です: `with: { uv: "true" }`。 coursier で Maven アーティファクトを解決するテストには `with: { coursier: "true" }`（ネイティブの `cs`、JVM 不要）。 Maven を実行するテストには `with: { maven: "true" }`（Linux コンテナのように `mvn` がない環境では Temurin 21 と固定バージョンの Maven を導入）。
 
+テスト用の環境変数（例: マトリクスの値ごとに 1 ジョブ）:
+
+```yaml
+jobs:
+  versions:
+    strategy:
+      matrix:
+        python: ["3.13", "3.14"]
+    uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+    with:
+      os-json: '["ubuntu-latest"]'
+      env: |
+        MY_TEST_PYTHON=${{ matrix.python }}
+```
+
 ### プライベートパッケージ
 
 `cl-repo` は認証情報が見つからない限り匿名で pull します。順番は `CL_REPO_REGISTRY_TOKEN`、GitHub Actions の `GITHUB_TOKEN`、`docker login` の `config.json` です。`cl-repo publish` も同じ認証情報で push します。
