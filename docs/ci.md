@@ -63,7 +63,22 @@ jobs:
     uses: egao1980/cl-repository/.github/workflows/test-system-impl.yml@main
     with:
       lisp: ecl            # or ccl-bin / abcl-bin (JNA wired for CFFI)
+      uv: "true"           # optional: uv on PATH
+      env: |               # optional: NAME=VALUE lines for install and test
+        UV_PYTHON_PREFERENCE=only-managed
 ```
+
+It takes the same `uv`, `coursier`, `maven` and `env` inputs as `test-system.yml`, with the same defaults, plus `working-directory` for a project in a subdirectory. There is no OS matrix: one job per call, on `runs-on` (default `ubuntu-latest`). macOS is not routed to the self-hosted Mac: pass its label (`cl-fallback`) in `runs-on`.
+
+Where it runs:
+
+| `lisp:` | `ubuntu-latest` | self-hosted macOS | `macos-latest` | `windows-latest` |
+|---|---|---|---|---|
+| `ecl` | Yes, used in CI. Build deps from apt; ECL built from source once (~6 min), cached | Only when ECL is already installed there | Untested: no build-deps step | Untested: Roswell builds ECL with configure/make |
+| `ccl-bin` | Yes, used in CI | Only when CCL is already installed there | Untested | Untested |
+| `abcl-bin` | Yes, used in CI. JDK 21, JNA jars cached | Only when ABCL is already installed there | Untested | Untested: the JNA `CLASSPATH` is joined with `:`; Windows needs `;` |
+
+On a self-hosted runner the workflow never installs a Lisp: its `~/.roswell` is shared with other jobs (#314). It runs the installed one with `ros -L`.
 
 ## Composing your own job
 

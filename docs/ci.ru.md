@@ -63,7 +63,22 @@ jobs:
     uses: egao1980/cl-repository/.github/workflows/test-system-impl.yml@main
     with:
       lisp: ecl            # или ccl-bin / abcl-bin (JNA для CFFI подключён)
+      uv: "true"           # по желанию: uv в PATH
+      env: |               # по желанию: строки NAME=VALUE для install и test
+        UV_PYTHON_PREFERENCE=only-managed
 ```
+
+Входы `uv`, `coursier`, `maven` и `env` те же, что у `test-system.yml`, с теми же значениями по умолчанию; плюс `working-directory` для проекта в подкаталоге. Матрицы ОС нет: один job на вызов, на `runs-on` (по умолчанию `ubuntu-latest`). macOS не направляется на self-hosted Mac сам: передайте его метку (`cl-fallback`) в `runs-on`.
+
+Где работает:
+
+| `lisp:` | `ubuntu-latest` | self-hosted macOS | `macos-latest` | `windows-latest` |
+|---|---|---|---|---|
+| `ecl` | Да, используется в CI. Зависимости сборки из apt; ECL собирается из исходников один раз (~6 мин), кэшируется | Только если ECL там уже установлен | Не проверено: нет шага с зависимостями сборки | Не проверено: Roswell собирает ECL через configure/make |
+| `ccl-bin` | Да, используется в CI | Только если CCL там уже установлен | Не проверено | Не проверено |
+| `abcl-bin` | Да, используется в CI. JDK 21, jar-файлы JNA кэшируются | Только если ABCL там уже установлен | Не проверено | Не проверено: `CLASSPATH` для JNA собирается через `:`, а Windows нужен `;` |
+
+На self-hosted раннере workflow никогда не ставит Lisp: его `~/.roswell` общий с другими job (#314). Он запускает установленный через `ros -L`.
 
 ## Свой job по шагам
 

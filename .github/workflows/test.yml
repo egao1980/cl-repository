@@ -975,3 +975,18 @@ jobs:
           fi
           grep -q "the test image exited before the test-op finished" "$RUNNER_TEMP/abcl-exit.log" \
             || { tail -20 "$RUNNER_TEMP/abcl-exit.log"; echo "::error::no early-exit message"; exit 1; }
+
+  # cl-repository#401: this checkout's test-system-impl.yml on ECL with uv
+  # and an env line. The fixture's test-op fails unless uv runs and
+  # CI_401_PROBE reaches the test. ECL is built once (~6 min) and cached.
+  impl-uv-env:
+    uses: ./.github/workflows/test-system-impl.yml
+    permissions:
+      contents: read
+      packages: read
+    with:
+      lisp: ecl
+      uv: "true"
+      env: CI_401_PROBE=set by env input
+      working-directory: tests/fixtures/ci-401-demo
+      timeout-minutes: 45

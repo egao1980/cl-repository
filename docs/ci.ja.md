@@ -62,7 +62,22 @@ jobs:
     uses: egao1980/cl-repository/.github/workflows/test-system-impl.yml@main
     with:
       lisp: ecl            # または ccl-bin / abcl-bin（CFFI 用に JNA を接続済み）
+      uv: "true"           # 任意: uv を PATH に置く
+      env: |               # 任意: install と test に渡す NAME=VALUE 行
+        UV_PYTHON_PREFERENCE=only-managed
 ```
+
+`uv`、`coursier`、`maven`、`env` の入力は `test-system.yml` と同じで、既定値も同じです。加えて、サブディレクトリのプロジェクト用に `working-directory` があります。OS マトリクスはありません。1 回の呼び出しで 1 ジョブ、`runs-on`（既定 `ubuntu-latest`）で動きます。macOS は self-hosted Mac に自動では振り分けられません。そのラベル（`cl-fallback`）を `runs-on` に渡してください。
+
+動く場所:
+
+| `lisp:` | `ubuntu-latest` | self-hosted macOS | `macos-latest` | `windows-latest` |
+|---|---|---|---|---|
+| `ecl` | はい、CI で使用中。ビルド依存は apt から。ECL はソースから一度ビルド（約 6 分）してキャッシュ | ECL がそこに既にインストール済みの場合のみ | 未検証: ビルド依存のステップがない | 未検証: Roswell は configure/make で ECL をビルドする |
+| `ccl-bin` | はい、CI で使用中 | CCL がそこに既にインストール済みの場合のみ | 未検証 | 未検証 |
+| `abcl-bin` | はい、CI で使用中。JDK 21、JNA の jar をキャッシュ | ABCL がそこに既にインストール済みの場合のみ | 未検証 | 未検証: JNA の `CLASSPATH` は `:` で連結されるが、Windows では `;` が必要 |
+
+self-hosted ランナーでは workflow は Lisp をインストールしません。その `~/.roswell` は他のジョブと共有されています（#314）。インストール済みのものを `ros -L` で動かします。
 
 ## 自分でジョブを組む
 
