@@ -225,7 +225,7 @@ jobs:
       # Update errors retried, lists checked before the install.
       - name: System packages
         if: runner.os == 'Linux' && (inputs.lisp == 'ecl' || inputs.apt-packages != '')
-        uses: egao1980/cl-repository/.github/actions/apt-install@agent/apt-retry-7c2e
+        uses: egao1980/cl-repository/.github/actions/apt-install@main
         with:
           packages: ${{ inputs.apt-packages }} ${{ inputs.lisp == 'ecl' && 'build-essential libffi-dev libgc-dev libgmp-dev' || '' }}
 
