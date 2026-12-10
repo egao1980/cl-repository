@@ -35,6 +35,7 @@
            #:publish-version-mismatch
            #:stage-line
            #:log-stage
+           #:fasl-key
            #:client-fasl-directory
            #:client-fasl-translations
            #:call-keeping-loaded-systems
@@ -353,14 +354,35 @@
 (defun hook-file (phase)
   (merge-pathnames (format nil "~a.lisp" phase) (hooks-directory)))
 
+;;; The directory name of this Lisp build in a fasl root (cl-repository#408):
+;;; roswell/fasl-key.lisp of the repository this action comes from, the
+;;; same file cl-repo.ros loads. The implementation identifier without it.
+
+(defvar *fasl-key-file*
+  (let ((dir (and *load-truename* (uiop:pathname-directory-pathname *load-truename*))))
+    (when dir
+      (dotimes (i 3) (setf dir (uiop:pathname-parent-directory-pathname dir)))
+      (merge-pathnames "roswell/fasl-key.lisp" dir)))
+  "roswell/fasl-key.lisp three directories above this file (.github/actions/ci/).")
+
+(defun fasl-key ()
+  "This Lisp build's directory name in a fasl root: ecl-26.5.5-unknown-macosx-arm64-3fb08e56,
+   sbcl-2.6.11-macosx-arm64."
+  (unless (find-package "CL-REPO-FASL-KEY")
+    (when (and *fasl-key-file* (probe-file *fasl-key-file*))
+      (load *fasl-key-file* :verbose nil :print nil)))
+  (if (find-package "CL-REPO-FASL-KEY")
+      (funcall (find-symbol "FASL-KEY" "CL-REPO-FASL-KEY"))
+      (uiop:implementation-identifier)))
+
 ;;; Prebuilt client trees (cl-repo-bin, setup-client). The tree carries its
-;;; compiled fasls in _fasl/<implementation-identifier>/, beside the sources,
+;;; compiled fasls in _fasl/<fasl-key>/, beside the sources,
 ;;; with the mtimes they were built with. The translation below maps the tree
-;;; there wherever it was extracted, so a Lisp of the same identifier loads
+;;; there wherever it was extracted, so a Lisp of the same build loads
 ;;; them as they are and any other Lisp compiles into its own subdirectory.
 
 (defun client-fasl-directory (client-dir)
-  "The _fasl/<implementation-identifier>/ directory of the client tree
+  "The _fasl/<fasl-key>/ directory of the client tree
    CLIENT-DIR, or NIL when CLIENT-DIR is empty or has no _fasl/ (a tree
    pulled from source). CLIENT-DIR is taken by its truename: the registry
    finds the tree's systems by their truenames (/private/var for /var on
@@ -369,7 +391,7 @@
     (let ((fasl (uiop:directory-exists-p
                  (merge-pathnames "_fasl/" (uiop:ensure-directory-pathname client-dir)))))
       (when fasl
-        (merge-pathnames (format nil "~a/" (uiop:implementation-identifier))
+        (merge-pathnames (format nil "~a/" (fasl-key))
                          (uiop:ensure-directory-pathname (truename fasl)))))))
 
 (defun client-fasl-translations (client-dir)

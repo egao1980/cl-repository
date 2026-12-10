@@ -3,7 +3,7 @@
 ;;;; Loaded as source, once ASDF is loaded, into every image cl-repo starts:
 ;;;; the client (cl-repo.ros), the fresh image of `cl-repo test` and the Lisp
 ;;;; of `cl-repo run` / `cl-repo ros`. They share one fasl root,
-;;;; <XDG_CACHE_HOME>/common-lisp/cl-repo/<impl>/, and two of them compiling
+;;;; <XDG_CACHE_HOME>/common-lisp/cl-repo/<key>/ (fasl-key.lisp), and two of them compiling
 ;;;; the same file there killed each other's load (cl-repository#162). UIOP's
 ;;;; COMPILE-FILE* deletes the fasl, renames its staging file over it, then
 ;;;; takes its TRUENAME, and ASDF loads it. Another image's delete lands in

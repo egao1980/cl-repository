@@ -24,6 +24,7 @@
            #:*locked-versions*
            #:load-system-init-files
            #:output-translations-form
+           #:fasl-key
            #:fasl-lock-form
            #:quiet-deps-form))
 (in-package :cl-repository-client/asdf-integration)
@@ -41,23 +42,51 @@
                                          (uiop:ensure-directory-pathname directory))))
              (rest parameter))))
 
+(defun fasl-key-source ()
+  "roswell/fasl-key.lisp of the cl-repository-client this image runs, or NIL."
+  (let ((system (asdf:registered-system "cl-repository-client")))
+    (and system
+         (asdf:system-source-directory system)
+         (probe-file (merge-pathnames "roswell/fasl-key.lisp"
+                                      (asdf:system-source-directory system))))))
+
+(defun fasl-key ()
+  "This Lisp build's directory name in cl-repo's fasl root (#408):
+   roswell/fasl-key.lisp's FASL-KEY, loaded when cl-repo.ros has not. The
+   implementation identifier when this client has no such file."
+  (unless (find-package "CL-REPO-FASL-KEY")
+    (let ((file (fasl-key-source)))
+      (when file
+        (load file :verbose nil :print nil))))
+  (if (find-package "CL-REPO-FASL-KEY")
+      (funcall (find-symbol "FASL-KEY" "CL-REPO-FASL-KEY"))
+      (uiop:implementation-identifier)))
+
 (defun output-translations-form ()
   "A form, readable before ASDF or UIOP is loaded (it names them only through
    FIND-SYMBOL), that gives the image cl-repo's own fasl root:
-   <XDG_CACHE_HOME>/common-lisp/cl-repo/<implementation>/. cl-repo images
+   <XDG_CACHE_HOME>/common-lisp/cl-repo/<key>/. cl-repo images
    run without Quicklisp; fasls compiled where Quicklisp was loaded
    (#+quicklisp code, rove) broke them through the shared ~/.cache/common-lisp
-   (#121). An image that has Quicklisp, or that ASDF_OUTPUT_TRANSLATIONS
+   (#121). <key> names the image's Lisp build: the form loads
+   roswell/fasl-key.lisp, so a child Lisp other than this one computes its
+   own (#408). An image that has Quicklisp, or that ASDF_OUTPUT_TRANSLATIONS
    configures, keeps ASDF's default. roswell/cl-repo.ros and the ci action's
-   run.lisp inline the same form for the client image."
-  '(unless (or (member :quicklisp *features*)
-               (funcall (find-symbol "GETENVP" "UIOP") "ASDF_OUTPUT_TRANSLATIONS"))
-     (funcall (find-symbol "INITIALIZE-OUTPUT-TRANSLATIONS" "ASDF")
-              (list :output-translations
-                    (list t (list (funcall (find-symbol "XDG-CACHE-HOME" "UIOP")
-                                           "common-lisp" "cl-repo" :implementation)
-                                  :**/ :*.*.*))
-                    :inherit-configuration))))
+   run.lisp do the same for the client image."
+  (let ((file (fasl-key-source)))
+    `(unless (or (member :quicklisp *features*)
+                 (funcall (find-symbol "GETENVP" "UIOP") "ASDF_OUTPUT_TRANSLATIONS"))
+       ,@(when file
+           `((unless (find-package "CL-REPO-FASL-KEY")
+               (load ,(namestring file) :verbose nil :print nil))))
+       (funcall (find-symbol "INITIALIZE-OUTPUT-TRANSLATIONS" "ASDF")
+                (list :output-translations
+                      (list t (list ,(if file
+                                         '(funcall (find-symbol "FASL-ROOT" "CL-REPO-FASL-KEY"))
+                                         '(funcall (find-symbol "XDG-CACHE-HOME" "UIOP")
+                                           "common-lisp" "cl-repo" :implementation))
+                                    :**/ :*.*.*))
+                      :inherit-configuration)))))
 
 (defun fasl-lock-source ()
   "roswell/fasl-lock.lisp of the cl-repository-client this image runs, or NIL.

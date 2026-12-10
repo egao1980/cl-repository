@@ -155,7 +155,7 @@
     (let* ((old (%install root "foo" "0.1.0"))
            (new (%install root "foo" "0.2.0"))
            (var (find-symbol "*OUTPUT-TRANSLATIONS*" "ASDF/OUTPUT-TRANSLATIONS"))
-           (impl (merge-pathnames (format nil "fasl/~a/" (uiop:implementation-identifier)) root))
+           (impl (merge-pathnames (format nil "fasl/~a/" (cl-repository-client/asdf-integration:fasl-key)) root))
            (other (merge-pathnames "fasl/other-lisp/" root)))
       ;; This image's own translations come back when the binding ends.
       (progv (list var) (list (symbol-value var))

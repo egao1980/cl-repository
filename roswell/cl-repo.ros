@@ -79,15 +79,22 @@ exec ros +Q -- $0 "$@"
                          dest :keep (list client)))
             (error (e)
               (format *error-output* "~&cl-repo: newest releases of ~A not preferred: ~A~%" dest e)))))
-      ;; cl-repo's own fasl root, <XDG_CACHE_HOME>/common-lisp/cl-repo/<impl>/:
+      ;; cl-repo's own fasl root, <XDG_CACHE_HOME>/common-lisp/cl-repo/<key>/:
       ;; fasls a Quicklisp image compiled (#+quicklisp code) broke cl-repo
-      ;; images through the shared cache (#121). Same form as
+      ;; images through the shared cache (#121). <key> names the Lisp build
+      ;; (fasl-key.lisp beside this script, #408). Same form as
       ;; cl-repository-client/asdf-integration:output-translations-form.
       (unless (or (member :quicklisp *features*)
                   (uiop:getenvp "ASDF_OUTPUT_TRANSLATIONS"))
+        (let ((key (and *load-pathname* (merge-pathnames "fasl-key.lisp" *load-pathname*))))
+          (when (and key (probe-file key))
+            (load key :verbose nil :print nil)))
         (asdf:initialize-output-translations
          `(:output-translations
-           (t (,(uiop:xdg-cache-home "common-lisp" "cl-repo" :implementation) :**/ :*.*.*))
+           (t (,(if (find-package "CL-REPO-FASL-KEY")
+                    (funcall (find-symbol "FASL-ROOT" "CL-REPO-FASL-KEY"))
+                    (uiop:xdg-cache-home "common-lisp" "cl-repo" :implementation))
+               :**/ :*.*.*))
            :inherit-configuration)))
       ;; A lock per fasl in that root, so parallel cl-repo images do not
       ;; delete each other's fasls mid-load (#162). The file beside this

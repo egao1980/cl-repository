@@ -217,7 +217,7 @@ cl-repo は `.asd` をデータとして読みます。`#.` フォームは読�
 
 既定のレジストリは `https://ghcr.io` / `egao1980/cl-systems` です。source-registry の設定ファイル（`~/.config/common-lisp/source-registry.conf.d`）は読みません。渡された `CL_SOURCE_REGISTRY` の `:tree` / `:directory` は、プロジェクトの後ろに置いて sync・test・run で同じく使います。
 
-cl-repo が起動するイメージ（クライアント、テストイメージ、`cl-repo run` の Lisp）はすべて 1 つの fasl ルート `$XDG_CACHE_HOME/common-lisp/cl-repo/<impl>/` にコンパイルする。SBCL では、そこでのコンパイルは fasl ごとの排他ロック（fasl の隣の `<fasl>.lock`）を、ロードは共有ロックを持つので、並行実行が互いの fasl をロード中に消すことはない。
+cl-repo が起動するイメージ（クライアント、テストイメージ、`cl-repo run` の Lisp）はすべて 1 つの fasl ルート `$XDG_CACHE_HOME/common-lisp/cl-repo/<impl>/` にコンパイルする。SBCL では、そこでのコンパイルは fasl ごとの排他ロック（fasl の隣の `<fasl>.lock`）を、ロードは共有ロックを持つので、並行実行が互いの fasl をロード中に消すことはない。 `<impl>` は UIOP の implementation identifier。ECL ではその後にビルドのライブラリディレクトリの短いハッシュが付く（`ecl-26.5.5-unknown-macosx-arm64-3fb08e56`）。ECL の fasl は特定の libecl にリンクされるので、同じバージョンの 2 つの ECL ビルド（Homebrew、Roswell）は fasl を共有してはいけない（#408）。
 
 ## sync とストア
 
