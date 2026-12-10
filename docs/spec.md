@@ -454,7 +454,7 @@ the bundled library at ASDF load (Post-Install, [native deps](requirements/nativ
 
 ### Consumer CI (`:ci`)
 
-Canned GitHub Actions (`ci` / `test-system.yml` / `publish-source.yml`) read the checkout `.asd`. Honest `:depends-on` plus `system/tests` is enough. Optional extras that are **not** in the asd:
+Canned GitHub Actions (`ci` / `test-system.yml` / `publish-source.yml`) read the checkout `.asd`. Honest `:depends-on` plus `system/tests` is enough. Systems the primary's `test-op` names in `:in-order-to` (`(test-op (load-op "foo/async/tests"))` or `(test-op (test-op "foo/test"))`) are walked too, with their dependencies. Optional extras that are **not** in the asd:
 
 ```lisp
 :properties

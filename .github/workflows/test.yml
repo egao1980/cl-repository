@@ -797,6 +797,54 @@ jobs:
               || { echo "an early exit 0 passed in the fresh image (outcome ${IMAGE})"; exit 1; }
           fi
 
+      # cl-repository#398: a test system the primary reaches only through
+      # :in-order-to (test-op (load-op …)) gets its dependencies installed.
+      # The ci action names the system, so the walk must follow the test-op.
+      - name: Make a project whose test-op loads another system
+        shell: bash
+        run: |
+          mkdir -p ci-398-demo
+          printf '%s\n' \
+            '(defsystem "ci-398-demo" :version "0.0.1"' \
+            '  :in-order-to ((test-op (load-op "ci-398-demo/async/tests"))))' \
+            '(defsystem "ci-398-demo/async/tests" :depends-on ("parse-number"))' \
+            > ci-398-demo/ci-398-demo.asd
+
+      - name: ci phase install (test-op loads another system)
+        id: install-398
+        continue-on-error: true
+        uses: ./.github/actions/ci
+        with:
+          phase: install
+          working-directory: ci-398-demo
+
+      - name: ci phase test (test-op loads another system)
+        id: test-398
+        continue-on-error: true
+        uses: ./.github/actions/ci
+        with:
+          phase: test
+          working-directory: ci-398-demo
+
+      - name: The loaded system's dependency was installed and locked
+        shell: bash
+        env:
+          INSTALL: ${{ steps.install-398.outcome }}
+          TEST: ${{ steps.test-398.outcome }}
+        run: |
+          # CI loads the published client: only one with the fix follows it.
+          has=$(ros -e '(asdf:initialize-source-registry (list :source-registry (list :tree (uiop:ensure-directory-pathname (uiop:getenv "CL_REPOSITORY_DEST"))) :ignore-inherited-configuration))' \
+                    -e '(asdf:load-system "cl-repository-client")' \
+                    -e '(format t "~&fix=~a~%" (if (find-symbol "IN-ORDER-TO-SYSTEM-NAME" "CL-REPOSITORY-CLIENT/QUICKLOAD") "yes" "no"))' -q \
+                | tr -d '\r' | sed -n 's/^fix=//p' | tail -1)
+          locked=no
+          grep -q '"parse-number"' ci-398-demo/cl-repo.lock 2>/dev/null && locked=yes
+          echo "client ${CL_REPOSITORY_CLIENT_VERSION} has the #398 fix: ${has}; install ${INSTALL}, test ${TEST}, parse-number locked: ${locked}"
+          if [[ "${has}" == yes ]]; then
+            [[ "${INSTALL}" == success && "${TEST}" == success && "${locked}" == yes ]] \
+              || { echo "::error::cl-repository#398: the test-op's loaded system was not walked"; exit 1; }
+          fi
+
       - name: Save dependency cache
         if: always() && steps.install.outcome == 'success'
         uses: ./.github/actions/dep-cache

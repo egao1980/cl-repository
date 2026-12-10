@@ -29,7 +29,7 @@
 
 ## CI потребителя (`:ci`)
 
-`:properties (:cl-repo (:ci …))` в `.asd` — доп. поля для canned GH Action (`ci` / `test-system.yml`). `auto-package-spec` их игнорирует. Не копируйте `ci-install.lisp` по репозиториям.
+`:properties (:cl-repo (:ci …))` в `.asd` — доп. поля для canned GH Action (`ci` / `test-system.yml`). `auto-package-spec` их игнорирует. Не копируйте `ci-install.lisp` по репозиториям. Системы, которые `test-op` основной системы называет в `:in-order-to` (`(test-op (load-op "foo/async/tests"))` или `(test-op (test-op "foo/test"))`), тоже обходятся вместе с их зависимостями.
 
 ## Slash-имена (`foo/bar`)
 

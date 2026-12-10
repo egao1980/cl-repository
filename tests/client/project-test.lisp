@@ -666,6 +666,51 @@
         (asdf:clear-system name))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
+(deftest issue-398-a-named-system-walks-what-its-test-op-loads
+  "cl-repository#398: the CI install names the system (`:system`), a local
+   `cl-repo test` does not. The test systems the primary's test-op loads or
+   runs only through :in-order-to, and their dependencies, are in both walks."
+  (let* ((stamp (format nil "~(~36r~)" (random (expt 36 8))))
+         (main (format nil "cl-repo-398-~a" stamp))
+         (dep-a (format nil "cl-repo-398-dep-a-~a" stamp))
+         (dep-b (format nil "cl-repo-398-dep-b-~a" stamp))
+         (dir (uiop:ensure-directory-pathname
+               (merge-pathnames (format nil "~a/" main) (uiop:temporary-directory))))
+         (systems (mapcar (lambda (s) (format nil "~a~a" main s))
+                          '("" "/tests" "/async" "/async/tests" "/more" "/final"))))
+    (ensure-directories-exist dir)
+    (with-open-file (out (merge-pathnames (format nil "~a.asd" main) dir) :direction :output)
+      (destructuring-bind (m tests async async-tests more final) systems
+        (format out "(defsystem ~s :in-order-to ((test-op (load-op ~s ~s) (test-op ~s))))~%"
+                m tests async-tests more)
+        (format out "(defsystem ~s :depends-on (~s))~%" tests m)
+        (format out "(defsystem ~s :depends-on (~s))~%" async dep-a)
+        (format out "(defsystem ~s :depends-on (~s))~%" async-tests async)
+        (format out "(defsystem ~s :in-order-to ((test-op (load-op ~s))))~%" more final)
+        (format out "(defsystem ~s :depends-on (~s))~%" final dep-b)))
+    (push dir asdf:*central-registry*)
+    (unwind-protect
+         (multiple-value-bind (closure missing whole-missing)
+             (let ((*standard-output* (make-broadcast-stream)))
+               (multiple-value-bind (closure missing)
+                   (cl-repository-client/project::project-closure dir main nil)
+                 (values closure missing
+                         (nth-value 1 (cl-repository-client/project::project-closure
+                                       dir nil nil)))))
+           (ok (member (fourth systems) closure :test #'string=)
+               "the system the test-op loads is walked")
+           (ok (member (sixth systems) closure :test #'string=)
+               "and the one a delegated test-op loads")
+           (ok (subsetp (list dep-a dep-b) missing :test #'string=)
+               "their dependencies are found missing")
+           (ok (equal (sort (copy-list missing) #'string<)
+                      (sort (copy-list whole-missing) #'string<))
+               "the named system misses what the whole-project walk misses"))
+      (setf asdf:*central-registry* (remove dir asdf:*central-registry*))
+      (dolist (name systems)
+        (asdf:clear-system name))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
 (deftest reload-safety-of-loaded-systems
   (ok (not (cl-repository-client/project:reload-safe-system-p "cl+ssl"))
       "cl+ssl is listed: it opens cl-stack-ssl's libcrypto")

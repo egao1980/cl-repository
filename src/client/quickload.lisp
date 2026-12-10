@@ -828,24 +828,40 @@
                       collect (cons k (gethash k mins)))
               (loop for k being the hash-key of seen collect k)))))
 
+(defun in-order-to-system-name (spec)
+  "The system name an :in-order-to dependency SPEC names: a string or symbol,
+   or (:version NAME ...). NIL for other forms (:feature, components)."
+  (cond ((or (stringp spec) (and spec (symbolp spec)))
+         (string-downcase (asdf:coerce-name spec)))
+        ((and (consp spec) (eq (car spec) :version) (cadr spec))
+         (in-order-to-system-name (cadr spec)))))
+
 (defun test-op-delegates (system-name)
-  "Systems SYSTEM-NAME's TEST-OP runs through :in-order-to, transitively among
-   findable systems (\"http2\" → \"http2/test\"): the test system need not be
-   called <name>/tests."
-  (let ((seen '()) (queue (list (string-downcase system-name))))
+  "Systems SYSTEM-NAME's TEST-OP needs through :in-order-to, transitively
+   among findable systems: the ones it runs (test-op \"http2/test\") and the
+   ones it loads ((test-op (load-op \"foo/tests\" \"foo/async/tests\")),
+   #398). The test systems need not be called <name>/tests. Only a delegated
+   TEST-OP is followed further: a loaded system's own :depends-on is the
+   walk's."
+  (let* ((start (string-downcase system-name))
+         (seen '())
+         (expanded (list start))
+         (queue (list start)))
     (loop while queue
           do (let ((sys (asdf:find-system (pop queue) nil)))
                (when sys
                  (loop for (op . deps) in (asdf/component:component-in-order-to sys)
                        when (string= (symbol-name op) "TEST-OP")
                          do (loop for (dep-op . comps) in deps
-                                  when (string= (symbol-name dep-op) "TEST-OP")
-                                    do (dolist (c comps)
-                                         (when (stringp c)
-                                           (let ((n (string-downcase c)))
-                                             (unless (member n seen :test #'string=)
-                                               (push n seen)
-                                               (push n queue))))))))))
+                                  for test-p = (string= (symbol-name dep-op) "TEST-OP")
+                                  do (dolist (c comps)
+                                       (let ((n (in-order-to-system-name c)))
+                                         (when (and n (string/= n start))
+                                           (pushnew n seen :test #'string=)
+                                           (when (and test-p
+                                                      (not (member n expanded :test #'string=)))
+                                             (push n expanded)
+                                             (setf queue (append queue (list n))))))))))))
     (nreverse seen)))
 
 (defun asd-directory (name)

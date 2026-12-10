@@ -433,6 +433,24 @@
     (dolist (s '("cl-repo-deleg/samples" "cl-repo-deleg/test" "cl-repo-deleg"))
       (asdf:clear-system s))))
 
+(deftest issue-398-test-op-delegates-include-loaded-systems
+  "cl-repository#398: a test-op that loads its test systems ((test-op (load-op
+   \"x/tests\" \"x/async/tests\"))) names them too; a delegated test-op is
+   followed further, a loaded system's test-op is not."
+  (unwind-protect
+       (progn
+         (eval '(asdf:defsystem "cl-repo-d398" :in-order-to ((asdf:test-op (asdf:load-op "cl-repo-d398/tests" (:version "cl-repo-d398/async/tests" "0.1") "cl-repo-d398") (asdf:test-op "cl-repo-d398/more")))))
+         (eval '(asdf:defsystem "cl-repo-d398/tests" :in-order-to ((asdf:test-op (asdf:load-op "cl-repo-d398/not-run")))))
+         (eval '(asdf:defsystem "cl-repo-d398/async/tests"))
+         (eval '(asdf:defsystem "cl-repo-d398/more" :in-order-to ((asdf:test-op (asdf:load-op "cl-repo-d398/final")))))
+         (eval '(asdf:defsystem "cl-repo-d398/final"))
+         (ok (equal '("cl-repo-d398/tests" "cl-repo-d398/async/tests"
+                      "cl-repo-d398/more" "cl-repo-d398/final")
+                    (cl-repository-client/quickload::test-op-delegates "cl-repo-d398"))))
+    (dolist (s '("cl-repo-d398/final" "cl-repo-d398/more" "cl-repo-d398/async/tests"
+                 "cl-repo-d398/tests" "cl-repo-d398"))
+      (asdf:clear-system s))))
+
 (deftest scan-installed-systems-takes-the-preferred-version
   "With 0.2.0 and 0.2.4 installed, the scan reports 0.2.4 (what ASDF loads),
    not the first directory listed: cl-repo lock pinned the oldest."

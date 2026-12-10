@@ -29,7 +29,7 @@ config blob の `cffi-libraries` は各ネイティブライブラリに `define
 
 ## コンシューマ CI（`:ci`）
 
-`.asd` の `:properties (:cl-repo (:ci …))` は canned GH Action（`ci` / `test-system.yml`）が読む CI 追加分です。`auto-package-spec` は無視します。リポジトリごとに `ci-install.lisp` をコピーしないでください。
+`.asd` の `:properties (:cl-repo (:ci …))` は canned GH Action（`ci` / `test-system.yml`）が読む CI 追加分です。`auto-package-spec` は無視します。リポジトリごとに `ci-install.lisp` をコピーしないでください。主システムの `test-op` が `:in-order-to` で指すシステム（`(test-op (load-op "foo/async/tests"))` や `(test-op (test-op "foo/test"))`）も、その依存とともに辿ります。
 
 ## スラッシュ名（`foo/bar`）
 
