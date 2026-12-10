@@ -291,10 +291,16 @@
       (null nil))))
 
 (defun system-ci-plist (system-or-name)
-  "Return the :cl-repo :ci plist, or NIL."
+  "Return the :cl-repo :ci plist, or NIL. A name is looked up with the
+   systems this image runs kept (CALL-KEEPING-LOADED-SYSTEMS, the checkout
+   left out): reading the project's .asd loads its :defsystem-depends-on, and
+   unpinned cffi 0.24.1.86 from the install tree was loaded over the
+   client's 0.24.1 (EXPORT name conflicts in CFFI)."
   (let* ((system (if (typep system-or-name 'asdf:system)
                      system-or-name
-                     (asdf:find-system system-or-name)))
+                     (call-keeping-loaded-systems
+                      (lambda () (asdf:find-system system-or-name))
+                      :except (list (uiop:getcwd)))))
          (cl-repo (system-cl-repo-properties system)))
     (getf cl-repo :ci)))
 

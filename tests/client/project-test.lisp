@@ -199,6 +199,51 @@
       (asdf:clear-system name)
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
+(deftest test-setup-keeps-loaded-systems-pinned
+  "cmd-test reads the project's .asd in this image after the sync. A
+   :defsystem-depends-on system this image already runs stays the loaded copy,
+   even when the install tree has another one: reloading it here clashed with
+   the live code (cffi 0.24.1.86 over the client's 0.24.1: EXPORT name
+   conflicts in CFFI)."
+  #+sbcl
+  (let* ((tag (random 1000000 (make-random-state t)))
+         (dep (format nil "cl-repo-pinned-dep-~D" tag))
+         (name (format nil "cl-repo-pinned-demo-~D" tag))
+         (root (uiop:ensure-directory-pathname
+                (merge-pathnames (format nil "cl-repo-pinned-~D/" tag)
+                                 (uiop:temporary-directory))))
+         (loaded-dir (merge-pathnames "loaded/" root))
+         (project (merge-pathnames "project/" root))
+         (other-dir (merge-pathnames (format nil "systems/~a/9.9/" dep) root))
+         (cl-repository-client/project:*test-in-subprocess* t))
+    (dolist (d (list loaded-dir project other-dir)) (ensure-directories-exist d))
+    (unwind-protect
+         (progn
+           (with-open-file (o (merge-pathnames (format nil "~a.asd" dep) loaded-dir) :direction :output)
+             (format o "(defsystem ~S :version \"1.0\")" dep))
+           (with-open-file (o (merge-pathnames (format nil "~a.asd" dep) other-dir) :direction :output)
+             (format o "(defparameter cl-user::*cl-repo-pinned-other-read* t)~%(defsystem ~S :version \"9.9\")" dep))
+           (with-open-file (o (merge-pathnames (format nil "~a.asd" name) project) :direction :output)
+             (format o "(defsystem ~S :defsystem-depends-on (~S) :perform (test-op (o c) t))" name dep))
+           (asdf:load-asd (merge-pathnames (format nil "~a.asd" dep) loaded-dir))
+           (asdf:load-system dep)
+           (makunbound 'cl-user::*cl-repo-pinned-other-read*)
+           (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" root))
+                 (registry asdf/source-registry:*source-registry-parameter*))
+             (unwind-protect
+                  (cl-repository-client/project:cmd-test :directory project :system name :sync nil)
+               (asdf:initialize-source-registry registry)))
+           (ok (not (boundp 'cl-user::*cl-repo-pinned-other-read*))
+               "the install tree's copy was not read in this image")
+           (ok (uiop:subpathp (truename (asdf:system-source-file (asdf:registered-system dep)))
+                             (truename loaded-dir))
+               "the loaded copy is still the registered one"))
+      (asdf:clear-system name)
+      (asdf:clear-system dep)
+      (makunbound 'cl-user::*cl-repo-pinned-other-read*)
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  #-sbcl (skip "the test image needs SBCL"))
+
 (deftest suite-runs-in-a-fresh-image
   "cmd-test runs the suite in a new image: the client (and the cl+ssl/OpenSSL
    it loaded) is absent there, and the pre-test file ran before the load."
