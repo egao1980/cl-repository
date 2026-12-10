@@ -10,9 +10,9 @@
 set -euo pipefail
 (( $# )) || exit 0
 
+# An Ubuntu archive URI, or the Azure mirror list (mirror+file:…apt-mirrors.txt).
 has_ubuntu_source() {
-  grep -rqsE '^[^#]*(archive|ports|security)\.ubuntu\.com|^[^#]*azure\.archive\.ubuntu\.com' \
-    /etc/apt/sources.list /etc/apt/sources.list.d/
+  grep -rqsE '^[^#]*(ubuntu\.com|apt-mirrors\.txt)' /etc/apt/sources.list /etc/apt/sources.list.d/
 }
 
 add_ubuntu_source() {
