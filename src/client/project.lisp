@@ -1565,7 +1565,13 @@ install tree, since the project's .asd is read in this image."
             (with-loaded-systems-pinned (:except checkout :warn-shadowing nil)
               (cmd-sync :directory directory :system system :overlay overlay
                         :locked locked :lock lock)))
-          (multiple-value-bind (name extras) (test-setup directory system :synced sync)
+          ;; TEST-SETUP reads the project's .asd here: its :defsystem-depends-on
+          ;; that this image runs stay the loaded copies (cffi 0.24.1.86 over
+          ;; the client's 0.24.1: EXPORT name conflicts). The fresh image
+          ;; loads the project's own versions.
+          (multiple-value-bind (name extras)
+              (with-loaded-systems-pinned (:except checkout :warn-shadowing nil)
+                (test-setup directory system :synced sync))
             (if coverage
                 (call-with-coverage-files
                  coverage directory
