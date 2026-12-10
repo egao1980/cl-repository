@@ -117,6 +117,21 @@ Workflow вызывает `cl-repo sync` и `cl-repo test`. Не копируй�
 
 Тестам, которые сверяются с эталоном на Python (`uv run --with psutil …`), нужен uv на раннере: `with: { uv: "true" }`. Тестам, которые разрешают Maven-артефакты через coursier: `with: { coursier: "true" }` (нативный `cs`, без JVM). Тестам, которые запускают Maven: `with: { maven: "true" }` (где `mvn` нет, как в Linux-контейнере, ставятся Temurin 21 и закреплённая версия Maven).
 
+Переменные окружения для тестов, например по одной ноге на значение матрицы:
+
+```yaml
+jobs:
+  versions:
+    strategy:
+      matrix:
+        python: ["3.13", "3.14"]
+    uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+    with:
+      os-json: '["ubuntu-latest"]'
+      env: |
+        MY_TEST_PYTHON=${{ matrix.python }}
+```
+
 ### Приватные пакеты
 
 `cl-repo` скачивает анонимно, пока не найдёт учётные данные: `CL_REPO_REGISTRY_TOKEN`, затем `GITHUB_TOKEN` в GitHub Actions, затем `config.json` от `docker login`. `cl-repo publish` отправляет пакет с теми же учётными данными.
