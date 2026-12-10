@@ -8,8 +8,10 @@
 #       with:
 #         lisp: ecl
 #
-# Optional inputs: system, extra-with, lisp-version, apt-packages, runs-on, timeout-minutes,
-# roswell-version, client-version, client-tree (default accept, as test-system.yml). Optional secret: registry-token, as test-system.yml.
+# Optional inputs: system, working-directory, extra-with, lisp-version, apt-packages, runs-on,
+# timeout-minutes, roswell-version, client-version, client-tree (default accept, as
+# test-system.yml); uv, coursier, maven, env (same as test-system.yml, cl-repository#401).
+# Optional secret: registry-token, as test-system.yml.
 name: Test CL system (impl)
 
 on:
@@ -66,6 +68,41 @@ on:
         required: false
         type: string
         default: "latest"
+      uv:
+        description: >-
+          "true" puts uv on PATH (astral-sh/setup-uv) for tests that compare
+          with a Python reference through `uv run --with <pkg>`.
+        required: false
+        type: string
+        default: "false"
+      coursier:
+        description: >-
+          "true" puts coursier's native launcher on PATH as `cs` (pinned
+          release, checksum checked) for tests that resolve Maven artifacts.
+          Needs no JVM and installs none.
+        required: false
+        type: string
+        default: "false"
+      maven:
+        description: >-
+          "true" puts `mvn` on PATH for tests that run Maven. Where mvn is
+          missing (a self-hosted runner) it installs Temurin 21 (when there is
+          no java) and a pinned Apache Maven (checksum checked); hosted runners keep theirs.
+        required: false
+        type: string
+        default: "false"
+      env:
+        description: >-
+          Newline-separated NAME=VALUE lines exported (GITHUB_ENV) to install
+          and test, e.g. a caller matrix value the tests read. Empty: none.
+        required: false
+        type: string
+        default: ""
+      working-directory:
+        description: Project directory, relative to the workspace (passed to the ci action)
+        required: false
+        type: string
+        default: "."
       dep-cache:
         description: >-
           Cache installed systems + fasls between runs (cl-repository#136; a
@@ -113,6 +150,72 @@ jobs:
 
       - uses: actions/checkout@v5
 
+      - name: Export caller env
+        if: inputs.env != ''
+        env:
+          CALLER_ENV: ${{ inputs.env }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%$'\r'}"
+            [ -z "$line" ] && continue
+            case "$line" in *=*) ;; *) echo "::error::env line has no '=': $line"; exit 1 ;; esac
+            name="${line%%=*}"
+            case "$name" in
+              ''|[0-9]*|*[!A-Za-z0-9_]*) echo "::error::bad env name: $name"; exit 1 ;;
+            esac
+            printf '%s\n' "$line" >> "$GITHUB_ENV"
+            echo "$name exported"
+          done <<< "$CALLER_ENV"
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        if: inputs.uv == 'true'
+
+      # coursier/setup-action installs a JVM when JAVA_HOME is unset (a
+      # self-hosted runner): fetch the native launcher directly. Checksums
+      # match the action's own src/checksums.json.
+      - name: Install coursier
+        if: inputs.coursier == 'true'
+        env:
+          CS_VERSION: "2.1.27"
+        run: |
+          set -euo pipefail
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64)   asset=cs-x86_64-pc-linux.gz;     sum=9bf62b300a043260f39bc738ddb90dd02a1d2cc998931251614e1749d3231e07 ;;
+            Linux-aarch64)  asset=cs-aarch64-pc-linux.gz;    sum=dc85935416e54047233a9ffa449636b02673c5d8bbb6468e949f2f4350f80df1 ;;
+            Darwin-x86_64)  asset=cs-x86_64-apple-darwin.gz; sum=93ba2bf488a5b5d54fa4d3a3187334420a753fb6c752a54b1586a14a0c55ee6c ;;
+            Darwin-arm64)   asset=cs-aarch64-apple-darwin.gz; sum=468a4c08483d77f8896b33bcf474e303f716ad43a3f7fb9639cc1112fca9dc1f ;;
+            MINGW*-x86_64|MSYS*-x86_64) asset=cs-x86_64-pc-win32.zip; sum=89b30670b87a2f592bfbc260e08ed5d232e77adb0b1e21d07728a6240403a5a0 ;;
+            *) echo "::error::no coursier launcher for $(uname -s)-$(uname -m)"; exit 1 ;;
+          esac
+          dir="$RUNNER_TEMP/coursier-bin"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/$asset" \
+            "https://github.com/coursier/coursier/releases/download/v$CS_VERSION/$asset"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "$sum  $dir/$asset" | sha256sum -c -
+          else
+            echo "$sum  $dir/$asset" | shasum -a 256 -c -
+          fi
+          case "$asset" in
+            *.zip)
+              # Git Bash may lack unzip; Windows' tar (bsdtar) reads zip.
+              if command -v unzip >/dev/null 2>&1; then
+                unzip -q -o "$dir/$asset" -d "$dir"
+              else
+                "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$dir/$asset")" -C "$(cygpath -w "$dir")"
+              fi
+              mv -f "$dir/cs-x86_64-pc-win32.exe" "$dir/cs.exe"
+              dir_native="$(cygpath -w "$dir")" ;;
+            *.gz)
+              gzip -dc "$dir/$asset" > "$dir/cs"
+              chmod +x "$dir/cs"
+              dir_native="$dir" ;;
+          esac
+          rm -f "$dir/$asset"
+          echo "$dir_native" >> "$GITHUB_PATH"
+          "$dir/cs" version
+
       - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
         with:
           install-sbcl: "false"
@@ -134,6 +237,58 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      # Hosted runners ship mvn; a self-hosted one may not. After ABCL's
+      # setup-java, so ABCL keeps its JDK.
+      - name: Check for Maven
+        id: maven
+        if: inputs.maven == 'true'
+        run: |
+          if command -v mvn >/dev/null 2>&1; then
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+            mvn -v
+          else
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          fi
+          if command -v java >/dev/null 2>&1; then
+            echo "java=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "java=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v5
+        if: steps.maven.outputs.missing == 'true' && steps.maven.outputs.java == 'false'
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Maven
+        if: steps.maven.outputs.missing == 'true'
+        env:
+          MAVEN_VERSION: "3.9.16"
+          # apache-maven-$MAVEN_VERSION-bin.tar.gz.sha512 from archive.apache.org
+          MAVEN_SHA512: "831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6"
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/maven"
+          tgz="$RUNNER_TEMP/maven.tar.gz"
+          rel="maven/maven-3/$MAVEN_VERSION/binaries/apache-maven-$MAVEN_VERSION-bin.tar.gz"
+          curl -fsSL --retry 3 -o "$tgz" "https://dlcdn.apache.org/$rel" \
+            || curl -fsSL --retry 3 -o "$tgz" "https://archive.apache.org/dist/$rel"
+          if command -v sha512sum >/dev/null 2>&1; then
+            echo "$MAVEN_SHA512  $tgz" | sha512sum -c -
+          else
+            echo "$MAVEN_SHA512  $tgz" | shasum -a 512 -c -
+          fi
+          mkdir -p "$dir"
+          tar -xzf "$tgz" -C "$dir" --strip-components=1
+          rm -f "$tgz"
+          home="$dir"
+          if command -v cygpath >/dev/null 2>&1; then home="$(cygpath -w "$dir")"; fi
+          echo "MAVEN_HOME=$home" >> "$GITHUB_ENV"
+          echo "M2_HOME=$home" >> "$GITHUB_ENV"
+          echo "$home/bin" >> "$GITHUB_PATH"
+          "$dir/bin/mvn" -v
 
       # ros install ecl builds from source (~6 min); keep the impl tree. Not
       # on a self-hosted runner: its ~/.roswell is shared (#314).
@@ -215,6 +370,7 @@ jobs:
         uses: egao1980/cl-repository/.github/actions/ci@main
         with:
           phase: install
+          working-directory: ${{ inputs.working-directory }}
           system: ${{ inputs.system }}
           client-tree: ${{ inputs.client-tree }}
           with: ${{ inputs.extra-with }}
@@ -222,6 +378,7 @@ jobs:
       - uses: egao1980/cl-repository/.github/actions/ci@main
         with:
           phase: test
+          working-directory: ${{ inputs.working-directory }}
           system: ${{ inputs.system }}
           client-tree: ${{ inputs.client-tree }}
 
