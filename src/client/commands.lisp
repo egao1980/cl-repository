@@ -26,7 +26,8 @@
   (:import-from :cl-oci/system-names #:oci-package-name)
   (:import-from :cl-repository-client/asdf-integration
                 #:note-installed-system #:settle-source-registry)
-  (:import-from :cl-repository-client/quickload #:*registries* #:find-system-in-registry)
+  (:import-from :cl-repository-client/quickload #:*registries* #:find-system-in-registry
+                #:ensure-system-dependencies)
   (:import-from :cl-repository-client/source-policy
                 #:system-denied-p #:registry-allowed-p
                 #:call-with-policy-overrides)
@@ -67,44 +68,59 @@
   (format nil "~a/catalog" namespace))
 
 (defun cmd-install (reference &key registry-url namespace
-                                    with deny allow sources default-source)
+                                with deny allow sources default-source
+                                dependencies)
   "Install a CL system. REFERENCE can be 'name', 'name:version', or 'registry/ns/name:ver'.
    WITH: extra references installed alongside; strings or (name :version v) forms.
    DENY, ALLOW, SOURCES, DEFAULT-SOURCE: see load-system for semantics.
+   DEPENDENCIES: also install the :depends-on closure of each installed
+   system (ENSURE-SYSTEM-DEPENDENCIES, no tests), as `cl-repo install` does
+   (#413); nothing is loaded. Sync and update pass NIL: they resolve the
+   closure themselves.
    The index digest of each install is recorded (RECORD-INSTALLED-DIGEST), so
    a lock written later locks it by digest: a package whose .asd has no
    :version is installed as \"latest\", which need not be a tag (#163)."
   (call-with-policy-overrides
    sources deny allow default-source
    (lambda ()
-     (dolist (ref (cons reference (mapcar #'with-entry-reference with)))
-       (multiple-value-bind (host repo tag) (parse-reference ref)
-         (let* ((reg-url (or host registry-url *default-registry*))
-                (full-repo (if host repo
-                               (format nil "~a/~a" (or namespace *default-namespace*) repo)))
-                ;; Extract system name from repo path
-                (sys-name (let ((slash (position #\/ full-repo :from-end t)))
-                            (if slash (subseq full-repo (1+ slash)) full-repo))))
-           (when (system-denied-p sys-name)
-             (error "System ~a is denied by source policy" sys-name))
-           (when (and reg-url (not (registry-allowed-p sys-name reg-url)))
-             (error "System ~a is not allowed from registry ~a" sys-name reg-url))
-           (let ((result (install-system reg-url full-repo
-                                         (if (or host (explicit-tag-p ref))
-                                             tag
-                                             (resolve-default-tag reg-url
-                                                                  (or namespace *default-namespace*)
-                                                                  sys-name)))))
-             (unless *dry-run*
-               (when (install-result-index-digest result)
-                 ;; the table on disk, not only this process's: the save writes it all
-                 (load-digest-cache)
-                 (record-installed-digest (install-result-index-digest result)
-                                          (install-result-path result)))
-               (note-installed-system result))))))
-     ;; an equal-depth tie between two packages is settled by a full scan
-     (unless *dry-run*
-       (settle-source-registry)))))
+     (let ((installed '()))
+       (dolist (ref (cons reference (mapcar #'with-entry-reference with)))
+         (multiple-value-bind (host repo tag) (parse-reference ref)
+           (let* ((reg-url (or host registry-url *default-registry*))
+                  (full-repo (if host repo
+                                 (format nil "~a/~a" (or namespace *default-namespace*) repo)))
+                  ;; Extract system name from repo path
+                  (sys-name (let ((slash (position #\/ full-repo :from-end t)))
+                              (if slash (subseq full-repo (1+ slash)) full-repo))))
+             (when (system-denied-p sys-name)
+               (error "System ~a is denied by source policy" sys-name))
+             (when (and reg-url (not (registry-allowed-p sys-name reg-url)))
+               (error "System ~a is not allowed from registry ~a" sys-name reg-url))
+             (let ((result (install-system reg-url full-repo
+                                           (if (or host (explicit-tag-p ref))
+                                               tag
+                                               (resolve-default-tag reg-url
+                                                                    (or namespace *default-namespace*)
+                                                                    sys-name)))))
+               (unless *dry-run*
+                 (when (install-result-index-digest result)
+                   ;; the table on disk, not only this process's: the save writes it all
+                   (load-digest-cache)
+                   (record-installed-digest (install-result-index-digest result)
+                                            (install-result-path result)))
+                 (note-installed-system result)
+                 (push sys-name installed))))))
+       ;; an equal-depth tie between two packages is settled by a full scan
+       (unless *dry-run*
+         (settle-source-registry)
+         (when dependencies
+           (dolist (name (reverse installed))
+             (if (asdf:find-system name nil)
+                 (ensure-system-dependencies name :also-tests nil
+                                                  :sources sources :deny deny :allow allow
+                                                  :default-source default-source)
+                 (msg "~&; cl-repo: ~a: no system of that name; its dependencies were not walked~%"
+                      name)))))))))
 
 (defun explicit-tag-p (reference)
   "True when REFERENCE names a tag or digest after its last path segment."

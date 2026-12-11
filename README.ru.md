@@ -47,7 +47,7 @@ cl-repo sync                         # поставить зависимости
 cl-repo test                         # sync, затем test-op в свежем образе
 cl-repo ros -e '(asdf:load-system "my-lib")' -q   # sync, затем Lisp с проектом
 cl-repo info alexandria              # что есть в реестре для пакета
-cl-repo install cffi:0.24.1          # поставить один пакет по имени и версии
+cl-repo install cffi:0.24.1          # поставить пакет по имени и версии вместе с зависимостями
 ```
 
 Если в каталоге несколько `.asd`, назовите систему: `cl-repo test my-lib`. `cl-repo --help` показывает все команды.

@@ -180,7 +180,7 @@ cl-repo prune
 
 `sync`, `test` and `grovel` take the system as a positional name or as `--system NAME`. In a directory with several `.asd` files, `cl-repo test cl-oci-client` syncs and tests that system only.
 
-`install` takes a name, `name:version` or a full reference. `name:latest` (and `latest` in any case, or `:latest` from Lisp) follows the system-name anchor to the release it names, the same as a bare name. `info` prints the image index of a release. For a system-name anchor (`cl-repo info cffi-toolchain:latest`) it prints the anchor's system name, `alias-for` and version, then that release.
+`install` takes a name, `name:version` or a full reference. `name:latest` (and `latest` in any case, or `:latest` from Lisp) follows the system-name anchor to the release it names, the same as a bare name. `info` prints the image index of a release. For a system-name anchor (`cl-repo info cffi-toolchain:latest`) it prints the anchor's system name, `alias-for` and version, then that release. `install` also installs the dependency closure of what it installed (its `:depends-on`, not its tests) and loads nothing; `--no-deps` installs the named packages only (before 0.33.0 that was the default, #413). `load` does the same installs, then loads the systems into the client's own process.
 
 ## New projects
 
@@ -318,6 +318,9 @@ Not covered yet: app bundles (`.app`, Windows GUI, AppImage, installers), CCL an
 ## Run a Lisp
 
 `cl-repo run -- <command…>` syncs, then runs the command. A Lisp (ros, sbcl, ccl, ecl, abcl) starts with the source registry already set; `CL_SOURCE_REGISTRY` is not exported. `cl-repo ros …` is short for `cl-repo run -- ros …`, and the same goes for the other Lisps. Leading `--system NAME` / `--overlay NAME` are cl-repo's; everything after goes to the Lisp unchanged, `--help` and `ros run` included. `cl-repo ros` starts Roswell with `+Q`, without Quicklisp: a system the project registry lacks fails to load instead of coming from Roswell's Quicklisp dist. A `-Q` among the arguments turns Quicklisp on again.
+
+**Errors exit non-zero.** When stdin is not a terminal (CI, a pipe, `</dev/null`), the Lisp that `cl-repo run` / `cl-repo ros` starts has its debugger off: an unhandled error prints, with a backtrace on SBCL, and exits 1 (#413). Before, the debugger read EOF and the Lisp exited 0, so a failed CI step passed. At a terminal the debugger stays. `CL_REPO_DEBUGGER=1` keeps it anywhere, `CL_REPO_DEBUGGER=0` turns it off anywhere.
+
 
 ## Versions
 
@@ -462,6 +465,7 @@ Use `--force` to override all protection and force-update.
 | Variable | Effect |
 |---|---|
 | `CL_REPO_VERBOSE=1` | Print the client build output and the dependencies' compiler notes |
+| `CL_REPO_DEBUGGER` | `1` keeps, `0` turns off the debugger of the Lisp `cl-repo run` / `ros` starts; unset: kept only when stdin is a terminal ([Run a Lisp](#run-a-lisp)) |
 | `CL_REPO_TEST_IN_PROCESS=1` | Run `cl-repo test` in the client's image |
 | `CL_REPO_TEST_MARKER` | Set by the `cl-repo` command for `test`: the completion marker file |
 | `CL_REPO_DYNAMIC_SPACE_MB` | SBCL heap for the client and the test image (default 4096) |
