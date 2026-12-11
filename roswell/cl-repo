@@ -11,7 +11,9 @@
 # the exception types SBCL handles as signals (BAD_ACCESS, BAD_INSTRUCTION,
 # ARITHMETIC, EMULATION, SOFTWARE, BREAKPOINT) before Roswell loads the
 # script; every Lisp cl-repo starts inherits the cleared ports. Elsewhere it
-# is (progn).
+# is (progn). Same call as process-protocol:reset-inherited-exception-ports
+# (0.6.0, lisp-mcp#53); inlined here because it must run before Roswell
+# starts and before any system can load. Keep the two in step.
 #
 # Heap: SBCL's dynamic-space size, in MB, as test-system.yml's
 # sbcl-dynamic-space-mb (4096). macOS SBCL defaults to 1 GB, and a cold
