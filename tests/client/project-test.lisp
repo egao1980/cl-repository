@@ -1181,6 +1181,69 @@
           (check (format nil "ros -L ~a" impl) "ros" (list "-L" impl "-e" *probe-form* "-q"))
           (skip (format nil "ros -L ~a: not installed" impl))))))
 
+(deftest issue-413-the-debugger-follows-cl-repo-debugger-and-stdin
+  "cl-repository#413: `cl-repo ros` / `run` turn the debugger off when stdin
+   is not a terminal; CL_REPO_DEBUGGER decides when set. The startup form
+   carries the off switch only then."
+  (call-with-env "CL_REPO_DEBUGGER" "0"
+                 (lambda ()
+                   (ok (not (cl-repository-client/project::debugger-wanted-p)) "=0: off")))
+  (call-with-env "CL_REPO_DEBUGGER" "on"
+                 (lambda ()
+                   (ok (cl-repository-client/project::debugger-wanted-p) "=on: kept")))
+  (call-with-env "CL_REPO_DEBUGGER" ""
+                 (lambda ()
+                   (ok (eq (cl-repository-client/project::debugger-wanted-p)
+                           (cl-repository-client/project::stdin-terminal-p))
+                       "unset: as stdin")))
+  (let ((dir (%probe-project)))
+    (unwind-protect
+         (let ((off (cl-repository-client/project::run-startup-form dir :debugger nil))
+               (on (cl-repository-client/project::run-startup-form dir :debugger t)))
+           (ok (search "disable-debugger" off) "debugger NIL: the off switch")
+           (ok (not (search "disable-debugger" on)) "debugger T: no switch")
+           (ok (with-standard-io-syntax
+                   (let ((*read-eval* nil))
+                     (consp (read-from-string off))))
+               "reads back under standard syntax"))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+#+sbcl
+(deftest issue-413-an-unhandled-error-exits-non-zero
+  "cl-repository#413: `cl-repo ros -e '(asdf:load-system \"missing\")'` in
+   CI reached the debugger, read EOF and exited 0: the step passed. With the
+   debugger off (stdin not a terminal) the Lisp exits 1 and prints the
+   error. Checked for sbcl, and for ros when Roswell is on PATH."
+  (let ((dir (%probe-project))
+        (boom "(error \"cl-repo-413 boom\")"))
+    (unwind-protect
+         (flet ((run (program rest)
+                  (multiple-value-bind (out err code)
+                      (uiop:run-program (cons program
+                                              (cl-repository-client/project::lisp-startup
+                                               program
+                                               (cl-repository-client/project::run-startup-form
+                                                dir :debugger nil)
+                                               rest))
+                                        :output :string :error-output :output :input nil
+                                        :ignore-error-status t)
+                    (declare (ignore err))
+                    (values code out))))
+           (multiple-value-bind (code out)
+               (run (uiop:native-namestring sb-ext:*runtime-pathname*)
+                    (list "--core" (uiop:native-namestring sb-ext:*core-pathname*)
+                          "--noinform" "--eval" boom "--eval" "(uiop:quit 0)"))
+             (ok (eql code 1) (format nil "sbcl: exit 1 (got ~a)" code))
+             (ok (search "cl-repo-413 boom" out) "sbcl: the error is printed"))
+           (if (eql 0 (ignore-errors
+                        (nth-value 2 (uiop:run-program '("ros" "version") :output nil :error-output nil
+                                                                          :ignore-error-status t))))
+               (let ((code (run "ros" (list "-e" boom "-q"))))
+                 (ok (and (integerp code) (/= code 0))
+                     (format nil "ros -e: non-zero exit (got ~a)" code)))
+               (skip "ros: not on PATH")))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
 #+(and sbcl (not win32))
 (deftest a-fasl-lock-holds-off-another-image
   "cl-repository#162: an image that compiles a fasl (exclusive lock, here

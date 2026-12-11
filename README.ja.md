@@ -47,7 +47,7 @@ cl-repo sync                         # 依存をインストールし cl-repo.lo
 cl-repo test                         # sync してから新しいイメージで test-op を実行
 cl-repo ros -e '(asdf:load-system "my-lib")' -q   # sync してからプロジェクト入りの Lisp を起動
 cl-repo info alexandria              # registry にあるパッケージの情報
-cl-repo install cffi:0.24.1          # 名前とバージョンで 1 つのパッケージをインストール
+cl-repo install cffi:0.24.1          # 名前とバージョンでパッケージを依存関係ごとインストール
 ```
 
 `.asd` が複数あるディレクトリではシステム名を指定します: `cl-repo test my-lib`。`cl-repo --help` で全コマンドを表示します。

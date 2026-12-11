@@ -47,7 +47,7 @@ cl-repo sync                         # install the dependencies and write cl-rep
 cl-repo test                         # sync, then run the test-op in a fresh image
 cl-repo ros -e '(asdf:load-system "my-lib")' -q   # sync, then start a Lisp on the project
 cl-repo info alexandria              # what the registry holds for a package
-cl-repo install cffi:0.24.1          # install one package by name and version
+cl-repo install cffi:0.24.1          # install a package by name and version, with its dependencies
 ```
 
 In a directory with several `.asd` files, name the system: `cl-repo test my-lib`. `cl-repo --help` lists every command.

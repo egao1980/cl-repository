@@ -191,6 +191,8 @@ exec ros +Q -- $0 "$@"
   (format t "  run -- <command...>   Sync, then run a command~%")
   (format t "  ros <args...>         Same as run -- ros <args...> (also sbcl, ccl, ecl, abcl);~%")
   (format t "                        ros starts without Quicklisp unless <args> give -Q~%")
+  (format t "                        stdin not a terminal (CI, a pipe): debugger off, an unhandled error~%")
+  (format t "                        exits 1. CL_REPO_DEBUGGER=1 keeps the debugger, =0 turns it off~%")
   (format t "  bundle [system]       Sync, then save an executable with its native libraries in dist/<name>/ (SBCL)~%")
   (format t "  grovel [system]       Sync, load the system, write the grovel overlay~%")
   (format t "  publish               Push the source and overlays whose files exist~%")
@@ -199,8 +201,9 @@ exec ros +Q -- $0 "$@"
   (format t "  version [<new>]       Print the .asd :version, or set it. Keeps the file as written.~%")
   (format t "  version --bump <part> Bump major, minor, patch or revision (4th part: 3.5.9 → 3.5.9.1)~%")
   (format t "  --version, -V         Print the client's release version and directory~%")
-  (format t "  install <ref>         Install a system (name, name:version, or full ref)~%")
-  (format t "  load <names...>       Install (if needed) and load systems~%")
+  (format t "  install <refs...>     Install systems (name, name:version, or full ref) and their dependencies;~%")
+  (format t "                        loads nothing. --no-deps: the named systems only~%")
+  (format t "  load <names...>       Install (if needed) with their dependencies, then load into this process~%")
   (format t "  update                Update all installed systems~%")
   (format t "  list                  List installed systems~%")
   (format t "  search <query>        Search for systems~%")
@@ -245,6 +248,7 @@ exec ros +Q -- $0 "$@"
   (format t "  --lock <path>         For 'prune': also keep what this lock file or project names (repeatable)~%")
   (format t "  --remote              For 'list': query registries instead of local~%")
   (format t "  --force               For 'load': re-resolve deps, allow upgrades~%")
+  (format t "  --no-deps             For 'install': the named systems only, not their dependencies~%")
   (format t "  --os <os>             Target OS for add-overlay (e.g. linux, darwin, windows)~%")
   (format t "  --arch <arch>         Target arch for add-overlay (e.g. amd64, arm64)~%")
   (format t "  --os-version <ver>    OS version for add-overlay (e.g. ubuntu-22.04, macos-14)~%")
@@ -270,7 +274,8 @@ exec ros +Q -- $0 "$@"
   (let ((cmd-args nil)
         (options nil)
         (boolean-flags '("quiet" "dry-run" "incremental" "remote" "force" "skip-catalog"
-                         "locked" "no-lock" "all-systems" "delete" "coverage" "compression"))
+                         "locked" "no-lock" "all-systems" "delete" "coverage" "compression"
+                         "no-deps"))
         (optional-flags '("os" "arch" "lisp" "overlay"))
         (accumulate-flags '("protect" "lock" "with" "deny" "deny-from" "allow-from" "source")))
     (loop with i = 0
@@ -480,7 +485,8 @@ exec ros +Q -- $0 "$@"
                (format *error-output* "~&Error: install requires a reference~%")
                (ros:quit 1))
              (dolist (ref cmd-args)
-               (cmd-install ref :registry-url registry-url :namespace namespace)))
+               (cmd-install ref :registry-url registry-url :namespace namespace
+                                :dependencies (not (getf opts :no-deps)))))
 
             ((string-equal command "update")
              (cmd-update :registry-url registry-url :namespace namespace))

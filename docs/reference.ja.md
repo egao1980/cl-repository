@@ -180,7 +180,7 @@ cl-repo prune
 
 `sync`、`test`、`grovel` はシステムを位置引数か `--system NAME` で受け取る。`.asd` が複数あるディレクトリで `cl-repo test cl-oci-client` を実行すると、そのシステムだけを sync してテストする。
 
-`install` は名前、`name:version`、完全な参照を受け取る。`name:latest`（大文字小文字を問わない `latest`、Lisp からは `:latest`）は、名前だけの指定と同じく、システム名アンカーをたどってそれが指すリリースを選ぶ。`info` はリリースの image index を表示する。システム名アンカー（`cl-repo info cffi-toolchain:latest`）では、アンカーのシステム名、`alias-for`、バージョンを表示し、続けてそのリリースを表示する。
+`install` は名前、`name:version`、完全な参照を受け取る。`name:latest`（大文字小文字を問わない `latest`、Lisp からは `:latest`）は、名前だけの指定と同じく、システム名アンカーをたどってそれが指すリリースを選ぶ。`info` はリリースの image index を表示する。システム名アンカー（`cl-repo info cffi-toolchain:latest`）では、アンカーのシステム名、`alias-for`、バージョンを表示し、続けてそのリリースを表示する。 `install` はインストールしたものの依存関係の閉包（`:depends-on`、テストは含まない）も入れ、何もロードしない。`--no-deps` は指定したパッケージだけを入れる（0.33.0 より前はこれが既定、#413）。`load` は同じものを入れてから、クライアント自身のプロセスにシステムをロードする。
 
 ## 新しいプロジェクト
 
@@ -318,6 +318,9 @@ cl-repo bundle my-app --output out/ --compression
 ## Lisp の実行
 
 `cl-repo run -- <command…>` は sync してからコマンドを実行する。Lisp（ros、sbcl、ccl、ecl、abcl）は source registry を設定済みの状態で起動し、`CL_SOURCE_REGISTRY` はエクスポートしない。`cl-repo ros …` は `cl-repo run -- ros …` の短縮形（他の Lisp も同様）。先頭の `--system NAME` / `--overlay NAME` は cl-repo のオプションで、それ以降は `--help` や `ros run` も含めてそのまま Lisp に渡す。`cl-repo ros` は Roswell を `+Q`（Quicklisp なし）で起動する。プロジェクトのレジストリにないシステムは Roswell の Quicklisp dist から読み込まれず、ロードに失敗する。引数に `-Q` を入れると Quicklisp が再び有効になる。
+
+**エラーは非ゼロで終了する。** stdin が端末でないとき（CI、パイプ、`</dev/null`）、`cl-repo run` / `cl-repo ros` が起動する Lisp ではデバッガが無効になる。処理されないエラーは表示され（SBCL ではバックトレース付き）、終了コード 1 で終わる（#413）。以前はデバッガが EOF を読んで終了コード 0 で終わり、失敗した CI ステップが成功扱いになっていた。端末ではデバッガはそのまま。`CL_REPO_DEBUGGER=1` はどこでもデバッガを残し、`CL_REPO_DEBUGGER=0` はどこでも無効にする。
+
 
 ## バージョン
 
@@ -462,6 +465,7 @@ cl-repo load alexandria --protect swank
 | 変数 | 効果 |
 |---|---|
 | `CL_REPO_VERBOSE=1` | クライアントのビルド出力と依存のコンパイラ note を表示 |
+| `CL_REPO_DEBUGGER` | `1` で `cl-repo run` / `ros` が起動する Lisp のデバッガを残し、`0` で無効にする。未設定なら stdin が端末のときだけ残す（[Lisp の実行](#lisp-の実行)） |
 | `CL_REPO_TEST_IN_PROCESS=1` | `cl-repo test` をクライアントのイメージ内で実行 |
 | `CL_REPO_TEST_MARKER` | `test` のとき `cl-repo` コマンドが設定する完了マーカーファイル |
 | `CL_REPO_DYNAMIC_SPACE_MB` | クライアントとテストイメージの SBCL ヒープ（既定 4096） |

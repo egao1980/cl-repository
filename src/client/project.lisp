@@ -1653,20 +1653,51 @@ install tree, since the project's .asd is read in this image."
        (append (list "--eval" form) rest))
       (t rest))))
 
-(defun run-startup-form (directory)
+(defparameter *no-debugger-form*
+  "#+sbcl (sb-ext:disable-debugger) #-sbcl (setf *debugger-hook* (lambda (c h) (declare (ignore h)) (ignore-errors (format *error-output* \"~&Unhandled ~s: ~a~%\" (type-of c) c) (finish-output *error-output*)) (funcall (find-symbol \"QUIT\" \"UIOP\") 1)))"
+  "Startup text that turns the debugger off: an unhandled error prints and
+   exits 1. SBCL: DISABLE-DEBUGGER (backtrace, exit 1). Other Lisps: a
+   *DEBUGGER-HOOK* that quits; it names UIOP by FIND-SYMBOL, as ASDF is not
+   loaded yet when this is read.")
+
+(defun stdin-terminal-p ()
+  "True when standard input is a terminal, or when this Lisp cannot tell."
+  #+sbcl
+  (let ((isatty (find-symbol "UNIX-ISATTY" "SB-UNIX")))
+    (if (and isatty (fboundp isatty))
+        (handler-case (and (funcall isatty 0) t)
+          (error () t))
+        t))
+  #-sbcl t)
+
+(defun debugger-wanted-p ()
+  "Whether the Lisp `cl-repo run` / `cl-repo ros` starts keeps its debugger
+   (#413). CL_REPO_DEBUGGER=1|on|yes|true keeps it, 0|off|no|false turns it
+   off; unset, it stays only when stdin is a terminal. With stdin not a
+   terminal (CI, a pipe, </dev/null) the debugger read EOF and the Lisp
+   exited 0 after an error, so a failed step passed."
+  (let ((env (uiop:getenv "CL_REPO_DEBUGGER")))
+    (cond ((member env '("1" "on" "yes" "true") :test #'equalp) t)
+          ((member env '("0" "off" "no" "false") :test #'equalp) nil)
+          (t (stdin-terminal-p)))))
+
+(defun run-startup-form (directory &key (debugger (debugger-wanted-p)))
   "The form `cl-repo run` starts a lisp with: load ASDF, take cl-repo's fasl
    root (OUTPUT-TRANSLATIONS-FORM) and its fasl lock (FASL-LOCK-FORM, #162),
    and the project's source registry. Printed so that any Lisp reads it
-   (WITH-PORTABLE-PRINT-SYNTAX): ECL, CCL and ABCL could not (#190, #203)."
+   (WITH-PORTABLE-PRINT-SYNTAX): ECL, CCL and ABCL could not (#190, #203).
+   DEBUGGER NIL: first *NO-DEBUGGER-FORM*, so an unhandled error exits 1
+   (#413)."
   (with-portable-print-syntax
-      (format nil "(progn (require \"asdf\") ~s ~s (funcall (find-symbol \"INITIALIZE-SOURCE-REGISTRY\" \"ASDF\") '~s) ~a)"
-              (output-translations-form)
-              (fasl-lock-form)
-              (namestrings (source-registry-form (project-registry-directories directory)
-                                                 :locked (locked-versions directory)
-                                                 :extra (explicit-source-registry-entries)))
-              ;; The sync before this registered the same project (#199).
-              (or (cl-repository-client/asdf-integration:own-copies-form) ""))))
+    (format nil "(progn ~a (require \"asdf\") ~s ~s (funcall (find-symbol \"INITIALIZE-SOURCE-REGISTRY\" \"ASDF\") '~s) ~a)"
+            (if debugger "" *no-debugger-form*)
+            (output-translations-form)
+            (fasl-lock-form)
+            (namestrings (source-registry-form (project-registry-directories directory)
+                                               :locked (locked-versions directory)
+                                               :extra (explicit-source-registry-entries)))
+            ;; The sync before this registered the same project (#199).
+            (or (cl-repository-client/asdf-integration:own-copies-form) ""))))
 
 (defun drop-own-sbcl-home ()
   "Unset SBCL_HOME in this process when it is this SBCL's own home, as Roswell
