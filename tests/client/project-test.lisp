@@ -1193,7 +1193,8 @@
   "An install tree ROOT shaped like the store of cl-repository#430: c430 1.1
    in its own install, c430-examples a provides link to it, and an old
    c430-grovel 1.0 install that also carries c430.asd and c430-examples.asd
-   (a whole old checkout)."
+   (a whole old checkout). c430-inferred 1.1 is a package-inferred system:
+   its c430-inferred/main is found by ASDF's own search, not by an .asd."
   (flet ((asd (dir name version)
            (%write-file (merge-pathnames (format nil "~a~a.asd" dir name) root)
                         (format nil "(defsystem ~s :version ~s)" name version))))
@@ -1202,13 +1203,18 @@
     (asd "c430-grovel/1.0/" "c430-grovel" "1.0")
     (asd "c430-grovel/1.0/" "c430" "1.0")
     (asd "c430-grovel/1.0/" "c430-examples" "1.0")
+    (%write-file (merge-pathnames "c430-inferred/1.1/c430-inferred.asd" root)
+                 "(defsystem \"c430-inferred\" :version \"1.1\" :class :package-inferred-system :depends-on (\"c430-inferred/main\"))")
+    (%write-file (merge-pathnames "c430-inferred/1.1/main.lisp" root)
+                 "(defpackage :c430-inferred/main (:use :cl))")
     (uiop:run-program (list "ln" "-s" (uiop:native-namestring (merge-pathnames "c430/" root))
                             (uiop:native-namestring (merge-pathnames "c430-examples" root))))
     root))
 
 (defparameter *version-probe-form*
-  "(progn (format t \"~&CLREPO-430~{ ~a=~a~}~%\" (loop for s in '(\"c430\" \"c430-examples\" \"c430-grovel\") collect s collect (asdf:component-version (asdf:find-system s)))) (finish-output) (uiop:quit 0))"
-  "Prints the version each c430 system of %SHADOW-STORE loads as.")
+  "(progn (asdf:load-system \"c430-inferred\") (format t \"~&CLREPO-430~{ ~a=~a~}~%\" (loop for s in '(\"c430\" \"c430-examples\" \"c430-grovel\" \"c430-inferred\") collect s collect (asdf:component-version (asdf:find-system s)))) (finish-output) (uiop:quit 0))"
+  "Loads the package-inferred c430-inferred, then prints the version each
+   c430 system of %SHADOW-STORE loads as.")
 
 #-windows
 (deftest issue-430-every-lisp-loads-the-locked-install
@@ -1223,7 +1229,8 @@
          (project (merge-pathnames "project/" tmp)))
     (%write-file (merge-pathnames "cl-repo.lock" project)
                  "((:system \"c430\" :version \"1.1\" :index-digest \"sha256:0\")
- (:system \"c430-examples\" :version \"1.1\" :index-digest \"sha256:0\"))")
+ (:system \"c430-examples\" :version \"1.1\" :index-digest \"sha256:0\")
+ (:system \"c430-inferred\" :version \"1.1\" :index-digest \"sha256:0\"))")
     (unwind-protect
          (let* ((cl-repository-client/installer::*systems-root* root)
                 ;; the SBCL client's own scan saw no shadowing (#430)
@@ -1238,7 +1245,7 @@
                               :ignore-error-status t))
                         (at (search "CLREPO-430" out))
                         (line (and at (subseq out at (position #\Newline out :start at)))))
-                   (ok (equal line "CLREPO-430 c430=1.1 c430-examples=1.1 c430-grovel=1.0")
+                   (ok (equal line "CLREPO-430 c430=1.1 c430-examples=1.1 c430-grovel=1.0 c430-inferred=1.1")
                        (format nil "ros -L ~a: ~a" impl
                                (or line (subseq out (max 0 (- (length out) 600)))))))
                  (skip (format nil "ros -L ~a: not installed" impl)))))

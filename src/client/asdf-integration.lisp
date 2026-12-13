@@ -353,14 +353,15 @@
    FIND-SYMBOL), that gives a fresh image the same own-install mapping as
    *OWN-COPIES*, then the locked install of each system LOCKED names
    (LOCKED-INSTALL-TABLE, #430): ROOT/NAME/VERSION/NAME.asd, built in the
-   child. NIL when there is nothing to map. Printed without
+   child. Primary names only: a secondary (package-inferred foo/bar) is left
+   to ASDF's own searches. NIL when there is nothing to map. Printed without
    *PRINT-READABLY*: SBCL base-strings print as #A(...) otherwise (#190)."
   (let* ((pinned (ignore-errors (locked-install-table root locked)))
          (root-true (and pinned (uiop:truename* root))))
     (when (or *own-copies* pinned)
       (with-standard-io-syntax
           (let ((*print-readably* nil))
-            (format nil "(let ((s (find-symbol \"*SYSTEM-DEFINITION-SEARCH-FUNCTIONS*\" \"ASDF\")) (table (quote ~S)) (root ~S) (pinned (quote ~S))) (setf (symbol-value s) (cons (lambda (name) (let* ((primary (funcall (find-symbol \"PRIMARY-SYSTEM-NAME\" \"ASDF\") name)) (file (cdr (assoc primary table :test (function string=)))) (version (cdr (assoc primary pinned :test (function string=))))) (cond (file (probe-file file)) ((and root version) (probe-file (merge-pathnames (concatenate (quote string) primary \"/\" version \"/\" primary \".asd\") root)))))) (symbol-value s))))"
+            (format nil "(let ((s (find-symbol \"*SYSTEM-DEFINITION-SEARCH-FUNCTIONS*\" \"ASDF\")) (table (quote ~S)) (root ~S) (pinned (quote ~S))) (setf (symbol-value s) (cons (lambda (name) (let* ((primary (funcall (find-symbol \"PRIMARY-SYSTEM-NAME\" \"ASDF\") name)) (file (cdr (assoc primary table :test (function string=)))) (version (and (string= primary name) (cdr (assoc primary pinned :test (function string=)))))) (cond (file (probe-file file)) ((and root version) (probe-file (merge-pathnames (concatenate (quote string) primary \"/\" version \"/\" primary \".asd\") root)))))) (symbol-value s))))"
                     *own-copies* (and root-true (namestring root-true)) pinned))))))
 
 (defun under-root-tree-p (entry root)
