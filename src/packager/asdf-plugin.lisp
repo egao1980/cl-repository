@@ -14,7 +14,8 @@
            #:check-native-libraries
            #:native-overlay-files
            #:derived-native-overlays
-           #:merge-native-overlays))
+           #:merge-native-overlays
+           #:package-depends-on))
 (in-package :cl-repository-packager/asdf-plugin)
 
 (defclass package-op (asdf:operation) ()
@@ -129,16 +130,27 @@
                (or (uiop:pathname-equal d r)
                    (uiop:subpathp d r)))))))
 
-(defun collect-external-depends-on (system)
-  "Walk SYSTEM and same-tree children (package-inferred). Return external deps.
+(defun collect-external-depends-on (system &key provides)
+  "Walk SYSTEM and same-tree children (package-inferred). Return external deps,
+   one per name (MERGE-DEP-LISTS).
    Drops in-tree names (rove/main) so OCI annotations list real packages (dissect).
    :defsystem-depends-on counts: a consumer cannot even read the .asd without it
-   (cl-stack-brotli → asdf-native)."
+   (cl-stack-brotli → asdf-native).
+   PROVIDES: the package's systems. A sibling .asd in the tree whose primary
+   is not among them is a package of its own, so it stays a dependency with
+   its version floor (#331: json-backend-jzon → json-protocol). NIL: every
+   in-tree system is part of the package."
   (let* ((root (asdf:system-source-directory system))
          (root-name (asdf:primary-system-name system))
+         (provided (mapcar #'string-downcase provides))
          (seen (make-hash-table :test #'equal))
          (external '()))
-    (labels ((walk (sys)
+    (labels ((own-package-p (child)
+               (let ((primary (asdf:primary-system-name child)))
+                 (and provided
+                      (string/= primary root-name)
+                      (not (member primary provided :test #'string=)))))
+             (walk (sys)
                (let ((n (string-downcase (asdf:component-name sys))))
                  (unless (gethash n seen)
                    (setf (gethash n seen) t)
@@ -148,11 +160,13 @@
                             (name (if (consp dep) (car dep) dep)))
                        (when name
                          (let ((child (asdf:find-system name nil)))
-                           (if (and child (same-source-tree-p child root root-name))
+                           (if (and child
+                                    (same-source-tree-p child root root-name)
+                                    (not (own-package-p child)))
                                (walk child)
-                               (pushnew dep external :test #'equal))))))))))
+                               (push dep external))))))))))
       (walk system)
-      (nreverse external))))
+      (merge-dep-lists (nreverse external)))))
 
 ;;; Native overlays by convention: a platform's overlay is every file in its
 ;;; directory, lib/<os>-<arch>/ by default, shipped into native/ (what the CI
@@ -322,6 +336,26 @@ as cuda) is kept as its own overlay."
           if sys collect sys
             else do (msg "~&; cl-repo: :install :with ~a is not findable; skipping~%" n))))
 
+(defun package-depends-on (system-name provides)
+  "The dependencies of the package built from SYSTEM-NAME that provides
+   PROVIDES: the external ones of its primary, of SYSTEM-NAME when it is a
+   secondary (#184), and of the :cl-repo (:install (:with ...)) systems
+   (#164). Siblings outside PROVIDES stay dependencies (#331). Call it again
+   when the provides list is narrowed after AUTO-PACKAGE-SPEC."
+  (let* ((requested (asdf:find-system system-name))
+         (secondary (unless (string= (asdf:primary-system-name requested)
+                                     (asdf:component-name requested))
+                      requested))
+         (system (if secondary
+                     (asdf:find-system (asdf:primary-system-name requested))
+                     requested))
+         (extra-roots (remove-duplicates
+                       (append (when secondary (list secondary))
+                               (install-with-systems system (system-cl-repo-properties system))))))
+    (apply #'merge-dep-lists
+           (mapcar (lambda (root) (collect-external-depends-on root :provides provides))
+                   (cons system extra-roots)))))
+
 (defun auto-package-spec (system-name &key (derive-native-overlays t))
   "Auto-generate a package-spec by introspecting a loaded ASDF system.
    Reads OCI packaging metadata from the system's :properties under :cl-repo.
@@ -364,12 +398,7 @@ as cuda) is kept as its own overlay."
                                (cons name (remove name found :test #'string-equal))
                                found)))
                        (list name)))
-         (extra-roots (remove-duplicates
-                       (append (when secondary (list secondary))
-                               (install-with-systems system cl-repo))))
-         (depends-on (apply #'merge-dep-lists
-                            (collect-external-depends-on system)
-                            (mapcar #'collect-external-depends-on extra-roots))))
+         (depends-on (package-depends-on system-name provides)))
     (when (and secondary
                (not (member (asdf:component-name secondary) provides :test #'string-equal)))
       (setf provides (append provides (list (asdf:component-name secondary)))))

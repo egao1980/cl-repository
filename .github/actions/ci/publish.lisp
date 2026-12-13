@@ -103,7 +103,11 @@
         (dolist (name dropped)
           (format t "~&; ci: not mounting ~a at ~a (its .asd has another :version)~%"
                   name version))
-        (setf (cl-repository-packager/build-matrix:package-spec-provides spec) kept)))
+        (setf (cl-repository-packager/build-matrix:package-spec-provides spec) kept
+              ;; Siblings left out are packages of their own: they stay
+              ;; dependencies, their deps are not inlined (#331).
+              (cl-repository-packager/build-matrix:package-spec-depends-on spec)
+              (cl-repository-packager/asdf-plugin:package-depends-on system kept))))
     (setf (cl-repository-packager/build-matrix:package-spec-version spec) version)
     ;; Sibling .asd files (systems this package does not provide) stay out of
     ;; the layer: a stale copy shadows the sibling's own package (#117).
