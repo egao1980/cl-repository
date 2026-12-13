@@ -7,7 +7,8 @@
   (:import-from :cl-oci/digest #:parse-digest #:format-digest #:digest-algorithm)
   (:import-from :cl-oci/platform #:make-platform #:platform-os)
   (:import-from :cl-oci/config #:cl-system-config #:make-cl-system-config #:config-system-name
-                #:config-depends-on #:config-cffi-libraries)
+                #:config-depends-on #:config-cffi-libraries
+                #:active-dependencies #:dependency-name #:dependency-version #:dependency-feature)
   (:import-from :cl-oci/media-types #:+oci-image-manifest-v1+ #:+oci-image-config-v1+
                 #:+oci-image-layer-tar-gzip+ #:+oci-image-index-v1+))
 (in-package :cl-oci/tests/serialization-test)
@@ -67,6 +68,39 @@
     (ok (string= (cdr (second deps)) "0.5"))
     (ok (stringp (third deps)))
     (ok (string= (third deps) "cffi"))))
+
+(deftest feature-gated-deps-round-trip
+  "#406: a (:feature EXPR DEP) dependency keeps its feature expression in the config."
+  (let* ((deps '("alexandria"
+                 (:feature :atomic-protocol-locks "bordeaux-threads")
+                 (:feature (:or :win32 (:and :darwin (:not :x86-64))) ("cffi" . "0.24"))))
+         (cfg (make-cl-system-config :system-name "fg" :version "0.1.0" :depends-on deps))
+         (json (to-json-string cfg))
+         (cfg2 (from-json 'cl-system-config json)))
+    (ok (search "\"feature\":\":atomic-protocol-locks\"" json) "the gate is in the JSON")
+    (ok (search "\"feature\":\"(:or :win32 (:and :darwin (:not :x86-64)))\"" json))
+    (ok (equal deps (config-depends-on cfg2)))))
+
+(deftest unreadable-feature-keeps-the-dependency
+  "A feature string that is no feature expression: the dependency stays, ungated."
+  (dolist (feature '("#.(error \"boom\")" "(:or :a" "(:xor :a :b)" "\"str\"" "42" "(:or . :a)"))
+    (let ((cfg (from-json 'cl-system-config
+                          (format nil "{\"system-name\":\"fg\",\"depends-on\":[{\"name\":\"b\",\"feature\":~s}]}"
+                                  feature))))
+      (ok (equal '("b") (config-depends-on cfg)) feature))))
+
+(deftest active-dependencies-follow-the-features
+  "#406: the installing Lisp keeps the gated dependencies whose feature holds."
+  (let ((deps '("a" (:feature :fg-locks ("b" . "0.9")) (:feature (:not :fg-locks) "c")
+                (:feature (:or :win32 :fg-win) "d"))))
+    (ok (equal '("a" "c") (active-dependencies deps '())))
+    (ok (equal '("a" ("b" . "0.9")) (active-dependencies deps '(:fg-locks))))
+    (ok (equal '("a" "c" "d") (active-dependencies deps '(:fg-win))))
+    (ok (equal '("a" "b" "c" "d")
+               (mapcar #'dependency-name deps)))
+    (ok (equal '(nil "0.9" nil nil) (mapcar #'dependency-version deps)))
+    (ok (equal '(nil :fg-locks (:not :fg-locks) (:or :win32 :fg-win))
+               (mapcar #'dependency-feature deps)))))
 
 (deftest cffi-libraries-round-trip
   (testing "structured cffi-libraries (name -> define-foreign-library/canary/search-path) survive round-trip"

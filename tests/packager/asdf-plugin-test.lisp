@@ -342,6 +342,13 @@
              (cl-repository-packager/asdf-plugin::merge-dep-lists
               '("a" "b") '(("a" . "1.0")) '(("a" . "1.2") "b")))))
 
+(deftest merged-deps-keep-feature-gates
+  "#406: a plain entry beats a gated one; two gates for one name join with :or."
+  (ok (equal '(("a" . "1.2") (:feature (:or :win32 :darwin) "b") (:feature :ecl ("c" . "2.0")))
+             (cl-repository-packager/asdf-plugin::merge-dep-lists
+              '((:feature :win32 "a") (:feature :win32 "b") (:feature :ecl ("c" . "2.0")))
+              '(("a" . "1.2") (:feature :darwin "b") (:feature :ecl "c"))))))
+
 (defun call-with-asds (files fn)
   "Write FILES ((name . text) ...) as NAME.asd into one fresh directory on
    the source registry, call FN, then clean up."
@@ -390,6 +397,32 @@
                                          (collect-external-depends-on (asdf:find-system "pj-back")
                                                                       :provides '("pj-back")))))
                       (ok (equal names (remove-duplicates names :test #'string=)))))))
+
+(deftest feature-gated-dependencies-keep-their-gate
+  "#406: atomic-protocol 0.1.0 listed its (:feature :atomic-protocol-locks
+   \"bordeaux-threads\") as a plain dependency. The gate stays, and an in-tree
+   system reached under a gate passes the gate on to its own dependencies."
+  (call-with-asds
+   '(("fg-lib" . "(defsystem \"fg-lib\" :version \"0.1.0\"
+  :depends-on (\"plain-x\"
+               (:feature :fg-locks (:version \"locks-x\" \"0.9\"))
+               (:feature (:or :win32 :windows) \"fg-lib/win\")))
+(defsystem \"fg-lib/win\" :depends-on (\"win-x\" (:feature :x86-64 \"win64-x\")))"))
+   (lambda ()
+     (ok (equal '("plain-x"
+                  (:feature :fg-locks ("locks-x" . "0.9"))
+                  (:feature (:or :win32 :windows) "win-x")
+                  (:feature (:and (:or :win32 :windows) :x86-64) "win64-x"))
+                (package-depends-on "fg-lib" '("fg-lib")))))))
+
+(deftest feature-gated-dependencies-in-annotations
+  "#406: the flat annotation names the package; the versioned one keeps the gate."
+  (let* ((spec (make-instance 'package-spec :name "fg" :version "0.1.0"
+                                            :depends-on '("a" (:feature :fg-locks ("b" . "0.9")))))
+         (ann (cl-repository-packager/build-matrix::make-annotations spec)))
+    (ok (equal "a,b" (gethash cl-oci/annotations:+cl-depends-on+ ann)))
+    (ok (equal "a,b@>=0.9;feature=:fg-locks"
+               (gethash cl-oci/annotations:+cl-depends-on-versioned+ ann)))))
 
 (deftest provided-sibling-is-inlined
   "A sibling the package provides ships in the same tarball: its deps come

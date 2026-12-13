@@ -500,8 +500,9 @@
     (registry-error () nil)))
 
 (defun dep-name-string (dep)
-  "Extract dependency name as string from either a string or (name . version) cons."
+  "Extract dependency name as string from a string, a (name . version) cons or
+   a (:feature expr dep)."
   (etypecase dep
     (string dep)
-    (cons (car dep))
+    (cons (cl-oci/config:dependency-name dep))
     (symbol (string-downcase (symbol-name dep)))))

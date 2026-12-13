@@ -103,6 +103,20 @@
       (ok (zerop (count-of name (fake-listings fake))) (format nil "~a never listed" name))
       (ok (zerop (count-of name (fake-fetches fake))) (format nil "~a never fetched" name)))))
 
+(deftest feature-gated-dependencies-follow-the-installing-lisp
+  "#406: a (:feature EXPR DEP) dependency enters the plan only when EXPR holds
+   for the installing Lisp. Gated packages that do not apply are never fetched."
+  (with-fake (fake '(("app" ("1.0" "lib"
+                             (:feature :cl-repo-test-absent-feature "win-only")
+                             (:feature (:not :cl-repo-test-absent-feature) ("unix-only" . "2.0"))))
+                     ("lib" ("1.0" (:feature :common-lisp "always")))
+                     ("win-only" ("1.0"))
+                     ("unix-only" ("1.0") ("2.0"))
+                     ("always" ("1.0"))))
+    (ok (equal '(("always" . "1.0") ("app" . "1.0") ("lib" . "1.0") ("unix-only" . "2.0"))
+               (plan "app")))
+    (ok (zerop (count-of "win-only" (fake-listings fake))) "win-only never listed")))
+
 (deftest newest-version-that-satisfies-is-the-only-config-fetched
   "A package with 50 versions whose newest satisfies: one config, not 50."
   (with-fake (fake `(("app" ("1.0" ("many" . "3.0")))

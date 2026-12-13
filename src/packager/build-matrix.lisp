@@ -98,16 +98,19 @@
              :documentation "The built overlay manifest.")))
 
 (defun dep-flat-name (dep)
-  "Extract flat name from a dependency (string or cons)."
-  (etypecase dep
-    (string dep)
-    (cons (car dep))))
+  "Extract flat name from a dependency (string, cons or (:feature ...))."
+  (cl-oci/config:dependency-name dep))
 
 (defun dep-versioned-string (dep)
-  "Format a dependency with version constraint: \"name\" or \"name@>=ver\"."
-  (etypecase dep
-    (string dep)
-    (cons (format nil "~a@>=~a" (car dep) (cdr dep)))))
+  "Format a dependency with version constraint and feature gate: \"name\",
+   \"name@>=ver\", \"name@>=ver;feature=(:or :win32 :windows)\" (#406)."
+  (let ((version (cl-oci/config:dependency-version dep))
+        (feature (cl-oci/config:dependency-feature dep)))
+    (format nil "~a~@[@>=~a~]~@[;feature=~a~]"
+            (cl-oci/config:dependency-name dep)
+            version
+            (and feature
+                 (with-standard-io-syntax (string-downcase (prin1-to-string feature)))))))
 
 (defmacro setf-when (place value)
   "SETF PLACE to VALUE only when VALUE is non-nil (VALUE evaluated once)."

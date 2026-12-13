@@ -21,11 +21,20 @@
 (defclass package-op (asdf:operation) ()
   (:documentation "ASDF operation to package a system as an OCI artifact."))
 
+(defun gate-dep (feature dep)
+  "DEP (a NORMALIZE-DEP form) under FEATURE too; NIL FEATURE leaves DEP as is.
+   Gates combine with :and, so the result has one (:feature ...) at most."
+  (let ((inner (cl-oci/config:dependency-feature dep)))
+    (cond ((null feature) dep)
+          ((null inner) (list :feature feature dep))
+          ((equal inner feature) dep)
+          (t (list :feature (list :and feature inner) (cl-oci/config:dependency-base dep))))))
+
 (defun normalize-dep (dep)
   "Normalize an ASDF dependency spec, preserving version constraints.
    Plain deps -> string. (:version \"name\" \"ver\") -> (\"name\" . \"ver\").
-   (:feature EXPR DEP) -> normalize DEP (feature expression ignored for metadata).
-   (:require MOD) -> NIL (dropped by callers that remove NIL)."
+   (:feature EXPR DEP) -> (:feature EXPR <normalized DEP>): the installing Lisp
+   decides (#406). (:require MOD) -> NIL (dropped by callers that remove NIL)."
   (etypecase dep
     (string (string-downcase dep))
     (symbol (string-downcase (symbol-name dep)))
@@ -35,7 +44,8 @@
         (cons (string-downcase (string (second dep))) (string (third dep))))
        (:feature
         ;; (:feature <expr> <dep>) — expr may be a list, e.g. (:or :win32 …)
-        (normalize-dep (third dep)))
+        (let ((inner (normalize-dep (third dep))))
+          (when inner (gate-dep (second dep) inner))))
        (:require
         nil)
        (t
@@ -139,7 +149,9 @@
    PROVIDES: the package's systems. A sibling .asd in the tree whose primary
    is not among them is a package of its own, so it stays a dependency with
    its version floor (#331: json-backend-jzon → json-protocol). NIL: every
-   in-tree system is part of the package."
+   in-tree system is part of the package.
+   (:feature EXPR DEP) keeps its gate (#406); an in-tree child reached under a
+   gate passes it on to its own dependencies."
   (let* ((root (asdf:system-source-directory system))
          (root-name (asdf:primary-system-name system))
          (provided (mapcar #'string-downcase provides))
@@ -150,22 +162,22 @@
                  (and provided
                       (string/= primary root-name)
                       (not (member primary provided :test #'string=)))))
-             (walk (sys)
-               (let ((n (string-downcase (asdf:component-name sys))))
-                 (unless (gethash n seen)
-                   (setf (gethash n seen) t)
+             (walk (sys gate)
+               (let ((key (cons (string-downcase (asdf:component-name sys)) gate)))
+                 (unless (gethash key seen)
+                   (setf (gethash key seen) t)
                    (dolist (raw (append (asdf:system-defsystem-depends-on sys)
                                         (asdf:system-depends-on sys)))
-                     (let* ((dep (normalize-dep raw))
-                            (name (if (consp dep) (car dep) dep)))
-                       (when name
-                         (let ((child (asdf:find-system name nil)))
+                     (let ((dep (normalize-dep raw)))
+                       (when dep
+                         (let* ((dep (gate-dep gate dep))
+                                (child (asdf:find-system (cl-oci/config:dependency-name dep) nil)))
                            (if (and child
                                     (same-source-tree-p child root root-name)
                                     (not (own-package-p child)))
-                               (walk child)
+                               (walk child (cl-oci/config:dependency-feature dep))
                                (push dep external))))))))))
-      (walk system)
+      (walk system nil)
       (merge-dep-lists (nreverse external)))))
 
 ;;; Native overlays by convention: a platform's overlay is every file in its
@@ -303,16 +315,28 @@ as cuda) is kept as its own overlay."
 
 (defun merge-dep-lists (&rest lists)
   "The deps of LISTS (NORMALIZE-DEP forms) in order, one per name: a
-   (name . version) wins over a bare name, the higher version over a lower."
+   (name . version) wins over a bare name, the higher version over a lower.
+   Feature gates (#406): a plain entry beats a gated one, two different gates
+   join with :or."
   (let ((out '()))
     (dolist (dep (apply #'append lists))
-      (let* ((name (if (consp dep) (car dep) dep))
-             (old (find name out :key (lambda (d) (if (consp d) (car d) d)) :test #'string=)))
-        (cond ((null old) (push dep out))
-              ((and (consp dep)
-                    (or (not (consp old))
-                        (uiop:version< (cdr old) (cdr dep))))
-               (setf out (substitute dep old out :test #'equal))))))
+      (let* ((name (cl-oci/config:dependency-name dep))
+             (old (find name out :key #'cl-oci/config:dependency-name :test #'string=)))
+        (if (null old)
+            (push dep out)
+            (let* ((old-version (cl-oci/config:dependency-version old))
+                   (version (cl-oci/config:dependency-version dep))
+                   (version (if (and version
+                                     (or (null old-version) (uiop:version< old-version version)))
+                                version
+                                old-version))
+                   (old-gate (cl-oci/config:dependency-feature old))
+                   (gate (cl-oci/config:dependency-feature dep))
+                   (gate (cond ((or (null old-gate) (null gate)) nil)
+                               ((equal old-gate gate) gate)
+                               (t (list :or old-gate gate))))
+                   (merged (gate-dep gate (if version (cons name version) name))))
+              (setf out (substitute merged old out :test #'equal))))))
     (nreverse out)))
 
 (defun install-with-systems (system cl-repo)
