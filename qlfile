@@ -1,6 +1,8 @@
 ql yason
 # dev-only: the client tests' file identity (setup-client skips dev-only lines) (cl-stack-pathlib 0.13.0); not in the client tree
 github egao1980/cl-stack-pathlib # dev-only
+# cl-stack-pathlib HEAD (CAS write locks, #51) depends on atomic-protocol
+github egao1980/atomic-protocol # dev-only
 ql babel
 # dexador: the egao1980 fork, 0.9.16.2; http-backend-dexador 0.2.7 requires it
 github egao1980/dexador
