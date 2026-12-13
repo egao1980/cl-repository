@@ -362,6 +362,13 @@ jobs:
             echo "::error::a quiet cold start printed compiler output"
             exit 1
           fi
+          # A DEFPACKAGE re-run against a package that has changed (export
+          # after DEFPACKAGE, two versions of one package) warns on every
+          # cold start (#433).
+          if grep -B 2 -A 4 -E 'ON-PACKAGE-VARIANCE|also (exports|shadows|uses|imports)' "$RUNNER_TEMP/cold-quiet.err"; then
+            echo "::error::package-variance warning at client start (#433)"
+            exit 1
+          fi
           cold verbose CL_REPO_VERBOSE=1
           grep -q '^; compiling' "$RUNNER_TEMP/cold-verbose.err" \
             || { echo "::error::CL_REPO_VERBOSE=1 printed no compiler output"; exit 1; }
