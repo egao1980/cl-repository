@@ -317,16 +317,52 @@
           (install-search-after-pin 'own-copy-search)
           *own-copies*))))
 
-(defun own-copies-form ()
+;;; Locked installs (#430). The table above is what the client's own ASDF
+;;; resolves wrongly. Another Lisp's ASDF scans the store in another order
+;;; (CCL's 3.3.7 met cffi-grovel/0.24.1/cffi.asd first, SBCL's 3.3.1 the
+;;; cffi-examples link to cffi's own install), so a child gets every locked
+;;; system's own install as well, whatever its scan finds.
+
+(defun resolved-outside-p (name root-true)
+  "True when the current source registry resolves NAME outside ROOT-TRUE (the
+   project checkout, CL_SOURCE_REGISTRY trees): those shadow installs on
+   purpose."
+  (let* ((found (asdf/source-registry:sysdef-source-registry-search name))
+         (true (and found (install-truename found))))
+    (and true (not (uiop:subpathp true root-true)))))
+
+(defun locked-install-table (&optional (root (systems-root)) (locked *locked-versions*))
+  "((name . version) ...): each system under ROOT whose package LOCKED (alist
+   package → version) names and whose .asd that version's install holds:
+   ROOT/NAME/VERSION/NAME.asd, NAME being the package or a provides link to
+   it. A system the current registry resolves outside ROOT is left out."
+  (let ((root-true (and locked (probe-file root) (uiop:truename* root))))
+    (when root-true
+      (loop for dir in (uiop:subdirectories root-true)
+            for name = (dir-leaf dir)
+            for owner-dir = (install-truename dir)
+            for version = (and owner-dir
+                               (cdr (assoc (dir-leaf owner-dir) locked :test #'string-equal)))
+            when (and version
+                      (probe-file (merge-pathnames (format nil "~a/~a.asd" version name) dir))
+                      (not (resolved-outside-p name root-true)))
+              collect (cons name version)))))
+
+(defun own-copies-form (&key (locked *locked-versions*) (root (systems-root)))
   "A form string, readable before ASDF is loaded (it names ASDF only through
    FIND-SYMBOL), that gives a fresh image the same own-install mapping as
-   *OWN-COPIES*. NIL when there is nothing to map. Printed without
+   *OWN-COPIES*, then the locked install of each system LOCKED names
+   (LOCKED-INSTALL-TABLE, #430): ROOT/NAME/VERSION/NAME.asd, built in the
+   child. Primary names only: a secondary (package-inferred foo/bar) is left
+   to ASDF's own searches. NIL when there is nothing to map. Printed without
    *PRINT-READABLY*: SBCL base-strings print as #A(...) otherwise (#190)."
-  (when *own-copies*
-    (with-standard-io-syntax
-      (let ((*print-readably* nil))
-        (format nil "(let ((s (find-symbol \"*SYSTEM-DEFINITION-SEARCH-FUNCTIONS*\" \"ASDF\")) (table (quote ~S))) (setf (symbol-value s) (cons (lambda (name) (let ((file (cdr (assoc (funcall (find-symbol \"PRIMARY-SYSTEM-NAME\" \"ASDF\") name) table :test (function string=))))) (and file (probe-file file)))) (symbol-value s))))"
-                *own-copies*)))))
+  (let* ((pinned (ignore-errors (locked-install-table root locked)))
+         (root-true (and pinned (uiop:truename* root))))
+    (when (or *own-copies* pinned)
+      (with-standard-io-syntax
+          (let ((*print-readably* nil))
+            (format nil "(let ((s (find-symbol \"*SYSTEM-DEFINITION-SEARCH-FUNCTIONS*\" \"ASDF\")) (table (quote ~S)) (root ~S) (pinned (quote ~S))) (setf (symbol-value s) (cons (lambda (name) (let* ((primary (funcall (find-symbol \"PRIMARY-SYSTEM-NAME\" \"ASDF\") name)) (file (cdr (assoc primary table :test (function string=)))) (version (and (string= primary name) (cdr (assoc primary pinned :test (function string=)))))) (cond (file (probe-file file)) ((and root version) (probe-file (merge-pathnames (concatenate (quote string) primary \"/\" version \"/\" primary \".asd\") root)))))) (symbol-value s))))"
+                    *own-copies* (and root-true (namestring root-true)) pinned))))))
 
 (defun under-root-tree-p (entry root)
   "ENTRY is a (:tree DIR) strictly inside ROOT: a preference entry."

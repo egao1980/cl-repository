@@ -156,3 +156,84 @@
 (defmethod asdf:perform :around ((o asdf:load-op) (c asdf:cl-source-file))
   "Load C's fasl while no other image replaces it."
   (call-with-fasl-lock (first (asdf:input-files o c)) nil (lambda () (call-next-method))))
+
+;;; A dependency that switches install (cl-repository#431). Fasls are kept
+;;; by source path, and ASDF compares timestamps only. cl+ssl compiled
+;;; against a stale copy of cffi (its macros expanded into cl+ssl's fasls)
+;;; stayed so when cffi resolved to its own install again: that install's
+;;; fasls were older than cl+ssl's. Each image records, in the fasl root,
+;;; the .asd each primary system was last defined from. When it changes, the
+;;; fasls of the systems that .asd defines are deleted: they compile again,
+;;; and ASDF recompiles their dependents after them.
+
+(defun cl-repo-fasl-root ()
+  "cl-repo's fasl root when this image compiles into it, else NIL."
+  (let ((fn (and (find-package "CL-REPO-FASL-KEY")
+                 (find-symbol "FASL-ROOT" "CL-REPO-FASL-KEY"))))
+    (and fn (fboundp fn) (funcall fn))))
+
+(defun install-record-file (root name)
+  "The file in the fasl ROOT that names the .asd system NAME was last
+   defined from."
+  (merge-pathnames (make-pathname :directory '(:relative "installs") :name name :type "install")
+                   root))
+
+(defun read-install-record (file)
+  (with-open-file (in file :if-does-not-exist nil)
+    (and in (read-line in nil))))
+
+(defun write-install-record (file asd)
+  (ensure-directories-exist file)
+  (with-open-file (out file :direction :output :if-exists :supersede)
+    (write-line asd out)))
+
+(defun asd-systems (asd)
+  "The registered systems defined from the .asd file ASD."
+  (loop for name in (asdf:registered-systems)
+        for system = (asdf:registered-system name)
+        when (and system (equal (asdf:system-source-file system) asd))
+          collect system))
+
+(defun component-files (component)
+  "COMPONENT and the source files below it."
+  (if (typep component 'asdf:parent-component)
+      (loop for child in (asdf:component-children component)
+            append (component-files child))
+      (and (typep component 'asdf:source-file) (list component))))
+
+(defun forget-compiled-files (asd root)
+  "Delete the compile outputs under ROOT of every source file of the systems
+   ASD defines, each under its fasl's lock."
+  (let ((compile (asdf:make-operation 'asdf:compile-op)))
+    (dolist (system (asd-systems asd))
+      (dolist (file (component-files system))
+        (dolist (out (ignore-errors (asdf:output-files compile file)))
+          (when (and out (uiop:subpathp out root) (probe-file out))
+            (call-with-fasl-lock out t (lambda () (uiop:delete-file-if-exists out)))))))))
+
+(defun note-system-install (system)
+  "Record the .asd SYSTEM (a primary system) was defined from. When another
+   .asd defined it last time, forget its compiled files first
+   (FORGET-COMPILED-FILES). Only for systems whose fasls go to cl-repo's
+   fasl root; never signals."
+  (ignore-errors
+    (let* ((asd (asdf:system-source-file system))
+           (root (cl-repo-fasl-root))
+           (name (asdf:component-name system)))
+      (when (and asd root
+                 (equal name (asdf:primary-system-name name))
+                 (uiop:subpathp (asdf:apply-output-translations asd) root))
+        (let* ((record (install-record-file root name))
+               (now (namestring asd))
+               (before (read-install-record record)))
+          (unless (equal before now)
+            (when before
+              (forget-compiled-files asd root))
+            (write-install-record record now)))))))
+
+(let ((define-op (find-symbol "DEFINE-OP" "ASDF")))
+  ;; ASDF 3.3 and later define a system by DEFINE-OP
+  (when define-op
+    (eval `(defmethod asdf:perform :after ((o ,define-op) (s asdf:system))
+             "Note the install the .asd of S came from (NOTE-SYSTEM-INSTALL)."
+             (note-system-install s)))))
