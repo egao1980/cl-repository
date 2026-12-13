@@ -1923,6 +1923,25 @@
       ;; NIL removes it again.
       (setf (process-protocol:environment-variable "SBCL_HOME") saved))))
 
+(deftest cl-repo-run-leaves-sigint-to-the-child
+  "#205: Ctrl-C reaches the whole foreground group. While `cl-repo run` waits
+   for its command, a SIGINT to the wrapper is ignored: it waits and returns
+   the child's exit code. The child starts with SIGINT at its default (not
+   inherited as ignored), and the wrapper's handler is restored afterwards."
+  (if (or (uiop:os-windows-p) (not (process-protocol:signals-supported-p)))
+      (skip "no POSIX signals here")
+      (let ((before (process-protocol:get-signal :sigint)))
+        (testing "SIGINT to the wrapper: no condition, child's exit code"
+          (ok (eql 7 (handler-case
+                         (cl-repository-client/project:run-foreground-command
+                          '("/bin/sh" "-c" "kill -INT $PPID; sleep 0.3; exit 7"))
+                       (serious-condition (c) c)))))
+        (testing "the child gets SIGINT with its default action"
+          (ok (not (eql 0 (cl-repository-client/project:run-foreground-command
+                           '("/bin/sh" "-c" "kill -INT $$; exit 0"))))))
+        (testing "the wrapper's handler is restored"
+          (ok (eq before (process-protocol:get-signal :sigint)))))))
+
 (deftest a-test-image-killed-by-a-signal-says-so
   "#210: exit code 137 is signal 9, not a failed assertion."
   (let ((m (princ-to-string (make-condition 'cl-repository-client/project:tests-failed

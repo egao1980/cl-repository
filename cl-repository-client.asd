@@ -5,7 +5,7 @@
   :description "Client library for installing CL packages from OCI registries"
   :class :package-inferred-system
   :pathname "src/client"
-  :depends-on ("cl-repository-client/all")
+  :depends-on ("cl-repository-client/all" (:version "process-protocol" "0.7.0"))
   :in-order-to ((test-op (test-op "cl-repository-client/tests"))))
 
 (defsystem "cl-repository-client/tests"
