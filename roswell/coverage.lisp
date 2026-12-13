@@ -147,6 +147,22 @@
     (when (checkout-file-p c)
       (setf (gethash (namestring (asdf:component-pathname c)) *compiled*) t))))
 
+;;; sb-cover keeps a code component's marks in that component, held weakly,
+;;; and copies them into the file's record only on a refresh. The top-level
+;;; code of a file (defpackage, the DEFUN forms) is garbage once the file has
+;;; loaded: a GC before FINISH (a cold fasl root compiles the dependencies
+;;; after the project's files load) takes its marks along (#342). So copy
+;;; them right after each instrumented file loads.
+(defun refresh-marks ()
+  (let ((fn (find-symbol "REFRESH-COVERAGE-BITS" "SB-COVER")))
+    (when (and fn (fboundp fn))
+      (funcall fn))))
+
+(defmethod asdf:perform :after ((o asdf:load-op) (c asdf:file-component))
+  (when (and (typep c 'asdf:cl-source-file)
+             (instrumented-system-p (asdf:component-name (asdf:component-system c))))
+    (refresh-marks)))
+
 (defun expression-counts ()
   "((file expressions-hit expressions branches-hit branches) ...) for the
    instrumented files in the checkout: the counts of sb-cover's HTML index.
@@ -156,7 +172,7 @@
         (all (find-symbol "ALL-OF" "SB-COVER"))
         (table (car (symbol-value (find-symbol "*CODE-COVERAGE-INFO*" "SB-C")))))
     (when (and info ok all (fboundp info) (hash-table-p table))
-      (sb-cover::refresh-coverage-bits)
+      (refresh-marks)
       (loop for file being the hash-keys of table
             when (under-p file *checkout*)
               append (ignore-errors

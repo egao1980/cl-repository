@@ -119,7 +119,7 @@ end_of_record
   (with-open-file (o path :direction :output :if-exists :supersede)
     (write-string text o)))
 
-(defun call-with-covdemo (fail thunk)
+(defun call-with-covdemo (fail thunk &optional gc)
   (let* ((name (format nil "cl-repo-covdemo-~36r" (random (expt 36 6) (make-random-state t))))
          (dir (uiop:ensure-directory-pathname
                (merge-pathnames name (uiop:temporary-directory))))
@@ -153,10 +153,11 @@ end_of_record
                 (format nil "(defpackage :covdemo-test (:use :cl) (:export #:run))
 (in-package :covdemo-test)
 (defun run ()
+  ~:[~;(sb-ext:gc :full t)~]
   (assert (equal '(:positive 1) (covdemo:classify 1)))
   (assert (= 4 (covdemo-extra:twice 2)))
   ~:[~;(error \"failing on purpose\")~])
-" fail))
+" gc fail))
     (unwind-protect
          (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" dir)))
            (ensure-directories-exist cl-repository-client/installer::*systems-root*)
@@ -166,8 +167,8 @@ end_of_record
       (asdf:clear-system (format nil "~a/extra" name))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
-(defmacro with-covdemo ((name dir &key fail) &body body)
-  `(call-with-covdemo ,fail (lambda (,name ,dir) (declare (ignorable ,name ,dir)) ,@body)))
+(defmacro with-covdemo ((name dir &key fail gc) &body body)
+  `(call-with-covdemo ,fail (lambda (,name ,dir) (declare (ignorable ,name ,dir)) ,@body) ,gc))
 
 (defun coverage-supported-p ()
   (ignore-errors (check-coverage-supported
@@ -202,6 +203,35 @@ end_of_record
                 "some lines run, some (UNUSED, the else branch) do not")
             (ok (= 1 (file-coverage-branches-hit main)) "one way of the IF taken")
             (ok (= 2 (file-coverage-branches main))))))))
+
+(defun lcov-line-hits (lcov file)
+  "((line . hits) ...) of the LCOV record whose SF ends in FILE."
+  (with-open-file (s lcov)
+    (loop with in = nil
+          for line = (read-line s nil)
+          while line
+          when (uiop:string-prefix-p "SF:" line)
+            do (setf in (uiop:string-suffix-p line file))
+          when (and in (uiop:string-prefix-p "DA:" line))
+            collect (destructuring-bind (n hits)
+                        (uiop:split-string (subseq line 3) :separator ",")
+                      (cons (parse-integer n) (parse-integer hits))))))
+
+(deftest coverage-keeps-load-time-marks-across-a-gc
+  "A full GC between load and report (a cold fasl root compiles the
+   dependencies, which allocates a lot) keeps the marks of forms that run
+   at load: the defpackage and the DEFUN line of UNUSED (#342)."
+  (if (not (coverage-supported-p))
+      (skip "needs SBCL 2.6.0+ with a separate core")
+      (with-covdemo (name dir :gc t)
+        (let ((lcov (merge-pathnames "lcov.info" dir)))
+          (cl-repository-client/project:cmd-test
+           :directory dir :system name :sync nil
+           :coverage (list :lcov (namestring lcov)))
+          (let ((hits (lcov-line-hits lcov "main.lisp")))
+            (ok (eql 1 (cdr (assoc 1 hits))) "defpackage, run at load")
+            (ok (eql 1 (cdr (assoc 7 hits))) "(defun unused, run at load")
+            (ok (eql 0 (cdr (assoc 8 hits))) "UNUSED's body, never called"))))))
 
 (deftest coverage-minimum-fails-a-passing-suite
   (if (not (coverage-supported-p))
