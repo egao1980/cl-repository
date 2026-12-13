@@ -43,7 +43,9 @@
            #:client-tree-mode
            #:apply-client-tree-mode
            #:*extra-with*
-           #:*extra-sources*))
+           #:*extra-sources*
+           #:publish-force-p
+           #:publish-skip-p))
 (in-package :cl-repository-ci-lib)
 
 (defvar *extra-with* nil
@@ -456,3 +458,34 @@
       (format t "~&; ci: client-tree ~(~a~)~:[~; (cl-repo.lock is not written)~]~%"
               mode (and (eq mode :accept) writes (boundp writes)))
       mode)))
+
+;;; cl-repository#426: the build is not byte-reproducible, so pushing a
+;;; version again changes its digest and clients that hold it warn. The
+;;; publish phase skips a tag the registry already has; force republishes.
+
+(defun publish-force-p (&optional (value (nonempty-env "CL_REPO_PUBLISH_FORCE")))
+  "True when CL_REPO_PUBLISH_FORCE (VALUE) is true, 1 or yes. Unset, empty,
+   false, 0 or no: NIL. Anything else signals an error."
+  (let ((value (and value (string-trim '(#\Space #\Tab #\Newline #\Return) value))))
+    (cond ((or (null value) (zerop (length value))) nil)
+          ((member value '("true" "1" "yes") :test #'string-equal) t)
+          ((member value '("false" "0" "no") :test #'string-equal) nil)
+          (t (error "CL_REPO_PUBLISH_FORCE (force input) takes true or false, not ~s" value)))))
+
+(defun publish-skip-p (repository version &key exists-p (force (publish-force-p)))
+  "True when REPOSITORY:VERSION is already on the registry and FORCE is off:
+   the publish phase then pushes nothing. EXISTS-P is called with REPOSITORY
+   and VERSION. A failing check publishes, as before the check existed."
+  (cond (force
+         (format t "~&; ci: force: publishing ~a:~a even if it is on the registry~%"
+                 repository version)
+         nil)
+        ((handler-case (funcall exists-p repository version)
+           (error (e)
+             (format t "~&; ci: could not check ~a:~a on the registry (~a); publishing~%"
+                     repository version e)
+             nil))
+         (format t "~&; ci: ~a:~a is already on the registry: not publishing it again ~
+                    (force input to republish)~%"
+                 repository version)
+         t)))

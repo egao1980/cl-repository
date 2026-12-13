@@ -48,6 +48,13 @@ inputs:
     description: Publish namespace
     required: false
     default: "egao1980/cl-systems"
+  force:
+    description: >-
+      phase publish: "true" pushes the version even when the registry already
+      has it. Default: a version already there is left alone (a rebuild gets a
+      new digest; cl-repository#426).
+    required: false
+    default: "false"
   coverage:
     description: >-
       phase test: "true" runs `cl-repo test --coverage` (SBCL 2.6+): a summary
@@ -100,6 +107,7 @@ runs:
         CL_REPO_COVERAGE: ${{ inputs.coverage }}
         CL_REPO_COVERAGE_MIN: ${{ inputs.coverage-min }}
         CL_REPO_CI_CLIENT_TREE: ${{ inputs.client-tree }}
+        CL_REPO_PUBLISH_FORCE: ${{ inputs.force }}
       run: |
         # cl-repository#375: input, else the job's CL_REPO_CLIENT_TREE, else accept
         export CL_REPO_CLIENT_TREE="${CL_REPO_CI_CLIENT_TREE:-${CL_REPO_CLIENT_TREE:-accept}}"

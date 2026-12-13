@@ -70,67 +70,74 @@
               :password (or (%env "GITHUB_TOKEN")
                             (error "GITHUB_TOKEN required"))))
        (reg (cl-oci-client/registry:make-registry
-             (format nil "https://~a" registry-url) :auth auth)))
+             (format nil "https://~a" registry-url) :auth auth))
+       (skip (cl-repository-ci-lib:publish-skip-p
+              ;; cl-repository#426: a rebuild of a version already on the
+              ;; registry gets a new digest; leave the published one alone.
+              (format nil "~a/~a" namespace (cl-oci/system-names:oci-package-name system))
+              version
+              :exists-p (lambda (repository tag)
+                          (cl-oci-client/pull:manifest-exists-p reg repository tag)))))
   (format t "~&; ci: publish ~a:~a~%" system version)
-  (cl-repository-ci-lib:log-stage "package spec" (format nil "~a:~a" system version))
-  (%maybe-load-hook "pre-publish")
-  (%hide-bootstrap (asdf:system-source-directory system))
-  (let ((spec (cl-repository-packager/asdf-plugin:auto-package-spec system))
-        (result nil))
-    ;; Keep auto-package-spec provides (slash secondaries included). Drop tests only.
-    ;; Slash names are recorded in the annotation; publisher does not mount extra GHCR repos for them.
-    ;; The published system first (the publisher pushes to the first name's
-    ;; repo); siblings whose .asd declares another :version are not mounted.
-    ;; An explicit system input from a multi-.asd checkout publishes that
-    ;; system alone (plus slash secondaries) unless its .asd sets :provides.
-    (multiple-value-bind (own siblings)
-        (cl-repository-ci-lib:own-provides
-         system
-         (cl-repository-packager/asdf-plugin:filter-publish-provides
-          system (cl-repository-packager/build-matrix:package-spec-provides spec))
-         :explicit-system (or (%env "CL_REPO_SYSTEM") (%env "PKG_SYSTEM"))
-         :declared-provides (getf (cl-repository-ci-lib:system-cl-repo-properties
-                                   (asdf:find-system system))
-                                  :provides)
-         :source-dir (uiop:getcwd))
-      (dolist (name siblings)
-        (format t "~&; ci: not mounting sibling ~a (its own .asd; set :cl-repo :provides to mount it)~%"
-                name))
-      (multiple-value-bind (kept dropped)
-          (cl-repository-ci-lib:publish-provides
-           system version own
-           (cl-repository-ci-lib:discover-asd-system-versions (uiop:getcwd)))
-        (dolist (name dropped)
-          (format t "~&; ci: not mounting ~a at ~a (its .asd has another :version)~%"
-                  name version))
-        (setf (cl-repository-packager/build-matrix:package-spec-provides spec) kept
-              ;; Siblings left out are packages of their own: they stay
-              ;; dependencies, their deps are not inlined (#331).
-              (cl-repository-packager/build-matrix:package-spec-depends-on spec)
-              (cl-repository-packager/asdf-plugin:package-depends-on system kept))))
-    (setf (cl-repository-packager/build-matrix:package-spec-version spec) version)
-    ;; Sibling .asd files (systems this package does not provide) stay out of
-    ;; the layer: a stale copy shadows the sibling's own package (#117).
-    (let ((stashed (%stash-sibling-asds
-                    (cl-repository-ci-lib:sibling-asd-files
-                     (uiop:getcwd)
-                     (cl-repository-packager/build-matrix:package-spec-provides spec)))))
-      (cl-repository-ci-lib:log-stage "build layers")
-      (unwind-protect
-           (setf result (cl-repository-packager/build-matrix:build-package spec))
-        (%restore-sibling-asds stashed)))
-    (cl-repository-ci-lib:log-stage "push" (format nil "~a/~a:~a" namespace system version))
-    (format t "~&Publishing ~a/~a:~a~%" namespace system version)
-    (cl-repository-packager/publisher:publish-package
-     reg namespace version result spec :skip-catalog t)
-    ;; Packager 0.16.0 treated skip-catalog as "also skip :latest". The
-    ;; package repo is writable by this workflow — write anchors here so
-    ;; canned publish works before a newer packager image is pinned.
-    ;; A packager with SPEC-CANONICAL-NAME (cl-repository#287) writes them
-    ;; itself and leaves out secondaries whose tag it did not push.
-    (unless (find-symbol "SPEC-CANONICAL-NAME" :cl-repository-packager/publisher)
-      (cl-repository-ci-lib:log-stage "anchors")
-      (%write-system-name-anchors reg namespace version spec))
-    (format t "~&Published ~a/~a:~a~%" namespace system version))
-  (%maybe-load-hook "post-publish")
+  (unless skip (cl-repository-ci-lib:log-stage "package spec" (format nil "~a:~a" system version))
+    (%maybe-load-hook "pre-publish")
+    (%hide-bootstrap (asdf:system-source-directory system))
+    (let ((spec (cl-repository-packager/asdf-plugin:auto-package-spec system))
+          (result nil))
+      ;; Keep auto-package-spec provides (slash secondaries included). Drop tests only.
+      ;; Slash names are recorded in the annotation; publisher does not mount extra GHCR repos for them.
+      ;; The published system first (the publisher pushes to the first name's
+      ;; repo); siblings whose .asd declares another :version are not mounted.
+      ;; An explicit system input from a multi-.asd checkout publishes that
+      ;; system alone (plus slash secondaries) unless its .asd sets :provides.
+      (multiple-value-bind (own siblings)
+          (cl-repository-ci-lib:own-provides
+           system
+           (cl-repository-packager/asdf-plugin:filter-publish-provides
+            system (cl-repository-packager/build-matrix:package-spec-provides spec))
+           :explicit-system (or (%env "CL_REPO_SYSTEM") (%env "PKG_SYSTEM"))
+           :declared-provides (getf (cl-repository-ci-lib:system-cl-repo-properties
+                                     (asdf:find-system system))
+                                    :provides)
+           :source-dir (uiop:getcwd))
+        (dolist (name siblings)
+          (format t "~&; ci: not mounting sibling ~a (its own .asd; set :cl-repo :provides to mount it)~%"
+                  name))
+        (multiple-value-bind (kept dropped)
+            (cl-repository-ci-lib:publish-provides
+             system version own
+             (cl-repository-ci-lib:discover-asd-system-versions (uiop:getcwd)))
+          (dolist (name dropped)
+            (format t "~&; ci: not mounting ~a at ~a (its .asd has another :version)~%"
+                    name version))
+          (setf (cl-repository-packager/build-matrix:package-spec-provides spec) kept
+                ;; Siblings left out are packages of their own: they stay
+                ;; dependencies, their deps are not inlined (#331).
+                (cl-repository-packager/build-matrix:package-spec-depends-on spec)
+                (cl-repository-packager/asdf-plugin:package-depends-on system kept))))
+      (setf (cl-repository-packager/build-matrix:package-spec-version spec) version)
+      ;; Sibling .asd files (systems this package does not provide) stay out of
+      ;; the layer: a stale copy shadows the sibling's own package (#117).
+      (let ((stashed (%stash-sibling-asds
+                      (cl-repository-ci-lib:sibling-asd-files
+                       (uiop:getcwd)
+                       (cl-repository-packager/build-matrix:package-spec-provides spec)))))
+        (cl-repository-ci-lib:log-stage "build layers")
+        (unwind-protect
+             (setf result (cl-repository-packager/build-matrix:build-package spec))
+          (%restore-sibling-asds stashed)))
+      (cl-repository-ci-lib:log-stage "push" (format nil "~a/~a:~a" namespace system version))
+      (format t "~&Publishing ~a/~a:~a~%" namespace system version)
+      (cl-repository-packager/publisher:publish-package
+       reg namespace version result spec :skip-catalog t)
+      ;; Packager 0.16.0 treated skip-catalog as "also skip :latest". The
+      ;; package repo is writable by this workflow — write anchors here so
+      ;; canned publish works before a newer packager image is pinned.
+      ;; A packager with SPEC-CANONICAL-NAME (cl-repository#287) writes them
+      ;; itself and leaves out secondaries whose tag it did not push.
+      (unless (find-symbol "SPEC-CANONICAL-NAME" :cl-repository-packager/publisher)
+        (cl-repository-ci-lib:log-stage "anchors")
+        (%write-system-name-anchors reg namespace version spec))
+      (format t "~&Published ~a/~a:~a~%" namespace system version))
+    (%maybe-load-hook "post-publish"))
   (cl-repository-ci-lib:log-stage "done"))
