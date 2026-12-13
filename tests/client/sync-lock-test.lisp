@@ -1,9 +1,11 @@
 (defpackage :cl-repository-client/tests/sync-lock-test
   (:use :cl :rove)
-  (:import-from :cl-repository-client/project #:cmd-sync #:cmd-test #:cmd-lock-project)
+  (:import-from :cl-repository-client/project #:cmd-sync #:cmd-test #:cmd-lock-project
+                #:not-a-project)
   (:import-from :cl-repository-client/sync-lock
                 #:lockfile-not-current #:lockfile-stale-reason #:closure-packages
-                #:closure-line-conflicts #:lockfile-tag-moved #:project-inputs
+                #:closure-line-conflicts #:lockfile-tag-moved #:lockfile-tag-superseded
+                #:project-inputs
                 #:closure-client-packages #:client-tree-version-mismatch
                 #:client-tree-version-mismatch-system #:client-tree-version-mismatch-locked
                 #:client-tree-version-mismatch-client #:install-locked-version
@@ -949,6 +951,108 @@
         (ok (and e (search "published again" (princ-to-string e))) (format nil "~a" e)))
       (ok (resolved-p (sync dir)) "a sync resolves instead of failing")
       (ok (equal *closure-lock* (lock-of dir)) "and rewrites the lock"))))
+
+;;; #368: two locks pin one version at two digests (a stale one from before
+;;; the tag was published again, a fresh one). Each sync swapped the shared
+;;; install tree to its own digest, back and forth.
+
+(defparameter *stale-b-body* (babel:string-to-octets "{\"stale\":\"cl-repo-lk-b\"}"))
+
+(defun stale-b-digest ()
+  (cl-oci/digest:format-digest (cl-oci/digest:compute-digest *stale-b-body*)))
+
+(defun call-with-republished-b (dir thunk)
+  "DIR's lock pins cl-repo-lk-b 2.0 at a stale digest the registry still
+   serves; the tag now names sha256:new-b, and the install tree holds that
+   image, as another project's sync left it."
+  (sync dir)
+  (let ((lock (merge-pathnames "cl-repo.lock" dir)))
+    (write-lockfile (mapcar (lambda (e)
+                              (if (string= (lockfile-entry-system e) "cl-repo-lk-b")
+                                  (lock-entry-for "cl-repo-lk-b" "2.0" (stale-b-digest)
+                                                  "https://fake.test")
+                                  e))
+                            (read-lockfile lock))
+                    lock
+                    (read-lockfile-inputs lock)))
+  (cl-repository-client/installer::record-installed-index-digest
+   (system-install-path "cl-repo-lk-b" "2.0") "sha256:new-b")
+  (with-stubs ((cl-oci-client/pull:pull-manifest-raw
+                (lambda (registry repository reference)
+                  (cond ((string= reference (stale-b-digest))
+                         (values *stale-b-body* 200 (make-hash-table :test 'equal)))
+                        ((and (string= (repository-name repository) "cl-repo-lk-b")
+                              (string= reference "2.0"))
+                         (let ((headers (make-hash-table :test 'equal)))
+                           (setf (gethash "docker-content-digest" headers) "sha256:new-b")
+                           (values (babel:string-to-octets "{}") 200 headers)))
+                        (t (fake-manifest registry repository reference))))))
+    (with-stubs ((cl-oci-client/registry:registry-request-batch
+                  ;; HEADs of the tags: the republished lk-b 2.0 names new-b
+                  (lambda (requests &rest keys)
+                    (declare (ignore keys))
+                    (loop for (nil nil path) in requests
+                          for parts = (uiop:split-string path :separator "/")
+                          for name = (nth 3 parts)
+                          for tag = (car (last parts))
+                          collect (let ((headers (make-hash-table :test 'equal)))
+                                    (setf (gethash "docker-content-digest" headers)
+                                          (if (and (string= name "cl-repo-lk-b") (string= tag "2.0"))
+                                              "sha256:new-b"
+                                              (fake-digest name tag)))
+                                    (list nil 200 headers))))))
+      (funcall thunk))))
+
+(defun b-installs (calls)
+  (remove "cl-repo-lk-b" (calls-installs calls) :key #'car :test-not #'string=))
+
+(deftest issue-368-a-stale-pin-does-not-swap-back-the-tree-the-tag-names
+  (with-fake-registry (dir)
+    (call-with-republished-b
+     dir
+     (lambda ()
+       (let ((calls (sync dir)))
+         (ok (null (b-installs calls))
+             (format nil "the tree that holds the tag's image stays: ~s" (b-installs calls)))
+         (ok (equal "sha256:new-b"
+                    (lockfile-entry-index-digest
+                     (find "cl-repo-lk-b" (read-lockfile (merge-pathnames "cl-repo.lock" dir))
+                           :key #'lockfile-entry-system :test #'string=)))
+             "the lock is resolved again and pins the tag's image")
+         (ok (equal "sha256:new-b" (cl-repository-client/installer::installed-index-digest
+                                    (system-install-path "cl-repo-lk-b" "2.0")))
+             "the install tree still records the tag's image"))))))
+
+(deftest issue-368-locked-reports-a-stale-pin-instead-of-swapping
+  (with-fake-registry (dir)
+    (call-with-republished-b
+     dir
+     (lambda ()
+       (let ((e (handler-case (progn (sync dir :locked t) nil)
+                  (lockfile-not-current (e) e))))
+         (ok e "--locked: the lock is not current")
+         (ok (and e (search "published again" (princ-to-string e))) (format nil "~a" e))
+         (ok (null (b-installs *calls*)) "nothing pulled")
+         (ok (signals (cl-repository-client/sync-lock::entry-reference
+                       (lock-entry-for "cl-repo-lk-b" "2.0" (stale-b-digest) "https://fake.test")
+                       nil "ns/cl-repo-lk-b" "2.0")
+                      'lockfile-tag-superseded)
+             "LOCKFILE-TAG-SUPERSEDED"))))))
+
+(deftest issue-368-a-directory-without-a-project-touches-no-lock
+  (with-fake-registry (dir)
+    (sync dir)
+    (let ((bare (merge-pathnames "bare/" dir)))
+      (ensure-directories-exist bare)
+      (uiop:copy-file (merge-pathnames "cl-repo.lock" dir) (merge-pathnames "cl-repo.lock" bare))
+      (uiop:delete-directory-tree (merge-pathnames "systems/" (uiop:pathname-parent-directory-pathname dir))
+                                  :validate t)
+      (setf *calls* (make-calls))
+      (let ((e (handler-case (progn (cmd-sync :directory bare) nil)
+                 (not-a-project (e) e))))
+        (ok e "NOT-A-PROJECT")
+        (ok (and e (search "no .asd and no qlfile" (princ-to-string e))) (format nil "~a" e))
+        (ok (null (calls-installs *calls*)) "nothing installed from the lock")))))
 
 (deftest issue-216-a-latest-install-is-locked-at-the-anchors-release
   "cl-repository#216: cl+ssl has no :version and is published at commit

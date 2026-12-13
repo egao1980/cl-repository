@@ -75,7 +75,9 @@
            #:refresh-stale-installs
            #:mutable-tag-p
            #:lockfile-tag-moved
-           #:lockfile-tag-moved-system))
+           #:lockfile-tag-moved-system
+           #:lockfile-tag-superseded
+           #:lockfile-tag-superseded-directory))
 (in-package :cl-repository-client/sync-lock)
 
 ;;; cl-repo.lock as the record of a project's dependency closure: the
@@ -790,6 +792,24 @@
                      (lockfile-tag-moved-system c) (lockfile-tag-moved-version c)
                      (lockfile-tag-moved-actual c) (lockfile-tag-moved-expected c)))))
 
+(define-condition lockfile-tag-superseded (lockfile-tag-moved)
+  ((directory :initarg :directory :reader lockfile-tag-superseded-directory))
+  (:documentation
+   "A cl-repo.lock entry pins a release that was published again, and the
+    shared install tree already holds the image its tag names now (another
+    project's sync put it there). Pulling the pin would swap that tree back,
+    and the other project's next sync would swap it again (#368): the lock is
+    stale, as when the pinned digest is gone (LOCKFILE-TAG-MOVED). A sync
+    resolves again and pins the tag's image; --locked reports the lock not
+    current.")
+  (:report (lambda (c s)
+             (format s "~a ~a was published again (~a) and ~a holds that image; ~
+                        the lock pins ~a"
+                     (lockfile-tag-moved-system c) (lockfile-tag-moved-version c)
+                     (lockfile-tag-moved-actual c)
+                     (uiop:native-namestring (lockfile-tag-superseded-directory c))
+                     (lockfile-tag-moved-expected c)))))
+
 (defun locked-digest-reference (entry registry repository moved)
   "The digest ENTRY records, to pull ENTRY by now that its tag names
    another one (MOVED, the LOCKFILE-DIGEST-MISMATCH): the locked manifest
@@ -824,7 +844,9 @@
    :version is installed as \"latest\", which need not be a tag (#163).
    A tag that moved, latest (#222) or a release published again (#324), is
    no mismatch: the locked digest is pulled while the registry serves it
-   (LOCKED-DIGEST-REFERENCE), and LOCKFILE-TAG-MOVED says when it does not."
+   (LOCKED-DIGEST-REFERENCE), and LOCKFILE-TAG-MOVED says when it does not.
+   When the install tree already holds the image the tag names now, the pin
+   is not pulled over it: LOCKFILE-TAG-SUPERSEDED (#368)."
   (let ((digest (or (lockfile-entry-index-digest entry) "")))
     (block found
       (handler-bind ((not-found-error
@@ -835,12 +857,24 @@
                                version (lockfile-entry-system entry) digest)
                           (return-from found digest))))
                      (lockfile-digest-mismatch
-                      (lambda (e)
-                        ;; a release tag published again too (#324): the
-                        ;; lock pins the old image, pulled by its digest
-                        (when (plusp (length digest))
-                          (return-from found
-                            (locked-digest-reference entry registry repository e))))))
+                       (lambda (e)
+                         ;; the install tree holds the tag's image already (another
+                         ;; project's sync): pulling the pin swaps it back (#368)
+                         (let ((dir (system-install-path (lockfile-entry-system entry)
+                                                         (princ-to-string version))))
+                           (when (and (uiop:directory-exists-p dir)
+                                      (equal (installed-index-digest dir)
+                                             (lockfile-digest-mismatch-actual e)))
+                             (error 'lockfile-tag-superseded
+                                    :system (lockfile-entry-system entry)
+                                    :version (lockfile-entry-version entry)
+                                    :expected digest :actual (lockfile-digest-mismatch-actual e)
+                                    :directory dir)))
+                         ;; a release tag published again too (#324): the
+                         ;; lock pins the old image, pulled by its digest
+                         (when (plusp (length digest))
+                           (return-from found
+                             (locked-digest-reference entry registry repository e))))))
         (verify-lockfile-entry-digest entry registry repository version)
         version))))
 

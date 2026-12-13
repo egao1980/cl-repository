@@ -83,7 +83,9 @@
            #:split-lisp-command-args
            #:expand-lisp-command
            #:client-release-version
-           #:cmd-client-version))
+           #:cmd-client-version
+           #:not-a-project
+           #:not-a-project-directory))
 (in-package :cl-repository-client/project)
 
 (defvar *default-ql-dist* "https://beta.quicklisp.org/dist/quicklisp.txt"
@@ -228,6 +230,16 @@
 (defun secondary-system-name-p (name)
   (find #\/ name))
 
+(define-condition not-a-project (error)
+  ((directory :initarg :directory :reader not-a-project-directory))
+  (:documentation
+   "A project command ran in a directory with neither a top-level .asd nor a
+    qlfile. Signalled before cl-repo.lock is read (#368: `cl-repo run` in such
+    a directory installed a stale lock over the shared tree, then failed).")
+  (:report (lambda (c s)
+             (format s "cl-repo: no .asd and no qlfile in ~a"
+                     (not-a-project-directory c)))))
+
 (defun discover-project-system (&optional (directory (uiop:getcwd)))
   "The project system. NIL when the directory has a qlfile and no .asd.
    Errors when several primary systems do not match the directory name."
@@ -239,7 +251,7 @@
       ((null names)
        (if (probe-file (merge-pathnames "qlfile" dir))
            nil
-           (error "cl-repo: no .asd and no qlfile in ~a" dir)))
+           (error 'not-a-project :directory dir)))
       ((= (length names) 1) (first names))
       ((and dir-name (find dir-name names :test #'string-equal))
        (find dir-name names :test #'string-equal))
@@ -1070,6 +1082,10 @@ install tree, since the project's .asd is read in this image."
         (*requested-overlay* (overlay-request overlay)))
     (when (member (namestring dir) *sync-stack* :test #'equal)
       (return-from cmd-sync nil))
+    ;; no project here: fail before the lock is read, let alone installed (#368)
+    (when (and (null *sync-stack*) (null system) (not (eq locked :restore))
+               (not (project-directory-p dir)))
+      (error 'not-a-project :directory dir))
     (let* ((outer (null *sync-stack*))
            (*use-lockfile* (and *use-lockfile* lock))
            (installs '())
