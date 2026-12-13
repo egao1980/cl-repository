@@ -44,6 +44,8 @@
                 #:check-coverage-supported #:coverage-source #:read-lcov
                 #:read-expression-counts #:add-expression-counts
                 #:print-coverage-summary #:check-coverage-minimum)
+  (:import-from :process-protocol #:set-signal #:get-signal #:signals-supported-p
+                #:process-signal-error)
   (:export #:client-source-tree
            #:*sync-with*
            #:*use-lockfile*
@@ -85,7 +87,8 @@
            #:client-release-version
            #:cmd-client-version
            #:not-a-project
-           #:not-a-project-directory))
+           #:not-a-project-directory
+           #:run-foreground-command))
 (in-package :cl-repository-client/project)
 
 (defvar *default-ql-dist* "https://beta.quicklisp.org/dist/quicklisp.txt"
@@ -1740,6 +1743,30 @@ install tree, since the project's .asd is read in this image."
       t))
   #-(and sbcl (not win32)) nil)
 
+(defun run-foreground-command (command)
+  "Run COMMAND (a list) on this terminal and return its exit code. Ctrl-C
+   sends SIGINT to the whole foreground group: the child handles it, and the
+   wrapper waits for the child instead of dying with a backtrace (#205).
+   While the child runs, SIGINT here gets a handler that does nothing; a Lisp
+   function, not :IGNORE, so the child starts with SIGINT at its default (an
+   ignored signal is inherited across exec). The handler set before is
+   restored after."
+  (let* ((guard (and (not (uiop:os-windows-p)) (signals-supported-p)))
+         (saved (and guard (get-signal :sigint)))
+         (installed (and guard
+                         (handler-case
+                             (progn (set-signal :sigint (lambda (signo) (declare (ignore signo))))
+                               t)
+                           (process-signal-error () nil)))))
+    (unwind-protect
+         (nth-value 2 (uiop:run-program command
+                                        :ignore-error-status t
+                                        :output :interactive
+                                        :error-output :interactive
+                                        :input :interactive))
+      (when installed
+        (ignore-errors (set-signal :sigint saved))))))
+
 (defun cmd-run (argv &key (directory (uiop:getcwd)) system overlay)
   "Sync (SYSTEM, else every project system), then exec ARGV. A lisp
    implementation is started with the source registry already configured.
@@ -1755,11 +1782,7 @@ install tree, since the project's .asd is read in this image."
   (drop-own-sbcl-home)
   (let* ((form (run-startup-form directory))
          (args (lisp-startup (first argv) form (rest argv)))
-         (code (nth-value 2 (uiop:run-program (cons (first argv) args)
-                                              :ignore-error-status t
-                                              :output :interactive
-                                              :error-output :interactive
-                                              :input :interactive))))
+         (code (run-foreground-command (cons (first argv) args))))
     (unless (zerop code)
       (uiop:quit code))))
 
