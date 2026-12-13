@@ -50,6 +50,10 @@ jobs:
 
 変えるには `client-tree: install`（lock のバージョンをインストール）か `client-tree: error` を `test-system.yml`、`test-system-impl.yml`、`publish-source.yml` または `ci` アクションに渡す。自分のジョブでは `env:` に `CL_REPO_CLIENT_TREE` を置いてもよい。アクションの入力が優先される。詳細: [reference.ja.md](reference.ja.md#クライアント自身のツリーのパッケージ)。
 
+## レジストリに既にあるバージョン
+
+`publish-source.yml` と `ci` action の publish フェーズは、レジストリに既にあるバージョンには触れません。ログに `already on the registry: not publishing it again` と出て、ジョブは成功します。再ビルドはバイト単位で同一にならないため、もう一度 push するとクライアントが記録した digest が変わってしまいます。そのため複数システムのリポジトリは、リリースごとに全システムを publish しても、バージョンを上げたものだけが push されます。意図して再 publish するには `force: true` を渡します (packager の修正後など)。
+
 ## 他の処理系
 
 他の処理系（ECL / CCL / ABCL）は `test-system-impl.yml` を使います。同じ

@@ -51,6 +51,10 @@ The test step runs `cl-repo test --coverage` (SBCL 2.6+, client 0.28.0+). Each l
 
 To change it, pass `client-tree: install` (install the locked version) or `client-tree: error` to `test-system.yml`, `test-system-impl.yml`, `publish-source.yml` or the `ci` action. A job of your own can also set `CL_REPO_CLIENT_TREE` in `env:`; the action input wins over it. Details: [reference.md](reference.md#packages-from-the-clients-own-tree).
 
+## Versions already on the registry
+
+`publish-source.yml` and the `ci` action's publish phase leave a version the registry already has alone: the log says `already on the registry: not publishing it again`, and the job passes. A rebuild is not byte-identical, so pushing it again would change the digest clients recorded. A multi-system repo can therefore publish every system on each release; only the bumped ones are pushed. Pass `force: true` to republish on purpose (a packager fix).
+
 ## Other implementations
 
 Other implementations (ECL / CCL / ABCL) use `test-system-impl.yml` — same

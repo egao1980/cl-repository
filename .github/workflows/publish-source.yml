@@ -31,6 +31,14 @@ on:
         required: false
         type: string
         default: ""
+      force:
+        description: >-
+          Push the version even when the registry already has it. Default:
+          a version already there is left alone, since a rebuild gets a new
+          digest (cl-repository#426).
+        required: false
+        type: boolean
+        default: false
       packager-version:
         required: false
         type: string
@@ -121,3 +129,4 @@ jobs:
           version: ${{ inputs.version }}
           packager-version: ${{ inputs.packager-version }}
           oci-namespace: ${{ inputs.namespace }}
+          force: ${{ inputs.force }}

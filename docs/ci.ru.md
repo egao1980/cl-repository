@@ -51,6 +51,10 @@ jobs:
 
 Чтобы это изменить, передайте `client-tree: install` (поставить зафиксированную версию) или `client-tree: error` в `test-system.yml`, `test-system-impl.yml`, `publish-source.yml` или action `ci`. Свой job может задать `CL_REPO_CLIENT_TREE` в `env:`; вход action важнее. Подробности: [reference.ru.md](reference.ru.md#пакеты-из-собственного-дерева-клиента).
 
+## Версии, которые уже есть в реестре
+
+`publish-source.yml` и фаза publish action `ci` не трогают версию, которая уже есть в реестре: в логе `already on the registry: not publishing it again`, job проходит. Пересборка не совпадает побайтно, и повторный push сменил бы digest, который записали клиенты. Поэтому репозиторий с несколькими системами может публиковать все системы на каждом релизе: уходят только те, у которых поднята версия. `force: true` публикует заново намеренно (например, после исправления packager).
+
 ## Другие реализации
 
 Другие реализации (ECL / CCL / ABCL) — через `test-system-impl.yml`: те же

@@ -541,3 +541,53 @@
       (delete-package pkg)))
   (ok (null (cl-repository-ci-lib:apply-client-tree-mode :accept :package "NO-SUCH-PACKAGE-375"))
       "no client package: nothing set"))
+
+;;; cl-repository#426: a version already on the registry is not pushed again
+;;; (a rebuild gets a new digest). The force input republishes on purpose.
+
+(deftest issue-426-publish-force-p
+  (ok (null (cl-repository-ci-lib:publish-force-p nil)) "unset: no force")
+  (ok (null (cl-repository-ci-lib:publish-force-p "")) "empty: no force")
+  (ok (null (cl-repository-ci-lib:publish-force-p "false")))
+  (ok (null (cl-repository-ci-lib:publish-force-p " 0 ")))
+  (ok (cl-repository-ci-lib:publish-force-p "true"))
+  (ok (cl-repository-ci-lib:publish-force-p "TRUE"))
+  (ok (cl-repository-ci-lib:publish-force-p "1"))
+  (ok (signals (cl-repository-ci-lib:publish-force-p "maybe")) "anything else is an error"))
+
+(deftest issue-426-publish-skip-p
+  (flet ((exists (answer)
+           (lambda (repository version)
+             (declare (ignore repository version))
+             answer)))
+    (ok (cl-repository-ci-lib:publish-skip-p "ns/foo" "1.0.0" :exists-p (exists t))
+        "on the registry: skip")
+    (ok (null (cl-repository-ci-lib:publish-skip-p "ns/foo" "1.0.0" :exists-p (exists nil)))
+        "not on the registry: publish")
+    (ok (null (cl-repository-ci-lib:publish-skip-p "ns/foo" "1.0.0"
+                                                   :exists-p (exists t) :force t))
+        "force: publish again")
+    (let ((seen nil))
+      (cl-repository-ci-lib:publish-skip-p
+       "ns/foo" "1.0.0" :exists-p (lambda (r v) (setf seen (list r v)) nil))
+      (ok (equal '("ns/foo" "1.0.0") seen) "asks for that repository and tag"))
+    (ok (null (cl-repository-ci-lib:publish-skip-p
+               "ns/foo" "1.0.0" :exists-p (lambda (r v)
+                                            (declare (ignore r v))
+                                            (error "registry down"))))
+        "the check fails: publish, as before")))
+
+(deftest issue-426-publish-checks-the-registry-first
+  (let* ((root (uiop:pathname-directory-pathname
+                (asdf:system-source-file "cl-repository-packager")))
+         (publish (uiop:read-file-string (merge-pathnames ".github/actions/ci/publish.lisp" root)))
+         (action (uiop:read-file-string (merge-pathnames ".github/actions/ci/action.yml" root)))
+         (workflow (uiop:read-file-string
+                    (merge-pathnames ".github/workflows/publish-source.yml" root))))
+    (ok (search "(cl-repository-ci-lib:publish-skip-p" publish))
+    (ok (search "cl-oci-client/pull:manifest-exists-p" publish))
+    (ok (< (search "publish-skip-p" publish) (search "(unless skip" publish)
+           (search "publish-package" publish))
+        "the check comes before the build and the push")
+    (ok (search "CL_REPO_PUBLISH_FORCE: ${{ inputs.force }}" action))
+    (ok (search "force: ${{ inputs.force }}" workflow))))
