@@ -3,6 +3,7 @@
   (:import-from :cl-repository-packager/asdf-plugin
                 #:auto-package-spec
                 #:collect-external-depends-on
+                #:package-depends-on
                 #:filter-publish-provides
                 #:test-system-name-p)
   (:import-from :cl-repository-packager/build-matrix
@@ -340,3 +341,63 @@
   (ok (equal '(("a" . "1.2") "b")
              (cl-repository-packager/asdf-plugin::merge-dep-lists
               '("a" "b") '(("a" . "1.0")) '(("a" . "1.2") "b")))))
+
+(defun call-with-asds (files fn)
+  "Write FILES ((name . text) ...) as NAME.asd into one fresh directory on
+   the source registry, call FN, then clean up."
+  (let ((dir (uiop:ensure-directory-pathname
+              (merge-pathnames (format nil "cl-repo-asds-~36r/" (random (expt 36 6)))
+                               (uiop:temporary-directory)))))
+    (ensure-directories-exist dir)
+    (loop for (name . text) in files
+          do (with-open-file (s (merge-pathnames (format nil "~a.asd" name) dir)
+                                :direction :output :if-exists :supersede)
+               (write-string text s)))
+    (unwind-protect
+         (progn
+           (asdf:initialize-source-registry
+            `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
+           (dolist (f files) (asdf:clear-system (car f)))
+           (funcall fn))
+      (dolist (f files) (asdf:clear-system (car f)))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(defparameter *protocol-and-backend-asds*
+  '(("pj-proto" . "(defsystem \"pj-proto\" :version \"0.2.3\"
+  :depends-on ((:version \"enc-x\" \"0.2.0\") \"serdes-x\")
+  :properties (:cl-repo (:provides (\"pj-proto\"))))")
+    ("pj-back" . "(defsystem \"pj-back\" :version \"0.3.1\"
+  :depends-on ((:version \"pj-proto\" \"0.2.3\")
+               (:version \"enc-x\" \"0.2.0\")
+               (:version \"serdes-x\" \"0.4.0\")
+               \"jzon-x\")
+  :properties (:cl-repo (:provides (\"pj-back\"))))")))
+
+(deftest sibling-package-stays-a-dependency
+  "#331: a sibling .asd the package does not provide is its own package.
+   json-backend-jzon lost json-protocol (its deps were inlined instead) and
+   listed serdes-protocol twice."
+  (call-with-asds *protocol-and-backend-asds*
+                  (lambda ()
+                    (ok (equal '(("pj-proto" . "0.2.3") ("enc-x" . "0.2.0") ("serdes-x" . "0.4.0") "jzon-x")
+                               (cl-repository-packager/build-matrix:package-spec-depends-on
+                                (auto-package-spec "pj-back")))))))
+
+(deftest collect-external-depends-on-has-one-entry-per-name
+  (call-with-asds *protocol-and-backend-asds*
+                  (lambda ()
+                    (let ((names (mapcar (lambda (d) (if (consp d) (car d) d))
+                                         (collect-external-depends-on (asdf:find-system "pj-back")
+                                                                      :provides '("pj-back")))))
+                      (ok (equal names (remove-duplicates names :test #'string=)))))))
+
+(deftest provided-sibling-is-inlined
+  "A sibling the package provides ships in the same tarball: its deps come
+   along, its name does not."
+  (call-with-asds *protocol-and-backend-asds*
+                  (lambda ()
+                    (let ((deps (package-depends-on "pj-back" '("pj-back" "pj-proto"))))
+                      (ng (member "pj-proto" deps :key (lambda (d) (if (consp d) (car d) d))
+                                                  :test #'string=))
+                      (ok (member '("serdes-x" . "0.4.0") deps :test #'equal))
+                      (ok (member '("enc-x" . "0.2.0") deps :test #'equal))))))

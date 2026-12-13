@@ -5,6 +5,7 @@
   (:import-from :cl-oci-client/pull #:pull-manifest)
   (:import-from :cl-repository-packager/asdf-plugin
                 #:auto-package-spec
+                #:package-depends-on
                 #:discover-provided-systems)
   (:import-from :cl-repository-packager/build-matrix
                 #:build-package
@@ -293,7 +294,9 @@ before packaging (same force applied to each)."
         (%apply-version-override spec version)
         (when isolate-provides
           ;; In bulk mode publish each system as its own canonical package.
-          (setf (package-spec-provides spec) (list (package-spec-name spec))))
+          (setf (package-spec-provides spec) (list (package-spec-name spec))
+                (package-spec-depends-on spec)
+                (package-depends-on system-name (package-spec-provides spec))))
         (push (cons spec (build-package spec)) built)))
     (nreverse built)))
 
