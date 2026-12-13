@@ -190,7 +190,7 @@ The config blob is a JSON object with media type `application/vnd.common-lisp.sy
 ### Optional Fields
 
 - `version` (string): System version.
-- `depends-on` (array): ASDF system dependencies. Each element is either a string (plain dep) or `{"name": "pkg", "version": "ver"}` (versioned constraint).
+- `depends-on` (array): ASDF system dependencies. Each element is either a string (plain dep) or `{"name": "pkg", "version": "ver"}` (versioned constraint). An ASDF `(:feature EXPR DEP)` dependency keeps its gate: `{"name": "pkg", "version": "ver", "feature": "(:or :win32 :windows)"}` (`version` optional). The installing Lisp resolves it: the dependency applies only where the feature expression holds (`uiop:featurep`). A `feature` string that is not a feature expression (keywords, `:and`, `:or`, `:not`) leaves the dependency ungated. Older clients ignore `feature` and install the dependency everywhere.
 - `provides` (array of string): ASDF system names provided by this package.
 - `layer-roles` (object): Maps layer digest strings to role strings (see Layer Roles).
 - `cffi-libraries` (object): Maps foreign library names to metadata objects.
@@ -235,7 +235,7 @@ Used on both the Image Index and individual manifest descriptors:
 | `dev.common-lisp.cffi-libraries` | Foreign library names | `libfoo,libbar` |
 | `dev.common-lisp.system.name` | Primary system name | `cffi` |
 | `dev.common-lisp.system.depends-on` | Flat comma-separated deps | `alexandria,babel` |
-| `dev.common-lisp.system.depends-on.versioned` | Deps with version constraints | `alexandria,babel@>=0.5,cffi` |
+| `dev.common-lisp.system.depends-on.versioned` | Deps with version constraints and feature gates | `alexandria,babel@>=0.5,winhttp;feature=:win32` |
 | `dev.common-lisp.system.provides` | Provided system names | `cffi,cffi-toolchain` |
 | `dev.common-lisp.alias-for` | Canonical system name (on anchors) | `cffi` |
 

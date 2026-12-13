@@ -25,11 +25,19 @@
     (ok (string= (cdr result) "0.5"))))
 
 (deftest test-normalize-feature-simple
-  (ok (string= (normalize-dep '(:feature :win32 "winhttp")) "winhttp")))
+  "#406: the feature expression stays with the dependency."
+  (ok (equal (normalize-dep '(:feature :win32 "WinHTTP")) '(:feature :win32 "winhttp"))))
 
 (deftest test-normalize-feature-or-expression
-  (ok (string= (normalize-dep '(:feature (:or :win32 :windows :mswindows) "winhttp"))
-               "winhttp")))
+  (ok (equal (normalize-dep '(:feature (:or :win32 :windows :mswindows) "winhttp"))
+             '(:feature (:or :win32 :windows :mswindows) "winhttp"))))
+
+(deftest test-normalize-feature-versioned
+  (ok (equal (normalize-dep '(:feature (:not :sbcl) (:version "bordeaux-threads" "0.9")))
+             '(:feature (:not :sbcl) ("bordeaux-threads" . "0.9")))))
+
+(deftest test-normalize-feature-require-dropped
+  (ok (null (normalize-dep '(:feature :sbcl (:require :sb-posix))))))
 
 (deftest test-normalize-require-dropped
   (ok (null (normalize-dep '(:require :sb-posix)))))

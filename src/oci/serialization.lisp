@@ -23,7 +23,9 @@
   (:import-from :cl-oci/config #:cl-system-config #:config-system-name #:config-version
                 #:config-depends-on #:config-provides #:config-layer-roles
                 #:config-cffi-libraries #:config-grovel-systems #:config-build-requires
-                #:make-cl-system-config)
+                #:make-cl-system-config
+                #:dependency-name #:dependency-version #:dependency-feature
+                #:feature-expression-p)
   (:export #:to-json
            #:to-json-string
            #:from-json
@@ -106,12 +108,33 @@ to set KEY only when TEST holds (TEST is evaluated first, VALUE only if it passe
     ("annotations" (image-index-annotations idx) :when (non-empty-hash-p (image-index-annotations idx)))))
 
 (defun serialize-dep (dep)
-  "Serialize a dependency: string -> string, (name . version) -> {name, version}."
-  (etypecase dep
-    (string dep)
-    (cons (json-object
-            ("name" (car dep))
-            ("version" (cdr dep))))))
+  "Serialize a dependency: string -> string, (name . version) -> {name, version},
+   (:feature expr dep) -> {name, version?, feature} with the expression printed
+   in lower case, \":win32\" or \"(:or :win32 :windows)\" (#406)."
+  (let ((feature (dependency-feature dep)))
+    (if feature
+        (json-object
+          ("name" (dependency-name dep))
+          ("version" (dependency-version dep) :when (dependency-version dep))
+          ("feature" (with-standard-io-syntax
+                         (string-downcase (prin1-to-string feature)))))
+        (etypecase dep
+          (string dep)
+          (cons (json-object
+                  ("name" (car dep))
+                  ("version" (cdr dep))))))))
+
+(defun read-feature-expression (string)
+  "The feature expression STRING holds, or NIL. Reads keywords only, with
+   *READ-EVAL* off."
+  (when (stringp string)
+    (let ((expr (ignore-errors
+                  (with-standard-io-syntax
+                      (let ((*read-eval* nil)
+                            (*package* (find-package :keyword)))
+                        (multiple-value-bind (form end) (read-from-string string)
+                          (and (null (read-from-string string nil nil :start end)) form)))))))
+      (and (feature-expression-p expr) expr))))
 
 (defun serialize-cffi-libraries (libs)
   "Canonical alist (NAME . PLIST) -> JSON object
@@ -210,10 +233,17 @@ to set KEY only when TEST holds (TEST is evaluated first, VALUE only if it passe
                     :annotations (parse-annotations ht)))
 
 (defun deserialize-dep (dep)
-  "Deserialize a dependency: string -> string, {name, version} -> (name . version)."
+  "Deserialize a dependency: string -> string, {name, version} -> (name . version),
+   {name} -> name, and with a feature -> (:feature expr dep). A feature string
+   that does not read as a feature expression keeps the dependency ungated."
   (etypecase dep
     (string dep)
-    (hash-table (cons (gethash "name" dep) (gethash "version" dep)))))
+    (hash-table
+     (let* ((name (gethash "name" dep))
+            (version (gethash "version" dep))
+            (base (if version (cons name version) name))
+            (feature (read-feature-expression (gethash "feature" dep))))
+       (if feature (list :feature feature base) base)))))
 
 (defun deserialize-cffi-libraries (value)
   "Parse cffi-libraries JSON -> canonical alist (NAME . PLIST).

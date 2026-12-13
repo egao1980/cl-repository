@@ -132,16 +132,12 @@ Returns (values source-dir revision cleanup-fn)."
   (sort (copy-list (or (discover-provided-systems source-dir) nil)) #'string<))
 
 (defun dep-name (dep)
-  "Extract dependency name from DEP (string or cons)."
-  (etypecase dep
-    (string dep)
-    (cons (car dep))))
+  "Extract dependency name from DEP (string, cons or (:feature ...))."
+  (cl-oci/config:dependency-name dep))
 
 (defun dep-version (dep)
   "Extract dependency version token from DEP when present."
-  (etypecase dep
-    (string nil)
-    (cons (cdr dep))))
+  (cl-oci/config:dependency-version dep))
 
 (defun dependency-skipped-p (spec dependency-name)
   "Return T when DEPENDENCY-NAME is provided by SPEC itself."

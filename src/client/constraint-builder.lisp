@@ -19,7 +19,7 @@
   (:import-from :cl-oci/descriptor #:descriptor-digest)
   (:import-from :cl-oci/digest #:format-digest #:compute-digest)
   (:import-from :cl-oci/config #:cl-system-config #:config-system-name #:config-version
-                #:config-depends-on #:config-provides)
+                #:config-depends-on #:config-provides #:active-dependencies)
   (:import-from :cl-oci/system-names #:oci-package-name #:asdf-primary-system-name)
   (:import-from :cl-oci/serialization #:from-json)
   (:import-from :babel #:octets-to-string)
@@ -116,6 +116,11 @@
 
 (defun dep-version (dep)
   (etypecase dep (string nil) (cons (cdr dep))))
+
+(defun config-deps (config)
+  "CONFIG's dependencies for this Lisp: (:feature EXPR DEP) only where EXPR
+   holds, without the gate (#406)."
+  (active-dependencies (config-depends-on config)))
 
 (defun pkg-var (name version)
   "Create SAT variable name for a package-version pair."
@@ -740,7 +745,7 @@
 (defun entry-deps (entry)
   "Dependency specs of a universe ENTRY's config."
   (let ((config (cdr entry)))
-    (and config (config-depends-on config))))
+    (and config (config-deps config))))
 
 (defun universe-table (states)
   (let ((universe (make-hash-table :test 'equal)))
@@ -1035,7 +1040,7 @@
                   (let ((config (fetch-config name ver registries)))
                     (push (cons ver config) entries)
                     (when config
-                      (dolist (dep (config-depends-on config))
+                      (dolist (dep (config-deps config))
                         (let* ((dn (dep-name dep))
                                (pkg (asdf-primary-system-name dn)))
                           (when (system-denied-p dn)
@@ -1091,7 +1096,7 @@
                   (config (cdr entry))
                   (entry-var (pkg-var name ver)))
              (when config
-               (dolist (dep (config-depends-on config))
+               (dolist (dep (config-deps config))
                  (let* ((dn (asdf-primary-system-name (dep-name dep)))
                         (dv (dep-version dep))
                         (dep-entries (gethash dn universe)))
@@ -1134,7 +1139,7 @@
                  (dolist (entry entries)
                    (let ((config (cdr entry)))
                      (when config
-                       (dolist (dep (config-depends-on config))
+                       (dolist (dep (config-deps config))
                          (let* ((dn (dep-name dep))
                                 (pkg (asdf-primary-system-name dn)))
                            (unless (or (gethash pkg universe)

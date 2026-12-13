@@ -27,6 +27,10 @@
 
 config blob の `cffi-libraries` は各ネイティブライブラリに `define-foreign-library`・`canary`・`search-path` を対応付けます。これらはパッケージのメタデータです。クライアントはインストール時にコードを実行しません。システム自身のローダーが ASDF ロード時に `search-path` を `cffi:*foreign-library-directories*` へ追加し、同梱ライブラリを絶対パスでロードします。`.asd` では名前文字列または `(name . plist)` を指定できます。
 
+## `(:feature …)` 依存
+
+ASDF の `(:feature EXPR DEP)` 依存は config blob の `depends-on` に条件を残す: `{"name": "pkg", "version": "ver", "feature": "(:or :win32 :windows)"}`（`version` は任意）。クライアントは、インストールする Lisp で式が成り立つとき（`uiop:featurep`）だけその依存を入れる。feature 式として読めない `feature` 文字列では依存は無条件のまま。古いクライアントは `feature` を無視してどこでも入れる（#406）。
+
 ## コンシューマ CI（`:ci`）
 
 `.asd` の `:properties (:cl-repo (:ci …))` は canned GH Action（`ci` / `test-system.yml`）が読む CI 追加分です。`auto-package-spec` は無視します。リポジトリごとに `ci-install.lisp` をコピーしないでください。主システムの `test-op` が `:in-order-to` で指すシステム（`(test-op (load-op "foo/async/tests"))` や `(test-op (test-op "foo/test"))`）も、その依存とともに辿ります。
