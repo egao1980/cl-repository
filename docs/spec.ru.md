@@ -27,6 +27,10 @@
 
 В config-блобе `cffi-libraries` сопоставляет каждой нативной библиотеке метаданные: `define-foreign-library`, `canary` и `search-path`. Это метаданные пакета: при установке клиент не выполняет кода. Загрузчик самой системы при загрузке через ASDF добавляет `search-path` в `cffi:*foreign-library-directories*` и загружает поставляемую библиотеку по абсолютному пути. В `.asd` запись допускается как имя-строка, так и `(имя . plist)`.
 
+## Зависимости с `(:feature …)`
+
+Зависимость ASDF `(:feature EXPR DEP)` сохраняет условие в `depends-on` config-блоба: `{"name": "pkg", "version": "ver", "feature": "(:or :win32 :windows)"}` (`version` необязателен). Клиент ставит такую зависимость, только если выражение выполняется для устанавливающего Lisp (`uiop:featurep`). Строка `feature`, которая не читается как feature-выражение, оставляет зависимость безусловной. Старые клиенты игнорируют `feature` и ставят зависимость везде (#406).
+
 ## CI потребителя (`:ci`)
 
 `:properties (:cl-repo (:ci …))` в `.asd` — доп. поля для canned GH Action (`ci` / `test-system.yml`). `auto-package-spec` их игнорирует. Не копируйте `ci-install.lisp` по репозиториям. Системы, которые `test-op` основной системы называет в `:in-order-to` (`(test-op (load-op "foo/async/tests"))` или `(test-op (test-op "foo/test"))`), тоже обходятся вместе с их зависимостями.
