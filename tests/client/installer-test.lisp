@@ -21,23 +21,33 @@
 
 ;;; --- tar extraction safety ---
 
-(defun make-tar-header (name size &key (type (char-code #\0)))
-  "Build a minimal 512-byte tar header for tests (checksum not needed by parser)."
+(defun make-tar-header (name size &key (type (char-code #\0)) prefix (magic "ustar"))
+  "Build a minimal 512-byte tar header for tests (checksum not needed by parser).
+   PREFIX goes in the ustar prefix field (345-499); MAGIC at 257 (NIL: none)."
   (let ((header (make-array 512 :element-type '(unsigned-byte 8) :initial-element 0))
         (name-bytes (babel:string-to-octets name :encoding :utf-8))
         (size-bytes (babel:string-to-octets (format nil "~11,'0o " size) :encoding :ascii)))
     (replace header name-bytes :start1 0)
     (replace header size-bytes :start1 124)
     (setf (aref header 156) type)
+    (when magic
+      (replace header (babel:string-to-octets magic :encoding :ascii) :start1 257))
+    (when prefix
+      (replace header (babel:string-to-octets prefix :encoding :utf-8) :start1 345))
     header))
 
 (defun make-tar-bytes (entries)
-  "Build raw tar bytes from ENTRIES, a list of (name . content-string)."
+  "Build raw tar bytes from ENTRIES, a list of (name . content-string).
+   A NAME that is a cons (prefix . name) fills the ustar prefix field."
   (flexi-streams:with-output-to-sequence (out)
     (dolist (entry entries)
       (let* ((content (babel:string-to-octets (cdr entry) :encoding :utf-8))
-             (size (length content)))
-        (write-sequence (make-tar-header (car entry) size) out)
+             (size (length content))
+             (name (car entry)))
+        (write-sequence (if (consp name)
+                            (make-tar-header (cdr name) size :prefix (car name))
+                            (make-tar-header name size))
+                        out)
         (write-sequence content out)
         (let ((pad (mod (- 512 (mod size 512)) 512)))
           (write-sequence (make-array pad :element-type '(unsigned-byte 8)
@@ -67,6 +77,36 @@
                        dir)
     (ok (uiop:file-exists-p (merge-pathnames "hello.lisp" dir)))
     (ok (uiop:file-exists-p (merge-pathnames "sub/file.txt" dir)))))
+
+(deftest extract-tar-ustar-prefix-joined
+  ;; #392: a name over 100 bytes is split into prefix/name by the packager.
+  (with-temp-extract-dir (dir)
+    (let* ((prefix (format nil "pkg-1.0/~a" (make-string 60 :initial-element #\d)))
+           (name (format nil "~a/file.lisp" (make-string 70 :initial-element #\e))))
+      (flexi-streams:with-input-from-sequence
+          (in (make-tar-bytes `(((,prefix . ,name) . "(x)"))))
+        (cl-repository-client/installer::extract-tar-stream in dir :strip-prefix "pkg-1.0/"))
+      (ok (uiop:file-exists-p
+           (merge-pathnames (format nil "~a/~a" (subseq prefix 8) name) dir)))
+      (ok (not (uiop:file-exists-p (merge-pathnames name dir)))))))
+
+(deftest extract-tar-prefix-ignored-without-ustar-magic
+  ;; Pre-POSIX headers have no prefix field: bytes 345+ are not a path.
+  (with-temp-extract-dir (dir)
+    (let ((header (make-tar-header "plain.lisp" 3 :prefix "junk" :magic nil)))
+      (extract-tar-bytes
+       (concatenate '(vector (unsigned-byte 8)) header
+                    (babel:string-to-octets "(x)" :encoding :utf-8)
+                    (make-array (+ 509 1024) :element-type '(unsigned-byte 8)
+                                             :initial-element 0))
+       dir)
+      (ok (uiop:file-exists-p (merge-pathnames "plain.lisp" dir))))))
+
+(deftest extract-tar-ustar-prefix-rejects-traversal
+  (with-temp-extract-dir (dir)
+    (ok (signals (extract-tar-bytes
+                  (make-tar-bytes '(((".." . "escape.txt") . "pwned")))
+                  dir)))))
 
 (deftest extract-tar-rejects-parent-traversal
   (with-temp-extract-dir (dir)

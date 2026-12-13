@@ -148,6 +148,30 @@
                            (princ-to-string c))))
           "the error names the path"))))
 
+(deftest long-entry-name-round-trip
+  ;; cl-repository#392: a name split into the ustar prefix field extracts at
+  ;; its full path through the client.
+  (let* ((base (merge-pathnames (format nil "cl-repo-rt-~a-~a/" (get-universal-time) (random 1000000))
+                                (uiop:temporary-directory)))
+         (src (merge-pathnames "src/" base))
+         (out (merge-pathnames "out/" base))
+         (rel (format nil "~a/~a/file.lisp"
+                      (make-string 60 :initial-element #\a)
+                      (make-string 60 :initial-element #\b)))
+         (file (merge-pathnames "f.lisp" src)))
+    (unwind-protect
+         (progn
+           (ensure-directories-exist file)
+           (ensure-directories-exist out)
+           (with-open-file (s file :direction :output :if-exists :supersede)
+             (write-string "(x)" s))
+           (cl-repository-client/installer:extract-layer-stripping-prefix
+            (make-tar-gzip-from-files (list (cons rel file)) :tar-prefix "p-1.0/")
+            out "p-1.0/")
+           (ok (uiop:file-exists-p (merge-pathnames rel out)) "full path")
+           (ok (null (uiop:directory-files out)) "nothing at the top"))
+      (uiop:delete-directory-tree base :validate t :if-does-not-exist :ignore))))
+
 ;;; cl-repository#133: trivial-glob ships test-fixtures/circular-link, a
 ;;; symlink to its own directory. The walker followed it until the entry name
 ;;; overflowed ustar. The links are made here, not committed (Windows checkouts).

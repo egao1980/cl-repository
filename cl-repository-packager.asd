@@ -10,7 +10,9 @@
 
 (defsystem "cl-repository-packager/tests"
   :pathname "tests/packager"
-  :depends-on ("cl-repository-packager" "rove")
+  :depends-on ("cl-repository-packager" "rove"
+               ;; round trip: the client extracts what the packager packs (#392)
+               "cl-repository-client")
   :serial t
   :components ((:file "manifest-builder-test")
                (:file "asdf-plugin-test")

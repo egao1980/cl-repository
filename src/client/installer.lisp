@@ -944,8 +944,17 @@
       (read-sequence buf stream))))
 
 (defun parse-tar-name (header)
-  (let ((end (or (position 0 header :end 100) 100)))
-    (babel:octets-to-string (subseq header 0 end) :encoding :utf-8)))
+  "The entry name of tar HEADER. A POSIX ustar header (magic \"ustar\\0\") with a
+   non-empty prefix field (345-499) names PREFIX/NAME: the packager splits
+   names over 100 bytes there (#392). Other headers: the name field only."
+  (flet ((field (start limit)
+           (let ((end (or (position 0 header :start start :end limit) limit)))
+             (babel:octets-to-string (subseq header start end) :encoding :utf-8))))
+    (let ((name (field 0 100)))
+      (if (and (every #'= (subseq header 257 263) #(117 115 116 97 114 0))
+               (/= 0 (aref header 345)))
+          (concatenate 'string (field 345 500) "/" name)
+          name))))
 
 (defun parse-tar-size (header)
   (let* ((str (babel:octets-to-string (subseq header 124 136) :encoding :ascii))
