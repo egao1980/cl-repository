@@ -1181,6 +1181,140 @@
           (check (format nil "ros -L ~a" impl) "ros" (list "-L" impl "-e" *probe-form* "-q"))
           (skip (format nil "ros -L ~a: not installed" impl))))))
 
+(defun %scratch-dir (tag)
+  "A fresh directory under the temporary directory, named after TAG."
+  (let ((dir (uiop:ensure-directory-pathname
+              (format nil "~a/cl-repo-~a-~36r/" (uiop:temporary-directory) tag
+                      (random (expt 36 6) (make-random-state t))))))
+    (ensure-directories-exist dir)
+    dir))
+
+(defun %shadow-store (root)
+  "An install tree ROOT shaped like the store of cl-repository#430: c430 1.1
+   in its own install, c430-examples a provides link to it, and an old
+   c430-grovel 1.0 install that also carries c430.asd and c430-examples.asd
+   (a whole old checkout)."
+  (flet ((asd (dir name version)
+           (%write-file (merge-pathnames (format nil "~a~a.asd" dir name) root)
+                        (format nil "(defsystem ~s :version ~s)" name version))))
+    (asd "c430/1.1/" "c430" "1.1")
+    (asd "c430/1.1/" "c430-examples" "1.1")
+    (asd "c430-grovel/1.0/" "c430-grovel" "1.0")
+    (asd "c430-grovel/1.0/" "c430" "1.0")
+    (asd "c430-grovel/1.0/" "c430-examples" "1.0")
+    (uiop:run-program (list "ln" "-s" (uiop:native-namestring (merge-pathnames "c430/" root))
+                            (uiop:native-namestring (merge-pathnames "c430-examples" root))))
+    root))
+
+(defparameter *version-probe-form*
+  "(progn (format t \"~&CLREPO-430~{ ~a=~a~}~%\" (loop for s in '(\"c430\" \"c430-examples\" \"c430-grovel\") collect s collect (asdf:component-version (asdf:find-system s)))) (finish-output) (uiop:quit 0))"
+  "Prints the version each c430 system of %SHADOW-STORE loads as.")
+
+#-windows
+(deftest issue-430-every-lisp-loads-the-locked-install
+  "cl-repository#430: CCL children of `cl-repo ros` loaded cffi from a stale
+   cffi-grovel/0.24.1/cffi.asd, SBCL from cffi's locked install: the two
+   ASDFs scan the store differently, and the own-install table was computed
+   in the SBCL client only. Each Lisp now loads the locked install of every
+   locked system, whatever its own scan finds first. An unlocked system
+   keeps its own install."
+  (let* ((tmp (%scratch-dir "430"))
+         (root (%shadow-store (merge-pathnames "systems/" tmp)))
+         (project (merge-pathnames "project/" tmp)))
+    (%write-file (merge-pathnames "cl-repo.lock" project)
+                 "((:system \"c430\" :version \"1.1\" :index-digest \"sha256:0\")
+ (:system \"c430-examples\" :version \"1.1\" :index-digest \"sha256:0\"))")
+    (unwind-protect
+         (let* ((cl-repository-client/installer::*systems-root* root)
+                ;; the SBCL client's own scan saw no shadowing (#430)
+                (cl-repository-client/asdf-integration:*own-copies* '())
+                (form (cl-repository-client/project::run-startup-form project :debugger nil)))
+           (dolist (impl '("sbcl-bin" "ccl-bin"))
+             (if (%ros-has-impl-p impl)
+                 (let* ((out (uiop:run-program
+                              (cons "ros" (cl-repository-client/project::lisp-startup
+                                           "ros" form (list "-L" impl "-e" *version-probe-form* "-q")))
+                              :output :string :error-output :output :input nil
+                              :ignore-error-status t))
+                        (at (search "CLREPO-430" out))
+                        (line (and at (subseq out at (position #\Newline out :start at)))))
+                   (ok (equal line "CLREPO-430 c430=1.1 c430-examples=1.1 c430-grovel=1.0")
+                       (format nil "ros -L ~a: ~a" impl
+                               (or line (subseq out (max 0 (- (length out) 600)))))))
+                 (skip (format nil "ros -L ~a: not installed" impl)))))
+      (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore))))
+
+(defun %switch-store (root)
+  "Installs for cl-repository#431 under ROOT: c431-dep 2.0 (its macro
+   DEP-VALUE expands to 2), an old copy of c431-dep in c431-old/1.0/ (1),
+   and c431-user, whose USER-VALUE expands DEP-VALUE. → (new old user), the
+   three install directories."
+  (flet ((dep (dir value)
+           (%write-file (merge-pathnames "c431-dep.asd" dir)
+                        "(defsystem \"c431-dep\" :components ((:file \"dep\")))")
+           (%write-file (merge-pathnames "dep.lisp" dir)
+                        (format nil "(defpackage :c431-dep (:use :cl) (:export #:dep-value)) (in-package :c431-dep) (defmacro dep-value () ~d)" value))
+           dir))
+    (let ((user (merge-pathnames "c431-user/1.0/" root)))
+      (%write-file (merge-pathnames "c431-user.asd" user)
+                   "(defsystem \"c431-user\" :depends-on (\"c431-dep\") :components ((:file \"user\")))")
+      (%write-file (merge-pathnames "user.lisp" user)
+                   "(defpackage :c431-user (:use :cl)) (in-package :c431-user) (defun user-value () (c431-dep:dep-value))")
+      (list (dep (merge-pathnames "c431-dep/2.0/" root) 2)
+            (dep (merge-pathnames "c431-old/1.0/" root) 1)
+            user))))
+
+(defun %switch-run (impl cache dep user load)
+  "Start `ros -L IMPL` as cl-repo starts a child (ASDF, cl-repo's fasl root
+   under the XDG cache CACHE, the fasl lock), with a registry of the install
+   directories DEP and USER, load the system LOAD and print USER-VALUE when
+   c431-user is loaded. → the CLREPO-431 line, or the output's tail."
+  (let* ((forms (list "(require \"asdf\")"
+                      (with-standard-io-syntax
+                          (let ((*print-readably* nil))
+                            (prin1-to-string
+                             `(progn
+                                ,(cl-repository-client/asdf-integration:output-translations-form)
+                                ,(cl-repository-client/asdf-integration:fasl-lock-form)))))
+                      (format nil "(asdf:initialize-source-registry '(:source-registry (:directory ~s) (:directory ~s) :ignore-inherited-configuration))"
+                              (namestring dep) (namestring user))
+                      (format nil "(progn (asdf:load-system ~s) (format t \"~~&CLREPO-431 ~~a~~%\" (let ((s (find-symbol \"USER-VALUE\" \"C431-USER\"))) (and s (funcall s)))) (finish-output) (uiop:quit 0))"
+                              load)))
+         (out (uiop:run-program
+               (append (list "env" (format nil "XDG_CACHE_HOME=~a" (uiop:native-namestring cache))
+                             "ros" "-L" impl "+Q")
+                       (loop for f in forms append (list "-e" f))
+                       (list "-q"))
+               :output :string :error-output :output :input nil :ignore-error-status t))
+         (at (search "CLREPO-431" out)))
+    (if at
+        (subseq out at (position #\Newline out :start at))
+        (subseq out (max 0 (- (length out) 600))))))
+
+#-windows
+(deftest issue-431-a-dependency-switch-recompiles-its-dependents
+  "cl-repository#431: c431-user was compiled against an old copy of c431-dep
+   (macros expanded into its fasl). When c431-dep resolves to its own
+   install again, whose fasls are older than c431-user's, ASDF compared
+   timestamps and kept c431-user's stale fasl. A switch of install now
+   recompiles the dependency, so its dependents follow."
+  (dolist (impl '("sbcl-bin" "ccl-bin"))
+    (if (not (%ros-has-impl-p impl))
+        (skip (format nil "ros -L ~a: not installed" impl))
+        (let* ((tmp (%scratch-dir "431"))
+               (cache (merge-pathnames "cache/" tmp)))
+          (unwind-protect
+               (destructuring-bind (new old user) (%switch-store (merge-pathnames "systems/" tmp))
+                 (%switch-run impl cache new user "c431-dep")
+                 (sleep 2)
+                 (ok (equal "CLREPO-431 1" (%switch-run impl cache old user "c431-user"))
+                     (format nil "~a: compiled against the old copy" impl))
+                 (sleep 2)
+                 (let ((line (%switch-run impl cache new user "c431-user")))
+                   (ok (equal "CLREPO-431 2" line)
+                       (format nil "~a: recompiled against the own install (~a)" impl line))))
+            (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore))))))
+
 (deftest issue-413-the-debugger-follows-cl-repo-debugger-and-stdin
   "cl-repository#413: `cl-repo ros` / `run` turn the debugger off when stdin
    is not a terminal; CL_REPO_DEBUGGER decides when set. The startup form

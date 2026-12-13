@@ -1713,7 +1713,9 @@ install tree, since the project's .asd is read in this image."
                                                :locked (locked-versions directory)
                                                :extra (explicit-source-registry-entries)))
             ;; The sync before this registered the same project (#199).
-            (or (cl-repository-client/asdf-integration:own-copies-form) ""))))
+            (or (cl-repository-client/asdf-integration:own-copies-form
+                 :locked (locked-versions directory))
+                ""))))
 
 (defun drop-own-sbcl-home ()
   "Unset SBCL_HOME in this process when it is this SBCL's own home, as Roswell
