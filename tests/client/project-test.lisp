@@ -1322,6 +1322,42 @@
                        (format nil "~a: recompiled against the own install (~a)" impl line))))
             (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore))))))
 
+(defun %fasl-stamps (cache)
+  "((fasl . write date) ...) of every compile output under CACHE (any Lisp's
+   fasl type; not the lock files or install records), sorted by name."
+  (sort (loop for file in (directory (merge-pathnames "**/*.*" cache))
+              unless (or (null (pathname-name file))
+                         (member (pathname-type file) '("lock" "install" "deps") :test #'equal))
+                collect (cons (namestring file) (file-write-date file)))
+        #'string< :key #'car))
+
+#-windows
+(deftest issue-435-two-stores-keep-their-fasls
+  "cl-repository#435: two stores with their own c431-dep and c431-user (the
+   client tree and a project's store), used in turn. The #431 record was one
+   per system name, so each turn took the other store's install for a switch
+   and recompiled. A second round compiles nothing."
+  (dolist (impl '("sbcl-bin" "ccl-bin"))
+    (if (not (%ros-has-impl-p impl))
+        (skip (format nil "ros -L ~a: not installed" impl))
+        (let* ((tmp (%scratch-dir "435"))
+               (cache (merge-pathnames "cache/" tmp)))
+          (unwind-protect
+               (destructuring-bind (a-dep a-old a-user) (%switch-store (merge-pathnames "a/" tmp))
+                 (declare (ignore a-old))
+                 (destructuring-bind (b-dep b-old b-user) (%switch-store (merge-pathnames "b/" tmp))
+                   (declare (ignore b-old))
+                   (ok (equal "CLREPO-431 2" (%switch-run impl cache a-dep a-user "c431-user")))
+                   (ok (equal "CLREPO-431 2" (%switch-run impl cache b-dep b-user "c431-user")))
+                   (let ((before (%fasl-stamps cache)))
+                     (sleep 2)
+                     (ok (equal "CLREPO-431 2" (%switch-run impl cache a-dep a-user "c431-user")))
+                     (ok (equal "CLREPO-431 2" (%switch-run impl cache b-dep b-user "c431-user")))
+                     (ok (= 4 (length before)) (format nil "~a: two fasls per store" impl))
+                     (ok (equal before (%fasl-stamps cache))
+                         (format nil "~a: the second round compiles nothing" impl)))))
+            (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore))))))
+
 (deftest issue-413-the-debugger-follows-cl-repo-debugger-and-stdin
   "cl-repository#413: `cl-repo ros` / `run` turn the debugger off when stdin
    is not a terminal; CL_REPO_DEBUGGER decides when set. The startup form
