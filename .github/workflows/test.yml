@@ -1031,7 +1031,9 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, lisps: "sbcl-bin ccl-bin ecl abcl-bin" }
-          - { os: windows-latest, lisps: "sbcl-bin ccl-bin abcl-bin" }
+          # Roswell's abcl-bin install fails on Windows ("does not exist"
+          # after unpacking): ABCL runs there from its jar.
+          - { os: windows-latest, lisps: "sbcl-bin ccl-bin", abcl-jar: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -1092,6 +1094,17 @@ jobs:
           for lisp in $LISPS; do
             ros -L "$lisp" run -- --eval '(progn (format t "~&~a ~a ~a~%" (lisp-implementation-type) (lisp-implementation-version) (software-type)) (quit))' </dev/null
           done
+
+      - name: ABCL from its jar
+        if: matrix.abcl-jar
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 -o "$RUNNER_TEMP/abcl.tar.gz" https://abcl.org/releases/1.9.3/abcl-bin-1.9.3.tar.gz
+          tar -xzf "$RUNNER_TEMP/abcl.tar.gz" -C "$RUNNER_TEMP"
+          jar="$RUNNER_TEMP/abcl-bin-1.9.3/abcl.jar"
+          if command -v cygpath >/dev/null 2>&1; then jar="$(cygpath -m "$jar")"; fi
+          java -jar "$jar" --noinform --noinit --eval '(progn (format t "~&~a ~a~%" (lisp-implementation-type) (lisp-implementation-version)) (ext:quit))'
+          echo "CL_REPO_LOCK_COMMANDS=abcl java -jar $jar --noinform --noinit" >> "$GITHUB_ENV"
 
       - name: Two images of each Lisp share a fasl root
         env:

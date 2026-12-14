@@ -4,15 +4,28 @@
 (in-package :cl-repo-fasl-lock-tests)
 
 ;;; Each test starts two images of one Lisp, both with roswell/fasl-lock.lisp
-;;; loaded, through `ros -L <lisp> +Q run --`. CL_REPO_LOCK_LISPS names the
-;;; Lisps, space-separated Roswell names (sbcl-bin ccl-bin ecl abcl-bin);
-;;; unset: sbcl-bin.
+;;; loaded. CL_REPO_LOCK_LISPS names the Lisps, space-separated Roswell names
+;;; (sbcl-bin ccl-bin ecl abcl-bin), started with `ros -L <lisp> +Q run --`;
+;;; CL_REPO_LOCK_COMMANDS adds lines "<name> <command...>" (LISPS). Neither
+;;; set: sbcl-bin.
 
 (defun lisps ()
-  (let ((names (remove "" (uiop:split-string (or (uiop:getenv "CL_REPO_LOCK_LISPS") "")
-                                             :separator '(#\Space #\Tab))
-                       :test #'string=)))
-    (or names (list "sbcl-bin"))))
+  "(name . command prefix) per Lisp to test: each Roswell name of
+   CL_REPO_LOCK_LISPS runs as `ros -L <name> +Q run --`; each line of
+   CL_REPO_LOCK_COMMANDS is a name, then the command that starts that Lisp
+   (words split at spaces), for a Lisp Roswell cannot install (ABCL on
+   Windows). Neither set: sbcl-bin."
+  (flet ((words (string)
+           (remove "" (uiop:split-string string :separator '(#\Space #\Tab #\Return))
+                   :test #'string=)))
+    (let ((lisps (append
+                  (mapcar (lambda (name) (list* name "ros" "-L" name '("+Q" "run" "--")))
+                          (words (or (uiop:getenv "CL_REPO_LOCK_LISPS") "")))
+                  (loop for line in (uiop:split-string (or (uiop:getenv "CL_REPO_LOCK_COMMANDS") "")
+                                                       :separator '(#\Newline))
+                        for line-words = (words line)
+                        when (rest line-words) collect line-words))))
+      (or lisps (list (list "sbcl-bin" "ros" "-L" "sbcl-bin" "+Q" "run" "--"))))))
 
 (defun fasl-lock-source ()
   (namestring (truename (asdf:system-relative-pathname
@@ -37,11 +50,11 @@
                  forms)))
 
 (defun launch (lisp forms out)
-  "Start `ros -L LISP +Q run --` with FORMS as --eval options, its output
+  "Start LISP (a name of LISPS) with FORMS as --eval options, its output
    in OUT and OUT.err."
   (uiop:launch-program
-   (list* "ros" "-L" lisp "+Q" "run" "--"
-          (loop for form in forms append (list "--eval" form)))
+   (append (rest (assoc lisp (lisps) :test #'string=))
+           (loop for form in forms append (list "--eval" form)))
    :input nil
    :output out :if-output-exists :supersede
    :error-output (make-pathname :type "err" :defaults out) :if-error-output-exists :supersede))
@@ -78,7 +91,7 @@
    here with a nested shared one on the same fasl, which must not wait on
    it) keeps another image's load of that fasl (shared lock) waiting until
    it is done. Both images run the same Lisp."
-  (dolist (lisp (lisps))
+  (dolist (lisp (mapcar #'first (lisps)))
     (testing lisp
       (let* ((dir (fresh-directory "l"))
              (fasl (merge-pathnames "x.fasl" dir))
@@ -150,7 +163,7 @@
    the same system into one output directory, again and again, at once.
    With the fasl lock no load fails (unlocked, UIOP's delete-then-rename
    window gives \"file does not exist\" / \"TRUENAME\" errors)."
-  (dolist (lisp (lisps))
+  (dolist (lisp (mapcar #'first (lisps)))
     (testing lisp
       (let* ((dir (fresh-directory "r"))
              (src (merge-pathnames "src/" dir))
