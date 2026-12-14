@@ -1,7 +1,8 @@
 (defpackage :cl-repository-client/tests/project-test
   (:use :cl :rove)
   (:import-from :cl-repository-client/project #:expand-ci-env #:discover-project-system #:command-system
-                #:project-registry-directories #:expand-lisp-command)
+                #:project-registry-directories #:expand-lisp-command
+                #:local-dependency-directory #:local-dependency-missing #:local-dependency-path)
   (:import-from :cl-repository-client/dep-satisfy
                 #:asdf-dep-spec #:system-satisfied-p #:quicklisp-source-p))
 (in-package :cl-repository-client/tests/project-test)
@@ -584,6 +585,77 @@
                             (setf cl-repository-client/project::*installed-locally* t))))
             (setf (fdefinition sym) orig)))))
     (ok (equal '("foo") calls))))
+
+(defmacro with-local-tree ((root) &body body)
+  "ROOT: a fresh directory holding proj/ and the sibling foo/, deleted after BODY."
+  `(let ((,root (uiop:ensure-directory-pathname
+                 (merge-pathnames (format nil "cl-repo-local-~a-~a/" (get-universal-time) (random 100000))
+                                  (uiop:temporary-directory)))))
+     (unwind-protect
+          (progn
+            (ensure-directories-exist (merge-pathnames "proj/sub/" ,root))
+            (ensure-directories-exist (merge-pathnames "foo/" ,root))
+            ,@body)
+       (uiop:delete-directory-tree ,root :validate t :if-does-not-exist :ignore))))
+
+(deftest issue-304-local-path-resolves-against-the-qlfile-directory
+  (with-local-tree (root)
+    (let ((proj (merge-pathnames "proj/" root))
+          (foo (truename (merge-pathnames "foo/" root))))
+      (testing "../dir is the sibling checkout"
+        (ok (equal foo (local-dependency-directory "../foo" proj)))
+        (ok (equal foo (local-dependency-directory "../foo/" proj))))
+      (testing "./dir and dir are inside the project"
+        (let ((sub (truename (merge-pathnames "proj/sub/" root))))
+          (ok (equal sub (local-dependency-directory "./sub" proj)))
+          (ok (equal sub (local-dependency-directory "sub" proj)))))
+      (testing "an absolute path is kept"
+        (ok (equal foo (local-dependency-directory (namestring foo) proj))))
+      (testing "a missing directory signals local-dependency-missing"
+        (let ((c (handler-case (local-dependency-directory "../nope" proj)
+                   (local-dependency-missing (c) c))))
+          (ok (typep c 'local-dependency-missing))
+          (ok (equal "../nope" (local-dependency-path c)))
+          (ok (search "../nope" (princ-to-string c)))))
+      (testing "use-value supplies another directory"
+        (ok (equal foo (handler-bind ((local-dependency-missing
+                                        (lambda (c) (declare (ignore c))
+                                          (use-value (merge-pathnames "foo/" root)))))
+                         (local-dependency-directory "../nope" proj))))))))
+
+(deftest issue-304-qlfile-local-entry-syncs-the-sibling
+  "`local foo ../foo` in proj/qlfile syncs <root>/foo/, not proj/foo/."
+  (with-local-tree (root)
+    (let ((proj (merge-pathnames "proj/" root))
+          (synced '())
+          (sym 'cl-repository-client/project::cmd-sync))
+      (with-open-file (s (merge-pathnames "qlfile" proj) :direction :output)
+        (format s "local foo ../foo~%"))
+      (let ((orig (fdefinition sym)))
+        (unwind-protect
+             (progn
+               (setf (fdefinition sym)
+                     (lambda (&key directory &allow-other-keys) (push directory synced)))
+               (cl-repository-client/project::sync-qlfile proj))
+          (setf (fdefinition sym) orig)))
+      (ok (equal (list (truename (merge-pathnames "foo/" root))) synced)))))
+
+(deftest issue-304-registry-searches-the-local-checkout
+  "The test image finds the `local` checkout: right after the project, ahead
+   of installed copies; a missing one is left out."
+  (with-local-tree (root)
+    (let ((proj (merge-pathnames "proj/" root))
+          (foo (truename (merge-pathnames "foo/" root))))
+      (with-open-file (s (merge-pathnames "qlfile" proj) :direction :output)
+        (format s "local foo ../foo~%local gone ../gone~%"))
+      (with-open-file (s (merge-pathnames "qlfile" foo) :direction :output)
+        (format s "local proj ../proj~%"))
+      (let ((dirs (project-registry-directories proj)))
+        (ok (uiop:pathname-equal proj (first dirs)))
+        (ok (uiop:pathname-equal foo (second dirs)))
+        (ok (notany (lambda (d) (search "gone" (namestring d))) dirs))
+        (ok (= 1 (count foo dirs :test #'uiop:pathname-equal)))
+        (ok (notany (lambda (d) (uiop:pathname-equal (truename proj) d)) (rest dirs)))))))
 
 (deftest configure-registry-keeps-the-checkout-first
   "prepare-test re-prepended the install tree after register-project, so

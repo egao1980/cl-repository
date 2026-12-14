@@ -96,7 +96,8 @@
           ((string= kind-token "local")
            (make-qlot-entry :kind :local
                             :name (second tokens)
-                            :ref (second tokens)
+                            ;; qlot: local <name> <path>; a lone token is both.
+                            :ref (or (third tokens) (second tokens))
                             :raw content))
           ;; A reader form is a qlfile.lock sexp, not a system name.
           ((and (plusp (length kind-token)) (char= (char kind-token 0) #\())

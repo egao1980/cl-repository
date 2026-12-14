@@ -27,7 +27,13 @@
     (ok (string= (qlot-entry-ref http) "https://example.com/foo.tgz")))
   (let ((local (parse-qlot-line "local ../foo")))
     (ok (eq (qlot-entry-kind local) :local))
-    (ok (string= (qlot-entry-name local) "../foo")))
+    (ok (string= (qlot-entry-name local) "../foo"))
+    (ok (string= (qlot-entry-ref local) "../foo")))
+  (testing "#304: qlot's `local <name> <path>` keeps the path"
+    (let ((local (parse-qlot-line "local foo ../foo")))
+      (ok (eq (qlot-entry-kind local) :local))
+      (ok (string= (qlot-entry-name local) "foo"))
+      (ok (string= (qlot-entry-ref local) "../foo"))))
   (ok (null (parse-qlot-line "   # comment only"))))
 
 (deftest read-qlfile-and-sync-dispatch
