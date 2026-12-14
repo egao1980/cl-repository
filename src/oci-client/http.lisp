@@ -50,7 +50,9 @@
            #:forget-host-outcomes
            #:url-host
            #:http-exchange-batch
-           #:batch-concurrency))
+           #:batch-concurrency
+           #:async-backend-incomplete
+           #:async-backend-incomplete-function-name))
 (in-package :cl-oci-client/http)
 
 (defvar *http-backend-kind* nil
@@ -83,6 +85,31 @@
           ((string-equal v "dexador") :dexador)
           (t (error "CL_REPO_HTTP_BACKEND must be async, dexador or auto, not ~S" v)))))
 
+(define-condition async-backend-incomplete (error)
+  ((function-name :initarg :function-name :reader async-backend-incomplete-function-name))
+  (:report (lambda (c s)
+             (format s "async HTTP stack loaded without ~A: an earlier load failed part way"
+                     (async-backend-incomplete-function-name c))))
+  (:documentation "A function of the async stack is unbound after its systems
+loaded: an earlier load failed part way and ASDF no longer retries it
+(cl-repository#336). A load failure: :AUTO falls back to dexador."))
+
+(defvar *async-load-failure* nil
+  "The load failure that made ENSURE-HTTP-BACKEND fall back to dexador, kept for
+   the session: later :AUTO calls go straight to dexador instead of retrying a
+   half-loaded async stack (cl-repository#336).")
+
+(defparameter *libuv-backend-maker* '("EVENT-BACKEND-LIBUV" "MAKE-LIBUV-BACKEND")
+  "(package name) of event-backend-libuv's backend constructor.")
+
+(defun %async-function (package name)
+  "The function PACKAGE::NAME, or ASYNC-BACKEND-INCOMPLETE when it is unbound."
+  (let ((symbol (and (find-package package) (find-symbol name package))))
+    (if (and symbol (fboundp symbol))
+        (symbol-function symbol)
+        (error 'async-backend-incomplete
+               :function-name (format nil "~A:~A" package name)))))
+
 (defparameter *backend-load-failure-types*
   '(("CFFI" "LOAD-FOREIGN-LIBRARY-ERROR")
     ;; event-backend-libuv's (:native-library "uv") with no libuv anywhere
@@ -101,9 +128,11 @@
 (defun %backend-load-failure-p (condition)
   "Failures that mean the async stack cannot be loaded here (missing system,
 missing native library, a grovel or compile step that cannot run, e.g. a git
-checkout of event-backend-libuv without its grovel cache or headers, or a
-compiler that cannot compile it), as opposed to bugs in it at run time."
-  (or (typep condition 'asdf:missing-component)
+checkout of event-backend-libuv without its grovel cache or headers, a
+compiler that cannot compile it, or a stack left half-loaded by an earlier
+failure), as opposed to bugs in it at run time."
+  (or (typep condition 'async-backend-incomplete)
+      (typep condition 'asdf:missing-component)
       (typep condition 'asdf:missing-dependency)
       (typep condition 'asdf:load-system-definition-error)
       (typep condition 'uiop:compile-file-error)
@@ -120,9 +149,12 @@ compiler that cannot compile it), as opposed to bugs in it at run time."
     (asdf:load-system "cl-stack-ssl"))
   (asdf:load-system "event-backend-libuv")
   (asdf:load-system "http-backend-async")
-  (setf (symbol-value (find-symbol "*EVENT-BACKEND-MAKER*" "HTTP-BACKEND-ASYNC"))
-        (symbol-function (find-symbol "MAKE-LIBUV-BACKEND" "EVENT-BACKEND-LIBUV")))
-  (uiop:symbol-call :http-backend-async :make-async-backend))
+  ;; A load that failed part way leaves these unbound, and ASDF does not
+  ;; retry it: signal a load failure, not UNDEFINED-FUNCTION (#336).
+  (let ((maker (apply #'%async-function *libuv-backend-maker*))
+        (make-async (%async-function "HTTP-BACKEND-ASYNC" "MAKE-ASYNC-BACKEND")))
+    (setf (symbol-value (find-symbol "*EVENT-BACKEND-MAKER*" "HTTP-BACKEND-ASYNC")) maker)
+    (funcall make-async)))
 
 (defun %make-dexador-backend ()
   (asdf:load-system "http-backend-dexador")
@@ -131,26 +163,32 @@ compiler that cannot compile it), as opposed to bugs in it at run time."
 (defun ensure-http-backend ()
   "Bind *HTTP-BACKEND* if unset: the async backend on libuv, or dexador when the
 async stack cannot load here (restart USE-DEXADOR, taken automatically unless
-CL_REPO_HTTP_BACKEND=async). What loading the backend prints goes to
-*ERROR-OUTPUT*: the caller's stdout is its own (cl-repository#194)."
+CL_REPO_HTTP_BACKEND=async). A load failure is kept in *ASYNC-LOAD-FAILURE*:
+later calls use dexador at once (cl-repository#336). What loading the backend
+prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
+(cl-repository#194)."
   (or *http-backend*
       (let ((*standard-output* *error-output*))
         ;; Load CE backend before first SEND so a request never loads one mid-plan.
         (asdf:load-system "http-encoding-chipz")
         (let ((choice (%env-backend)))
-          (setf *http-backend*
-                (if (eq choice :dexador)
-                    (progn (setf *http-backend-kind* :dexador) (%make-dexador-backend))
-                    (restart-case
-                        (handler-bind ((error (lambda (c)
-                                                (when (and (eq choice :auto) (%backend-load-failure-p c))
-                                                  (warn "cl-repo: async HTTP backend unavailable (~A); using dexador" c)
-                                                  (invoke-restart 'use-dexador)))))
-                          (prog1 (%make-async-backend) (setf *http-backend-kind* :async)))
-                      (use-dexador ()
-                        :report "Use the dexador HTTP backend"
-                        (setf *http-backend-kind* :dexador)
-                        (%make-dexador-backend)))))))))
+          (flet ((dexador ()
+                   (setf *http-backend-kind* :dexador)
+                   (%make-dexador-backend)))
+            (setf *http-backend*
+                  (cond ((eq choice :dexador) (dexador))
+                        ((and (eq choice :auto) *async-load-failure*) (dexador))
+                        (t
+                         (restart-case
+                             (handler-bind ((error (lambda (c)
+                                                     (when (and (eq choice :auto) (%backend-load-failure-p c))
+                                                       (setf *async-load-failure* c)
+                                                       (warn "cl-repo: async HTTP backend unavailable (~A); using dexador" c)
+                                                       (invoke-restart 'use-dexador)))))
+                               (prog1 (%make-async-backend) (setf *http-backend-kind* :async)))
+                           (use-dexador ()
+                             :report "Use the dexador HTTP backend"
+                             (dexador)))))))))))
 
 (defun %registry-http-version ()
   "HTTP/2 only when http2 is already loaded in this image. The client package

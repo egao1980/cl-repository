@@ -322,3 +322,45 @@
     #+ccl
     (ok (cl-oci-client/http::%backend-load-failure-p
          (make-condition 'ccl::compiler-bug :format-control "x" :format-arguments '())))))
+
+;;; A failed async load is remembered for the session (cl-repository#336)
+
+(defun %with-auto-backend (thunk)
+  (let ((old (uiop:getenv "CL_REPO_HTTP_BACKEND"))
+        (http-protocol:*http-backend* nil)
+        (cl-oci-client/http::*http-backend-kind* nil)
+        (cl-oci-client/http::*async-load-failure* nil))
+    (unwind-protect
+         (progn (setf (uiop:getenv "CL_REPO_HTTP_BACKEND") "auto")
+           (funcall thunk))
+      (setf (uiop:getenv "CL_REPO_HTTP_BACKEND") (or old "")))))
+
+(defun %ensure-backend-quietly ()
+  "ENSURE-HTTP-BACKEND with *HTTP-BACKEND* unset; returns its fallback warnings.
+   Other warnings (a first load of a backend's systems) are muffled too."
+  (let ((warnings '()))
+    (setf http-protocol:*http-backend* nil)
+    (handler-bind ((warning (lambda (w)
+                              (when (search "async HTTP backend unavailable" (princ-to-string w))
+                                (push w warnings))
+                              (muffle-warning w))))
+      (cl-oci-client/http:ensure-http-backend))
+    warnings))
+
+(deftest half-loaded-async-backend-falls-back
+  (testing "an unbound backend function is a load failure"
+    (ok (cl-oci-client/http::%backend-load-failure-p
+         (make-condition 'cl-oci-client/http:async-backend-incomplete
+                         :function-name "EVENT-BACKEND-LIBUV:MAKE-LIBUV-BACKEND"))))
+  (%with-auto-backend
+   (lambda ()
+     (let ((cl-oci-client/http::*libuv-backend-maker*
+             '("EVENT-BACKEND-LIBUV" "NO-SUCH-MAKER-336")))
+       (testing "an unbound libuv maker falls back to dexador"
+         (ok (= 1 (length (%ensure-backend-quietly))))
+         (ok (eq :dexador (cl-oci-client/http:http-backend-kind)))
+         (ok (typep cl-oci-client/http::*async-load-failure*
+                    'cl-oci-client/http:async-backend-incomplete))))
+     (testing "the next call goes straight to dexador, with no second warning"
+       (ok (null (%ensure-backend-quietly)))
+       (ok (eq :dexador (cl-oci-client/http:http-backend-kind)))))))
