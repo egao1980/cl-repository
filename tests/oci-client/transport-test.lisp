@@ -349,18 +349,22 @@
 
 (deftest half-loaded-async-backend-falls-back
   (testing "an unbound backend function is a load failure"
+    (ok (signals (cl-oci-client/http::%async-function "CL-USER" "NO-SUCH-MAKER-336")
+                 'cl-oci-client/http:async-backend-incomplete))
     (ok (cl-oci-client/http::%backend-load-failure-p
          (make-condition 'cl-oci-client/http:async-backend-incomplete
                          :function-name "EVENT-BACKEND-LIBUV:MAKE-LIBUV-BACKEND"))))
   (%with-auto-backend
    (lambda ()
+     ;; Where the async stack loads, the unbound maker is the failure; where
+     ;; it does not (a CI tree without one of its systems), that failure is.
      (let ((cl-oci-client/http::*libuv-backend-maker*
              '("EVENT-BACKEND-LIBUV" "NO-SUCH-MAKER-336")))
        (testing "an unbound libuv maker falls back to dexador"
          (ok (= 1 (length (%ensure-backend-quietly))))
          (ok (eq :dexador (cl-oci-client/http:http-backend-kind)))
-         (ok (typep cl-oci-client/http::*async-load-failure*
-                    'cl-oci-client/http:async-backend-incomplete))))
+         (ok (cl-oci-client/http::%backend-load-failure-p
+              cl-oci-client/http::*async-load-failure*))))
      (testing "the next call goes straight to dexador, with no second warning"
        (ok (null (%ensure-backend-quietly)))
        (ok (eq :dexador (cl-oci-client/http:http-backend-kind)))))))
