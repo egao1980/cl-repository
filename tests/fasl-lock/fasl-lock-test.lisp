@@ -164,8 +164,8 @@
    With the fasl lock no load fails (unlocked, UIOP's delete-then-rename
    window gives \"file does not exist\" / \"TRUENAME\" errors)."
   (dolist (lisp (mapcar #'first (lisps)))
-    (if (and (uiop:os-windows-p) (search "abcl" lisp))
-        (skip (format nil "~a: ABCL on Windows keeps a loaded fasl open, no other image can replace it (cl-repository#443)" lisp))
+    (if (search "abcl" lisp)
+        (skip (format nil "~a: ABCL loads function classes from a fasl after LOAD returns; another image's recompile breaks that (cl-repository#443)" lisp))
         (testing lisp
           (let* ((dir (fresh-directory "r"))
                  (src (merge-pathnames "src/" dir))
