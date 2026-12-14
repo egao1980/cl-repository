@@ -125,7 +125,7 @@ runs:
           # `cl-repo run -- sbcl …` (the README form): on Linux / Windows
           # Roswell's SBCL is not on PATH. Put its runtime there.
           if [[ "${argv[0]}" == sbcl ]] && ! command -v sbcl >/dev/null 2>&1; then
-            info="$(ros -e '(format t "~a~%~a~%" sb-ext:*runtime-pathname* (namestring sb-ext:*core-pathname*))' -q | tail -2)"
+            info="$(ros -e '(format t "~a~%~a~%" sb-ext:*runtime-pathname* (namestring (truename sb-ext:*core-pathname*)))' -q | tail -2)"
             runtime="$(sed -n 1p <<<"${info}" | tr -d '\r')"
             core="$(sed -n 2p <<<"${info}" | tr -d '\r')"
             if command -v cygpath >/dev/null 2>&1; then

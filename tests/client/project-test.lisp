@@ -6,6 +6,38 @@
                 #:asdf-dep-spec #:system-satisfied-p #:quicklisp-source-p))
 (in-package :cl-repository-client/tests/project-test)
 
+(deftest image-file-argument-collapses-doubled-separators
+  "#209: Roswell on Windows doubles the backslashes of --core; the test image's
+   command line gets single ones."
+  (flet ((collapse (s c) (cl-repository-client/project::collapse-path-separators s c)))
+    (testing "Windows path as Roswell passes it"
+      (ok (string= (collapse "C:\\\\Users\\\\runneradmin\\\\.roswell\\\\lib\\\\sbcl\\\\sbcl.core" #\\)
+                   "C:\\Users\\runneradmin\\.roswell\\lib\\sbcl\\sbcl.core")))
+    (testing "a normal path is unchanged"
+      (ok (string= (collapse "C:\\Users\\x\\sbcl.core" #\\) "C:\\Users\\x\\sbcl.core"))
+      (ok (string= (collapse "/usr/lib/sbcl/sbcl.core" #\/) "/usr/lib/sbcl/sbcl.core"))
+      (ok (string= (collapse "" #\\) "")))
+    (testing "a UNC prefix keeps two backslashes"
+      (ok (string= (collapse "\\\\host\\share\\sbcl.core" #\\) "\\\\host\\share\\sbcl.core"))
+      (ok (string= (collapse "\\\\\\\\host\\\\share\\\\sbcl.core" #\\)
+                   "\\\\host\\share\\sbcl.core")))
+    (testing "the other separator is left alone"
+      (ok (string= (collapse "C:\\\\a//b" #\/) "C:\\\\a/b"))))
+  #+sbcl
+  (testing "test-image-command passes --core without doubled separators"
+    (let* ((command (cl-repository-client/project::test-image-command))
+           (core (second (member "--core" command :test #'string=)))
+           (separator (if (uiop:os-windows-p) #\\ #\/)))
+      (if (null command)
+          (skip "needs an SBCL whose core is a separate file")
+          (ok (null (search (coerce (list separator separator) 'string) core :start2 2))))))
+  #+sbcl
+  (testing "this image's own core path (cl-repo test runs the suite in a fresh image)"
+    (let ((core (uiop:native-namestring sb-ext:*core-pathname*))
+          (separator (if (uiop:os-windows-p) #\\ #\/)))
+      (format t "~&; *core-pathname*: ~a~%" core)
+      (ok (null (search (coerce (list separator separator) 'string) core :start2 2))))))
+
 (deftest lisp-command-expands-to-run
   (testing "cl-repo ros … is cl-repo run -- ros …"
     (ok (equal (expand-lisp-command '("ros" "-l" "x.lisp" "-q" "--" "2026f"))

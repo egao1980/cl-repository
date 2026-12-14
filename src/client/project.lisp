@@ -1234,6 +1234,32 @@ install tree, since the project's .asd is read in this image."
    midway (e.g. CCL's kernel exiting once a thread-0 hand-off removed the
    toplevel), so the rest of the suite never ran."))
 
+(defun collapse-path-separators (namestring separator)
+  "NAMESTRING with each run of SEPARATOR cut to one. A leading run keeps two
+   when it has two or more: a Windows UNC \\\\host\\share prefix (#209)."
+  (declare (type string namestring) (type character separator))
+  (let ((lead (or (position separator namestring :test-not #'char=)
+                  (length namestring))))
+    (with-output-to-string (out)
+      (write-string namestring out :end (min lead 2))
+      (loop with previous = (and (plusp lead) separator)
+            for i from lead below (length namestring)
+            for char = (char namestring i)
+            unless (and (char= char separator) (eql previous separator))
+              do (write-char char out)
+            do (setf previous char)))))
+
+(defun image-file-argument (pathname)
+  "Native namestring of PATHNAME (a runtime, core or image file) for a fresh
+   image's command line, runs of separators cut to one. Roswell on Windows
+   quotes each argument it passes to the Lisp with its backslashes doubled
+   (exec_arg + escape_string), so the running image's *CORE-PATHNAME* holds
+   doubled backslashes; passed on as --core, the test image had them too
+   (#209). Not TRUENAME: that would resolve symlinks, and SBCL finds its
+   contribs next to the core it was given."
+  (collapse-path-separators (uiop:native-namestring pathname)
+                            (if (uiop:os-windows-p) #\\ #\/)))
+
 (defun test-image-command ()
   "Program and options that start a fresh image of the running Lisp, or NIL
    (an SBCL executable with its core embedded ignores --core and would start
@@ -1245,8 +1271,8 @@ install tree, since the project's .asd is read in this image."
         (core sb-ext:*core-pathname*))
     (when (and runtime core (probe-file runtime) (probe-file core)
                (not (uiop:pathname-equal (truename runtime) (truename core))))
-      (list (uiop:native-namestring runtime)
-            "--core" (uiop:native-namestring core) "--noinform"
+      (list (image-file-argument runtime)
+            "--core" (image-file-argument core) "--noinform"
             "--dynamic-space-size"
             (format nil "~DMB" (floor (sb-ext:dynamic-space-size) (* 1024 1024)))
             "--non-interactive" "--no-sysinit" "--no-userinit")))
@@ -1255,7 +1281,7 @@ install tree, since the project's .asd is read in this image."
         (image ccl::*heap-image-name*))
     (when (and kernel image (uiop:absolute-pathname-p kernel)
                (probe-file kernel) (probe-file image))
-      (list kernel "--image-name" (uiop:native-namestring image)
+      (list (image-file-argument kernel) "--image-name" (image-file-argument image)
             "--no-init" "--quiet" "--batch")))
   #+ecl
   (let ((program (si:argv 0)))
