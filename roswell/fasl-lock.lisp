@@ -11,11 +11,12 @@
 ;;;; TRUENAME". The staging names are not the cause: GET-TEMPORARY-FILE
 ;;;; creates each one exclusively.
 ;;;;
-;;;; Here each compile-op of a Lisp file holds an exclusive flock(2) on
+;;;; Here each compile-op of a Lisp file holds an exclusive lock on
 ;;;; <fasl>.lock beside its fasl, and each load-op a shared one, so no image
 ;;;; opens a fasl while another replaces it. The kernel drops a lock with its
-;;;; process. SBCL and CCL off Windows (#173); on other Lisps the methods
-;;;; run their operation unlocked. Nothing is printed: stdout of `cl-repo run` is the
+;;;; process. SBCL, CCL, ECL (flock), SBCL and CCL on Windows (LockFileEx)
+;;;; and ABCL (FileChannel#lock), #173; on other Lisps the methods run their
+;;;; operation unlocked. Nothing is printed: stdout of `cl-repo run` is the
 ;;;; command's (#130). An image that enters the debugger while it holds
 ;;;; locks (a REPL whose load signals) unlocks them first, so the other
 ;;;; images do not wait on it while it sits there.
@@ -31,93 +32,279 @@
    nested compile or load of the same fasl takes no second lock: flock would
    make it wait on the first.")
 
-#+(and sbcl (not win32))
-(defun flock (fd operation)
-  "flock(2) FD with OPERATION (1 shared, 2 exclusive), again when a signal
-   interrupts the wait. → T when the lock is taken."
-  (loop
-    (when (zerop (sb-alien:alien-funcall
-                  (sb-alien:extern-alien "flock" (function sb-alien:int sb-alien:int sb-alien:int))
-                  fd operation))
-      (return t))
-    (unless (= (sb-alien:get-errno) sb-unix:eintr)
-      (return nil))))
+;;; The lock of a fasl, per platform. OPEN-LOCK opens the lock file and
+;;; returns a token (NIL: no lock on this Lisp), TAKE-LOCK waits for the
+;;; lock (shared or exclusive) and is T when it holds it, DROP-LOCK lets it
+;;; go and keeps the file open, CLOSE-LOCK closes the file, which lets it go
+;;; too. The kernel drops a lock with its process.
+;;;
+;;; - SBCL, CCL, ECL off Windows: flock(2) on the fd of an open stream.
+;;; - SBCL, CCL on Windows: LockFileEx on a CreateFileW handle.
+;;; - ABCL: java.nio FileChannel#lock (fcntl locks off Windows, LockFileEx
+;;;   on it).
+;;;
+;;; ABCL's fcntl lock does not keep off a flock, but images that share a
+;;; fasl root run the same Lisp (fasl-key.lisp): each keeps off its own kind.
 
-#+(and ccl (not windows))
-(defun flock (fd operation)
-  "flock(2) FD with OPERATION through CCL's FFI, again when a signal
-   interrupts the wait (EINTR, 4). → T when the lock is taken."
-  (loop
-    (when (zerop (ccl:external-call "flock" :int fd :int operation :int))
-      (return t))
-    (unless (= (abs (ccl::%get-errno)) 4)
-      (return nil))))
+#+(and ecl dffi (not windows))
+(defvar *c-functions* (make-hash-table :test 'equal)
+  "C function name -> its address, for C-CALL.")
 
-(defun stream-fd (stream)
-  "The file descriptor of the open file STREAM."
-  #+sbcl (sb-sys:fd-stream-fd stream)
-  #+ccl (ccl::stream-device stream :output)
-  #-(or sbcl ccl) (declare (ignore stream)))
+#+(and ecl dffi (not windows))
+(defun c-call (name return arg-types args)
+  "Call the C function NAME through ECL's dynamic FFI. FFI:C-INLINE and
+   FFI:DEF-FUNCTION work only in compiled code, and this file is loaded as
+   source. macOS finds libc symbols once libSystem is loaded as a module."
+  (let ((address
+          (or (gethash name *c-functions*)
+              (setf (gethash name *c-functions*)
+                    (let ((symbol (coerce name 'base-string)))
+                      (or (ignore-errors (si:find-foreign-symbol symbol :default :pointer-void 0))
+                          (progn
+                            (dolist (lib '("/usr/lib/libSystem.B.dylib" "libc.so.6" "libc.so"))
+                              (ignore-errors (si:load-foreign-module lib)))
+                            (si:find-foreign-symbol symbol :default :pointer-void 0))))))))
+    (si:call-cfun address return arg-types args)))
+
+#+(or (and sbcl (not win32)) (and ccl (not windows)) (and ecl dffi (not windows)))
+(progn
+  (defun errno ()
+    "errno of the last C call of this thread."
+    #+sbcl (sb-alien:get-errno)
+    #+ccl (abs (ccl::%get-errno))
+    #+ecl (si:foreign-data-ref-elt
+           (si:foreign-data-recast
+            (c-call #+linux "__errno_location" #-linux "__error" :pointer-void '() '())
+            4 :int)
+           0 :int))
+
+  (defun flock (fd operation)
+    "flock(2) FD with OPERATION (1 shared, 2 exclusive, 8 unlock), again
+     when a signal interrupts the wait (EINTR, 4). → T when it is done."
+    (loop
+      (when (zerop #+sbcl (sb-alien:alien-funcall
+                           (sb-alien:extern-alien "flock" (function sb-alien:int sb-alien:int sb-alien:int))
+                           fd operation)
+                   #+ccl (ccl:external-call "flock" :int fd :int operation :int)
+                   #+ecl (c-call "flock" :int '(:int :int) (list fd operation)))
+        (return t))
+      (unless (= (errno) 4)
+        (return nil))))
+
+  (defun stream-fd (stream)
+    "The file descriptor of the open file STREAM."
+    #+sbcl (sb-sys:fd-stream-fd stream)
+    #+ccl (ccl::stream-device stream :output)
+    #+ecl (ext:file-stream-fd stream))
+
+  (defun open-lock (file)
+    "FILE open for output: the token is the stream."
+    (open file :direction :output :if-exists :append :if-does-not-exist :create))
+
+  (defun take-lock (stream exclusive)
+    (flock (stream-fd stream) (if exclusive 2 1)))
+
+  (defun drop-lock (stream)
+    (when (open-stream-p stream)
+      (flock (stream-fd stream) 8)))
+
+  (defun close-lock (stream)
+    (close stream)))
+
+#+(or (and sbcl win32) (and ccl windows))
+(progn
+  (defun utf-16-units (string)
+    "The UTF-16 code units of STRING."
+    (loop for char across string
+          for code = (char-code char)
+          if (< code #x10000)
+            collect code
+          else
+            append (let ((v (- code #x10000)))
+                     (list (+ #xD800 (ash v -10)) (+ #xDC00 (ldb (byte 10 0) v))))))
+
+  ;; CreateFileW: GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | WRITE |
+  ;; DELETE, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL. LockFileEx and
+  ;; UnlockFileEx: one byte at offset 0, a zeroed OVERLAPPED (32 bytes), so
+  ;; the call waits; flag 2 is LOCKFILE_EXCLUSIVE_LOCK.
+  #+sbcl
+  (progn
+    (defun open-lock (file)
+      "A CreateFileW handle of FILE (an integer), or NIL."
+      (let* ((units (utf-16-units (uiop:native-namestring file)))
+             (n (length units))
+             (path (sb-alien:make-alien (sb-alien:unsigned 16) (1+ n))))
+        (unwind-protect
+             (progn
+               (loop for unit in units for i from 0
+                     do (setf (sb-alien:deref path i) unit))
+               (setf (sb-alien:deref path n) 0)
+               (let ((handle (sb-alien:alien-funcall
+                              (sb-alien:extern-alien
+                               "CreateFileW"
+                               (function (sb-alien:unsigned 64) (* (sb-alien:unsigned 16))
+                                         (sb-alien:unsigned 32) (sb-alien:unsigned 32)
+                                         (sb-alien:unsigned 64) (sb-alien:unsigned 32)
+                                         (sb-alien:unsigned 32) (sb-alien:unsigned 64)))
+                              path #xC0000000 7 0 4 #x80 0)))
+                 (and (/= handle 0) (/= handle (ldb (byte 64 0) -1)) handle)))
+          (sb-alien:free-alien path))))
+
+    (defun take-lock (handle exclusive)
+      (sb-alien:with-alien ((overlapped (array (sb-alien:unsigned 64) 4)))
+        (dotimes (i 4) (setf (sb-alien:deref overlapped i) 0))
+        (/= 0 (sb-alien:alien-funcall
+               (sb-alien:extern-alien
+                "LockFileEx"
+                (function sb-alien:int (sb-alien:unsigned 64) (sb-alien:unsigned 32)
+                          (sb-alien:unsigned 32) (sb-alien:unsigned 32) (sb-alien:unsigned 32)
+                          (* (array (sb-alien:unsigned 64) 4))))
+               handle (if exclusive 2 0) 0 1 0 (sb-alien:addr overlapped)))))
+
+    (defun drop-lock (handle)
+      (sb-alien:with-alien ((overlapped (array (sb-alien:unsigned 64) 4)))
+        (dotimes (i 4) (setf (sb-alien:deref overlapped i) 0))
+        (/= 0 (sb-alien:alien-funcall
+               (sb-alien:extern-alien
+                "UnlockFileEx"
+                (function sb-alien:int (sb-alien:unsigned 64) (sb-alien:unsigned 32)
+                          (sb-alien:unsigned 32) (sb-alien:unsigned 32)
+                          (* (array (sb-alien:unsigned 64) 4))))
+               handle 0 1 0 (sb-alien:addr overlapped)))))
+
+    (defun close-lock (handle)
+      (sb-alien:alien-funcall
+       (sb-alien:extern-alien "CloseHandle" (function sb-alien:int (sb-alien:unsigned 64)))
+       handle)))
+
+  #+ccl
+  (progn
+    (defun open-lock (file)
+      "A CreateFileW handle of FILE (an integer), or NIL."
+      (let* ((units (utf-16-units (uiop:native-namestring file)))
+             (n (length units)))
+        (ccl:%stack-block ((path (* 2 (1+ n))))
+                          (loop for unit in units for i from 0
+                                do (setf (ccl:%get-unsigned-word path (* 2 i)) unit))
+                          (setf (ccl:%get-unsigned-word path (* 2 n)) 0)
+                          (let ((handle (ccl:%ptr-to-int
+                                         (ccl:external-call "CreateFileW" :address path
+                                                                          :unsigned-fullword #xC0000000 :unsigned-fullword 7
+                                                                          :address (ccl:%null-ptr) :unsigned-fullword 4
+                                                                          :unsigned-fullword #x80 :address (ccl:%null-ptr)
+                                                                          :address))))
+                            (and (/= handle 0) (/= handle (ldb (byte 64 0) -1)) handle)))))
+
+    (defun take-lock (handle exclusive)
+      (ccl:%stack-block ((overlapped 32))
+                        (dotimes (i 32) (setf (ccl:%get-unsigned-byte overlapped i) 0))
+                        (/= 0 (ccl:external-call "LockFileEx" :address (ccl:%int-to-ptr handle)
+                                                              :unsigned-fullword (if exclusive 2 0) :unsigned-fullword 0
+                                                              :unsigned-fullword 1 :unsigned-fullword 0
+                                                              :address overlapped :signed-fullword))))
+
+    (defun drop-lock (handle)
+      (ccl:%stack-block ((overlapped 32))
+                        (dotimes (i 32) (setf (ccl:%get-unsigned-byte overlapped i) 0))
+                        (/= 0 (ccl:external-call "UnlockFileEx" :address (ccl:%int-to-ptr handle)
+                                                                :unsigned-fullword 0 :unsigned-fullword 1 :unsigned-fullword 0
+                                                                :address overlapped :signed-fullword))))
+
+    (defun close-lock (handle)
+      (ccl:external-call "CloseHandle" :address (ccl:%int-to-ptr handle) :signed-fullword))))
+
+#+abcl
+(progn
+  (defun open-lock (file)
+    "(RandomAccessFile . FileLock or NIL) of FILE."
+    (cons (java:jnew "java.io.RandomAccessFile" (uiop:native-namestring file) "rw") nil))
+
+  (defun take-lock (token exclusive)
+    "FileChannel#lock: the whole file, shared unless EXCLUSIVE. Another
+     thread of this JVM that holds it makes the call signal
+     OverlappingFileLockException: wait for it here."
+    (let ((channel (java:jcall "getChannel" (car token))))
+      (loop
+        (handler-case
+            (return (and (setf (cdr token)
+                               (java:jcall "lock" channel 0 (1- (expt 2 63))
+                                           (if exclusive java:+false+ java:+true+)))
+                         t))
+          (java:java-exception (e)
+            (if (java:jinstance-of-p (java:java-exception-cause e)
+                                     "java.nio.channels.OverlappingFileLockException")
+                (sleep 0.05)
+                (return nil)))))))
+
+  (defun drop-lock (token)
+    (when (cdr token)
+      (ignore-errors (java:jcall "release" (cdr token)))
+      (setf (cdr token) nil)))
+
+  (defun close-lock (token)
+    (java:jcall "close" (car token))))
+
+#-(or (and sbcl (not win32)) (and ccl (not windows)) (and ecl dffi (not windows))
+      (and sbcl win32) (and ccl windows) abcl)
+(progn
+  (defun open-lock (file)
+    "No lock on this Lisp."
+    (declare (ignore file))
+    nil)
+  (defun take-lock (token exclusive) (declare (ignore token exclusive)) nil)
+  (defun drop-lock (token) (declare (ignore token)) nil)
+  (defun close-lock (token) (declare (ignore token)) nil))
 
 (defun fasl-lock-file (fasl)
   "The lock file of FASL: <FASL>.lock, beside it."
   (let ((file (uiop:physicalize-pathname fasl)))
     (make-pathname :name (file-namestring file) :type "lock" :version nil :defaults file)))
 
-#+(or (and sbcl (not win32)) (and ccl (not windows)))
 (defun letting-go-debugger-hook (previous)
-  "An SB-EXT:*INVOKE-DEBUGGER-HOOK* that unlocks every lock of *HELD* (the
-   locks of the thread entering the debugger), then calls PREVIOUS, the hook
-   it replaces (Swank's, or the one of --disable-debugger), if any. An image
-   in the debugger inside a compile or load (a REPL whose load signals, or a
+  "A debugger hook (SB-EXT:*INVOKE-DEBUGGER-HOOK* on SBCL, else
+   *DEBUGGER-HOOK*) that lets go every lock of *HELD* (the locks of the
+   thread entering the debugger), then calls PREVIOUS, the hook it replaces
+   (Swank's, or the one of --disable-debugger), if any. An image in the
+   debugger inside a compile or load (a REPL whose load signals, or a
    BREAK) would else hold off every image that compiles or loads that fasl
    for as long as it sits there, and they print nothing. ASDF's restarts
    (retry, try-recompiling, accept) leave the compile or load, and a retry
    takes the lock again. A restart inside it, such as CONTINUE of a CERROR,
-   goes on unlocked. The streams stay open until CALL-WITH-FASL-LOCK
+   goes on unlocked. The lock files stay open until CALL-WITH-FASL-LOCK
    returns."
   (lambda (condition hook)
     (declare (ignore hook))
     (dolist (held *held*)
-      (when (open-stream-p (cdr held))
-        ;; LOCK_UN
-        (flock (stream-fd (cdr held)) 8)))
+      (ignore-errors (drop-lock (cdr held))))
     (when previous
       (funcall previous condition previous))))
 
 (defun call-with-fasl-lock (fasl exclusive thunk)
-  "Call THUNK holding a flock(2) on FASL's lock file (FASL-LOCK-FILE):
+  "Call THUNK holding the lock of FASL's lock file (FASL-LOCK-FILE):
    exclusive when EXCLUSIVE, else shared. The debugger lets the lock go
    (LETTING-GO-DEBUGGER-HOOK). THUNK runs unlocked when FASL is NIL, on a
-   Lisp without flock, when the lock file cannot be opened (a read-only
-   output directory) or when it cannot be locked (a file system without
-   flock)."
-  #-(or (and sbcl (not win32)) (and ccl (not windows)))
-  (declare (ignore fasl exclusive))
-  #-(or (and sbcl (not win32)) (and ccl (not windows)))
-  (funcall thunk)
-  #+(or (and sbcl (not win32)) (and ccl (not windows)))
-  (let ((lock (and fasl (fasl-lock-file fasl))))
-    (if (or (null lock) (assoc lock *held* :test #'equal))
+   Lisp without a lock (OPEN-LOCK), when the lock file cannot be opened (a
+   read-only output directory) or when it cannot be locked (a file system
+   without locks)."
+  (let* ((lock (and fasl (fasl-lock-file fasl)))
+         (token (and lock
+                     (not (assoc lock *held* :test #'equal))
+                     (handler-case (progn (ensure-directories-exist lock)
+                                     (open-lock lock))
+                       (error () nil)))))
+    (if (null token)
         (funcall thunk)
-        (let ((stream (handler-case
-                          (progn (ensure-directories-exist lock)
-                            (open lock :direction :output :if-exists :append
-                                       :if-does-not-exist :create))
-                        (file-error () nil))))
-          (if (null stream)
-              (funcall thunk)
-              (unwind-protect
-                  (let ((*held* (acons lock stream *held*))
-                        #+sbcl
-                        (sb-ext:*invoke-debugger-hook*
-                          (letting-go-debugger-hook sb-ext:*invoke-debugger-hook*))
-                        #+ccl
-                        (*debugger-hook* (letting-go-debugger-hook *debugger-hook*)))
-                    (flock (stream-fd stream) (if exclusive 2 1))
-                    (funcall thunk))
-                ;; closing the descriptor releases the lock
-                (close stream)))))))
+        (unwind-protect
+             (let ((*held* (acons lock token *held*))
+                   #+sbcl
+                   (sb-ext:*invoke-debugger-hook*
+                     (letting-go-debugger-hook sb-ext:*invoke-debugger-hook*))
+                   #-sbcl
+                   (*debugger-hook* (letting-go-debugger-hook *debugger-hook*)))
+               (take-lock token exclusive)
+               (funcall thunk))
+          ;; closing the file lets the lock go
+          (close-lock token)))))
 
 (defun compiled-since-planned-p (o c)
   "Whether the compile of C by O is done now: its output files are up to

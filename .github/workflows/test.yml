@@ -1019,3 +1019,87 @@ jobs:
       env: CI_401_PROBE=set by env input
       working-directory: tests/fixtures/ci-401-demo
       timeout-minutes: 45
+
+  # cl-repository#162, #173: roswell/fasl-lock.lisp keeps two images of one
+  # Lisp apart in a shared fasl root. tests/fasl-lock (Rove only) starts the
+  # images through `ros -L <lisp>`: a lock that holds off a load, and two
+  # images force-compiling one system into one directory. Run by this
+  # checkout's client. Hosted runners only: the Lisps are installed here.
+  fasl-lock:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, lisps: "sbcl-bin ccl-bin ecl abcl-bin" }
+          - { os: windows-latest, lisps: "sbcl-bin ccl-bin abcl-bin" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup-roswell
+
+      - name: Client dependencies from OCI
+        uses: ./.github/actions/setup-client
+        with:
+          prebuilt: "false"
+
+      - name: System packages (ECL builds from source)
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: build-essential libffi-dev libgc-dev libgmp-dev
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # ros install ecl builds from source (~6 min); keep the impl trees.
+      - name: Cache Roswell impls
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.roswell/impls/*/*/ccl-bin
+            ~/.roswell/impls/*/*/ecl
+            ~/.roswell/impls/*/*/abcl-bin
+          key: ${{ runner.os }}-${{ runner.arch }}-ros-impls-fasl-lock-${{ matrix.lisps }}-v1
+
+      - name: Install ${{ matrix.lisps }}
+        env:
+          LISPS: ${{ matrix.lisps }}
+        run: |
+          set -euo pipefail
+          for lisp in $LISPS; do
+            [[ "$lisp" == sbcl-bin ]] && continue
+            if ! ros -L "$lisp" run -- --eval '(progn (princ (lisp-implementation-type)) (terpri) (quit))' </dev/null; then
+              ok=0
+              for attempt in 1 2 3 4; do
+                if ros install "$lisp"; then ok=1; break; fi
+                sleep $((5 * 2 ** attempt))
+              done
+              [[ "$ok" -eq 1 ]] || { echo "::error::ros install $lisp failed"; exit 1; }
+            fi
+          done
+          # ros install may make the new Lisp the default; the test image is SBCL.
+          ros use sbcl-bin
+          for lisp in $LISPS; do
+            ros -L "$lisp" run -- --eval '(progn (format t "~&~a ~a ~a~%" (lisp-implementation-type) (lisp-implementation-version) (software-type)) (quit))' </dev/null
+          done
+
+      - name: Two images of each Lisp share a fasl root
+        env:
+          CL_REPO_LOCK_LISPS: ${{ matrix.lisps }}
+        run: |
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          log="$RUNNER_TEMP/fasl-lock.log"
+          (cd tests/fasl-lock && sh "$GITHUB_WORKSPACE/roswell/cl-repo" test > "$log" 2>&1) \
+            || { grep -E "×|FAIL|ERROR|rror" "$log" | tail -60; tail -60 "$log"; echo "::error::fasl-lock tests failed"; exit 1; }
+          grep -E "✓|×" "$log" | grep -v "exits 0" || true
+          grep -q "passed" "$log" || { tail -40 "$log"; echo "::error::no Rove summary"; exit 1; }
