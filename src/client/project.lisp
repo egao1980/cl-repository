@@ -88,7 +88,11 @@
            #:cmd-client-version
            #:not-a-project
            #:not-a-project-directory
-           #:run-foreground-command))
+           #:run-foreground-command
+           #:local-dependency-directory
+           #:local-dependency-missing
+           #:local-dependency-path
+           #:local-dependency-resolved))
 (in-package :cl-repository-client/project)
 
 (defvar *default-ql-dist* "https://beta.quicklisp.org/dist/quicklisp.txt"
@@ -199,8 +203,9 @@
                 (read-lockfile path))))))
 
 (defun project-registry-directories (directory)
-  "Trees the project registry searches: DIRECTORY, the installed systems,
-   the client tree, and the client install tree (CL_REPOSITORY_DEST).
+  "Trees the project registry searches: DIRECTORY, the checkouts its qlfile
+   names with `local` entries (QLFILE-LOCAL-DIRECTORIES), the installed
+   systems, the client tree, and the client install tree (CL_REPOSITORY_DEST).
    On the ci-base image CL_REPOSITORY_CLIENT_DIR is only the client package;
    its own deps (alexandria, cl-ppcre, …) sit beside it under
    CL_REPOSITORY_DEST. Without that tree they stay loaded but unfindable,
@@ -208,11 +213,12 @@
    as already loaded."
   (remove-duplicates
    (remove nil
-           (list (uiop:ensure-directory-pathname directory)
-                 (let ((root (systems-root)))
-                   (when (probe-file root) root))
-                 (ignore-errors (client-source-tree))
-                 (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")))
+           (list* (uiop:ensure-directory-pathname directory)
+                  (append (qlfile-local-directories directory)
+                          (list (let ((root (systems-root)))
+                                  (when (probe-file root) root))
+                                (ignore-errors (client-source-tree))
+                                (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")))))
    :test #'uiop:pathname-equal
    :from-end t))
 
@@ -516,6 +522,54 @@
                                     :ref ref))
            (when cleanup (funcall cleanup))))))))
 
+(define-condition local-dependency-missing (error)
+  ((path :initarg :path :reader local-dependency-path)
+   (directory :initarg :directory :reader local-dependency-qlfile-directory)
+   (resolved :initarg :resolved :reader local-dependency-resolved))
+  (:report (lambda (c s)
+             (format s "cl-repo: local dependency ~a (qlfile in ~a) does not exist: ~a"
+                     (local-dependency-path c)
+                     (local-dependency-qlfile-directory c)
+                     (local-dependency-resolved c))))
+  (:documentation "A qlfile `local` entry names a directory that is not there."))
+
+(defun local-dependency-directory (path directory)
+  "The directory a qlfile `local` entry's PATH names: relative to DIRECTORY,
+   the qlfile's directory, as qlot does (`..` included). → its truename.
+   Signals LOCAL-DEPENDENCY-MISSING when it does not exist; USE-VALUE gives
+   another directory."
+  (let* ((base (uiop:ensure-directory-pathname directory))
+         (base (or (uiop:directory-exists-p base) base))
+         (resolved (uiop:ensure-directory-pathname
+                    (merge-pathnames (if (pathnamep path) path (uiop:parse-native-namestring path)) base))))
+    (or (uiop:directory-exists-p resolved)
+        (restart-case (error 'local-dependency-missing
+                             :path path :directory base :resolved resolved)
+          (use-value (other)
+            :report "Use another directory."
+            :interactive (lambda () (list (read-line *query-io*)))
+            (local-dependency-directory (namestring (uiop:ensure-directory-pathname other))
+                                        base))))))
+
+(defun qlfile-local-directories (directory)
+  "The checkouts DIRECTORY's qlfile names with `local` entries, and theirs in
+   turn: existing directories only (the sync reports a missing one)."
+  (let ((seen (let ((dir (uiop:ensure-directory-pathname directory)))
+                (list dir (or (uiop:directory-exists-p dir) dir))))
+        (found '()))
+    (labels ((walk (dir)
+               (dolist (entry (ignore-errors (qlfile-entries dir)))
+                 (when (eq (qlot-entry-kind entry) :local)
+                   (let ((local (handler-case (local-dependency-directory
+                                               (qlot-entry-ref entry) dir)
+                                  (local-dependency-missing () nil))))
+                     (when (and local (not (member local seen :test #'uiop:pathname-equal)))
+                       (push local seen)
+                       (push local found)
+                       (walk local)))))))
+      (walk (uiop:ensure-directory-pathname directory)))
+    (nreverse found)))
+
 (defun sync-qlot-entry (entry directory dist-url)
   (case (qlot-entry-kind entry)
     (:dist nil)
@@ -544,12 +598,8 @@
                                 :output t :error-output t)
                                (publish-source-dir root :source-url url))))))
     (:local
-     (let ((path (uiop:ensure-directory-pathname
-                  (merge-pathnames (qlot-entry-ref entry)
-                                   (uiop:ensure-directory-pathname directory)))))
-       (unless (uiop:directory-exists-p path)
-         (error "cl-repo: local dependency ~a does not exist" path))
-       (cmd-sync :directory path :overlay *requested-overlay*)))
+     (cmd-sync :directory (local-dependency-directory (qlot-entry-ref entry) directory)
+               :overlay *requested-overlay*))
     (t (error "cl-repo: unsupported qlfile entry ~a" (qlot-entry-kind entry)))))
 
 (defun qlfile-entries (directory)
