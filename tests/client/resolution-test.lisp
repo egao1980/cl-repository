@@ -66,7 +66,7 @@
 (defmacro with-fake ((fake spec &rest keys) &body body)
   `(call-with-fake ,spec (lambda (,fake) (declare (ignorable ,fake)) ,@body) ,@keys))
 
-(defun plan (root &optional (version :latest))
+(defun resolution-plan (root &optional (version :latest))
   (sort (copy-list (build-install-plan root version *registries*)) #'string< :key #'car))
 
 (defun eager-plan (root version)
@@ -97,7 +97,7 @@
    SBCL contribs ship with the Lisp: never listed, fetched or planned."
   (with-fake (fake '(("app" ("1.0" ("uiop" . "3.1.1") ("asdf" . "3.3") "uiop" "lib"))
                      ("lib" ("1.0" ("uiop" . "3.1.1") "sb-posix"))))
-    (ok (equal '(("app" . "1.0") ("lib" . "1.0")) (plan "app"))
+    (ok (equal '(("app" . "1.0") ("lib" . "1.0")) (resolution-plan "app"))
         "only the packages the registries have")
     (dolist (name '("uiop" "asdf"))
       (ok (zerop (count-of name (fake-listings fake))) (format nil "~a never listed" name))
@@ -114,14 +114,14 @@
                      ("unix-only" ("1.0") ("2.0"))
                      ("always" ("1.0"))))
     (ok (equal '(("always" . "1.0") ("app" . "1.0") ("lib" . "1.0") ("unix-only" . "2.0"))
-               (plan "app")))
+               (resolution-plan "app")))
     (ok (zerop (count-of "win-only" (fake-listings fake))) "win-only never listed")))
 
 (deftest newest-version-that-satisfies-is-the-only-config-fetched
   "A package with 50 versions whose newest satisfies: one config, not 50."
   (with-fake (fake `(("app" ("1.0" ("many" . "3.0")))
                      ("many" ,@(mapcar #'list (versions 1 50)))))
-    (ok (equal '(("app" . "1.0") ("many" . "50.0")) (plan "app")))
+    (ok (equal '(("app" . "1.0") ("many" . "50.0")) (resolution-plan "app")))
     (ok (= 1 (count-of "many" (fake-fetches fake))) "one config of many")
     (ok (= 1 (count-of "many" (fake-listings fake))) "one listing of many")))
 
@@ -131,10 +131,10 @@
                 ("lib" ("1.0" ("app" . "1.0")) ("2.0" ("app" . "1.0")) ("3.0" ("app" . "1.0"))
                  ("4.0" ("app" . "2.0")) ("5.0" ("app" . "2.0"))))))
     (with-fake (fake spec)
-      (ok (equal '(("app" . "1.0") ("lib" . "3.0")) (plan "app" "1.0")))
+      (ok (equal '(("app" . "1.0") ("lib" . "3.0")) (resolution-plan "app" "1.0")))
       (ok (not (fetched-p fake "lib" "1.0")) "nothing older than needed"))
     (with-fake (fake spec)
-      (ok (equal (eager-plan "app" "1.0") (plan "app" "1.0")) "same as eager"))))
+      (ok (equal (eager-plan "app" "1.0") (resolution-plan "app" "1.0")) "same as eager"))))
 
 (deftest versions-below-the-minimum-are-never-fetched
   "app needs lib 3.0; lib 5.0 and 4.0 need app 2.0. Widening stops at the
@@ -142,13 +142,13 @@
   (with-fake (fake '(("app" ("1.0" ("lib" . "3.0")) ("2.0" ("lib" . "3.0")))
                      ("lib" ("1.0") ("2.0") ("3.0" ("app" . "1.0"))
                       ("4.0" ("app" . "2.0")) ("5.0" ("app" . "2.0")))))
-    (ok (equal '(("app" . "1.0") ("lib" . "3.0")) (plan "app" "1.0")))
+    (ok (equal '(("app" . "1.0") ("lib" . "3.0")) (resolution-plan "app" "1.0")))
     (ok (not (fetched-p fake "lib" "2.0")))
     (ok (not (fetched-p fake "lib" "1.0")))))
 
 (deftest exact-root-version-is-the-only-root-config-fetched
   (with-fake (fake `(("app" ,@(mapcar #'list (versions 1 20)))))
-    (ok (equal '(("app" . "7.0")) (plan "app" "7.0")))
+    (ok (equal '(("app" . "7.0")) (resolution-plan "app" "7.0")))
     (ok (equal '(("app" . "7.0")) (fake-fetches fake)))))
 
 (deftest unsatisfiable-reports-the-same-error
@@ -159,7 +159,7 @@
     (with-fake (fake spec)
       (ok (null (eager-plan "app" "1.0")) "eager finds no plan either"))
     (with-fake (fake spec)
-      (let ((e (handler-case (progn (plan "app" "1.0") nil)
+      (let ((e (handler-case (progn (resolution-plan "app" "1.0") nil)
                  (dependency-resolution-error (e) e))))
         (ok e)
         (ok (search "Cannot satisfy dependencies for app 1.0" (princ-to-string e))))
@@ -172,7 +172,7 @@
                 ("c" ("0.1") ("0.2"))
                 ("d" ("1.0") ("2.0") ("2.1" "c")))))
     (let (lazy eager)
-      (with-fake (fake spec) (setf lazy (plan "app")))
+      (with-fake (fake spec) (setf lazy (resolution-plan "app")))
       (with-fake (fake spec) (setf eager (eager-plan "app" "1.0")))
       (ok (equal eager lazy))
       (ok (equal '(("a" . "1.1") ("app" . "1.0") ("b" . "1.2") ("c" . "0.2") ("d" . "2.1"))
@@ -182,7 +182,7 @@
   (with-fake (fake '(("app" ("1.0" ("lib" . "1.0")))
                      ("lib" ("1.0") ("2.0") ("3.0")))
                    :installed '(("lib" . "2.0")))
-    (ok (equal '(("app" . "1.0")) (plan "app")))
+    (ok (equal '(("app" . "1.0")) (resolution-plan "app")))
     (ok (not (fetched-p fake "lib" "3.0")) "a pinned package is not looked up")))
 
 ;;; An installed pin gives way to a dependent's minimum (#149). Names are
@@ -195,13 +195,13 @@
                      ("a149" ("1.0" ("x149" . "0.4.0")))
                      ("x149" ("0.3.0") ("0.4.0")))
                    :installed '(("x149" . "0.3.0")))
-    (ok (equal '(("a149" . "1.0") ("app149" . "1.0") ("x149" . "0.4.0")) (plan "app149")))))
+    (ok (equal '(("a149" . "1.0") ("app149" . "1.0") ("x149" . "0.4.0")) (resolution-plan "app149")))))
 
 (deftest installed-pin-is-released-for-a-direct-minimum
   (with-fake (fake '(("app149" ("1.0" ("x149" . "0.4.0")))
                      ("x149" ("0.3.0") ("0.4.0") ("0.5.0")))
                    :installed '(("x149" . "0.3.0")))
-    (ok (equal '(("app149" . "1.0") ("x149" . "0.5.0")) (plan "app149")))))
+    (ok (equal '(("app149" . "1.0") ("x149" . "0.5.0")) (resolution-plan "app149")))))
 
 (deftest installed-alias-mount-is-no-pin
   "A tree installed from an alias mount before #287 (avro-protocol 0.1.2 =
@@ -209,7 +209,7 @@
   (with-fake (fake '(("app" ("1.0" "avro"))
                      ("avro" ("0.1.0") ("0.1.2" (:image . "schema-avro")) ("0.1.3")))
                    :installed '(("avro" . "0.1.2")))
-    (ok (equal '(("app" . "1.0") ("avro" . "0.1.3")) (plan "app")))))
+    (ok (equal '(("app" . "1.0") ("avro" . "0.1.3")) (resolution-plan "app")))))
 
 ;;; #333 in a real store: the alias mount avro-protocol:0.1.2 installed as
 ;;; systems/schema-protocol-avro/0.1.2/ (with avro-protocol.asd) and the
@@ -286,7 +286,7 @@
   (with-fake (fake '(("app" ("1.0" "avro"))
                      ("avro" ("0.1.0") ("0.1.2") ("0.1.3")))
                    :installed '(("avro" . "0.1.2")))
-    (ok (equal '(("app" . "1.0")) (plan "app")))
+    (ok (equal '(("app" . "1.0")) (resolution-plan "app")))
     (ok (not (fetched-p fake "avro" "0.1.3")) "a held pin is not looked up")))
 
 (deftest installed-pin-is-released-when-a-later-dependent-outgrows-it
@@ -300,14 +300,14 @@
                    :installed '(("x149" . "0.3.0")))
     (ok (equal '(("a149" . "1.0") ("app149" . "1.0") ("b149" . "1.0") ("c149" . "1.0")
                  ("x149" . "0.4.0"))
-               (plan "app149")))))
+               (resolution-plan "app149")))))
 
 (deftest installed-root-below-the-newest-is-planned
   "A root re-resolved because its install is too old is planned at the
    newest version, not kept at the installed one."
   (with-fake (fake '(("x149" ("0.3.0") ("0.4.0")))
                    :installed '(("x149" . "0.3.0")))
-    (ok (equal '(("x149" . "0.4.0")) (plan "x149")))))
+    (ok (equal '(("x149" . "0.4.0")) (resolution-plan "x149")))))
 
 (deftest unmet-minimum-of-an-installed-package-fails
   "Installed x149 0.3.0, and no version meets a149's 0.4.0: resolution
@@ -317,7 +317,7 @@
                      ("a149" ("1.0" ("x149" . "0.4.0")))
                      ("x149" ("0.2.0") ("0.3.0")))
                    :installed '(("x149" . "0.3.0")))
-    (let ((e (handler-case (progn (plan "app149") nil)
+    (let ((e (handler-case (progn (resolution-plan "app149") nil)
                (dependency-resolution-error (e) e))))
       (ok e "signals DEPENDENCY-RESOLUTION-ERROR")
       (ok (and e (search "a149 1.0 needs x149 0.4.0" (princ-to-string e)))
@@ -328,7 +328,7 @@
   (with-fake (fake '(("app149" ("1.0" "a149"))
                      ("a149" ("1.0" "x149") ("2.0" ("x149" . "0.9.0")))
                      ("x149" ("0.3.0") ("0.4.0"))))
-    (ok (equal '(("a149" . "1.0") ("app149" . "1.0") ("x149" . "0.4.0")) (plan "app149")))))
+    (ok (equal '(("a149" . "1.0") ("app149" . "1.0") ("x149" . "0.4.0")) (resolution-plan "app149")))))
 
 ;;; One cache per operation
 
@@ -338,16 +338,16 @@
   (with-fake (fake '(("one" ("1.0" "shared")) ("two" ("1.0" "shared"))
                      ("shared" ("1.0" "leaf") ("2.0" "leaf")) ("leaf" ("1.0"))))
     (with-resolution-cache ()
-      (ok (equal '(("leaf" . "1.0") ("one" . "1.0") ("shared" . "2.0")) (plan "one")))
-      (ok (equal '(("leaf" . "1.0") ("shared" . "2.0") ("two" . "1.0")) (plan "two"))))
+      (ok (equal '(("leaf" . "1.0") ("one" . "1.0") ("shared" . "2.0")) (resolution-plan "one")))
+      (ok (equal '(("leaf" . "1.0") ("shared" . "2.0") ("two" . "1.0")) (resolution-plan "two"))))
     (ok (= 1 (count-of "shared" (fake-fetches fake))))
     (ok (= 1 (count-of "leaf" (fake-fetches fake))))
     (ok (= 1 (count-of "shared" (fake-listings fake))))))
 
 (deftest without-an-operation-each-resolution-has-its-own-cache
   (with-fake (fake '(("one" ("1.0" "shared")) ("shared" ("1.0"))))
-    (plan "one")
-    (plan "one")
+    (resolution-plan "one")
+    (resolution-plan "one")
     (ok (= 2 (count-of "shared" (fake-fetches fake))))))
 
 ;;; Parallel fetches
@@ -359,8 +359,8 @@
                                   ,@(mapcar (lambda (v) (list v "leaf")) (versions 1 4))))
                 ("leaf" ("1.0") ("2.0")))))
     (let (one many)
-      (with-fake (fake spec :jobs "1") (setf one (plan "app")))
-      (with-fake (fake spec :jobs "8") (setf many (plan "app")))
+      (with-fake (fake spec :jobs "1") (setf one (resolution-plan "app")))
+      (with-fake (fake spec :jobs "8") (setf many (resolution-plan "app")))
       (ok (equal one many))
       (ok (= 14 (length many))))))
 
@@ -374,7 +374,7 @@
                 (if (string= name "b")
                     (error 'system-lookup-error :name "b" :failures nil)
                     (funcall inner name registries))))))
-      (ok (signals (plan "app") 'system-lookup-error)))))
+      (ok (signals (resolution-plan "app") 'system-lookup-error)))))
 
 (deftest tag-listings-are-kept-for-the-operation
   "LIST-TAGS/RETRY answers once per operation: sync asks again for each
