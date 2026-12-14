@@ -1030,10 +1030,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, lisps: "sbcl-bin ccl-bin ecl abcl-bin" }
+          - { os: ubuntu-latest, lisps: "sbcl-bin ccl-bin/1.14 ecl/26.5.5 abcl-bin/1.9.3" }
           # Roswell's abcl-bin install fails on Windows ("does not exist"
           # after unpacking): ABCL runs there from its jar (abcl.org serves 1.9.2).
-          - { os: windows-latest, lisps: "sbcl-bin ccl-bin", abcl-jar: true }
+          - { os: windows-latest, lisps: "sbcl-bin ccl-bin/1.14", abcl-jar: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -1064,6 +1064,8 @@ jobs:
           java-version: "21"
 
       # ros install ecl builds from source (~6 min); keep the impl trees.
+      # The matrix names versions: a restored tree has no default in
+      # ~/.roswell/config ("ecl/system does not exist").
       - name: Cache Roswell impls
         uses: actions/cache@v5
         with:
