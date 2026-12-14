@@ -623,6 +623,28 @@ jobs:
           check 4096 CL_REPO_TEST_IN_PROCESS=1
           check 2048 CL_REPO_DYNAMIC_SPACE_MB=2048
 
+      - name: Test image's core path has single separators (#209)
+        shell: bash
+        run: |
+          # Roswell on Windows doubles the backslashes of the --core it gives
+          # the client; cl-repo test must not pass them on to the test image.
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          work="$RUNNER_TEMP/core-probe"
+          mkdir -p "$work"
+          cd "$work" || exit 1
+          cat > core-probe.asd <<'ASD'
+          (defsystem "core-probe"
+            :perform (test-op (o c)
+                       (declare (ignore o c))
+                       (let ((core (uiop:native-namestring sb-ext:*core-pathname*)))
+                         (format t "~&CORE ~a~%" core)
+                         (when (search (if (uiop:os-windows-p) "\\\\" "//") core :start2 2)
+                           (error "doubled separators in the test image's core path ~a" core)))))
+          ASD
+          sh "$GITHUB_WORKSPACE/roswell/cl-repo" test > test.log 2>&1 \
+            || { tail -40 test.log; echo "::error::the test image's core path has doubled separators"; exit 1; }
+          tr -d '\r' < test.log | grep '^CORE '
+
       - name: Launcher fails a test-op that exits 0 midway (#280)
         shell: bash
         run: |
