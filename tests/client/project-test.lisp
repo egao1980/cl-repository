@@ -201,7 +201,7 @@
 
 ;;; A throwaway project in a temp directory whose test-op runs CHECK (a form
 ;;; read in the test image); cmd-test runs it in a fresh image.
-(defun %fresh-image-test (name check &key pre-test (in-subprocess t))
+(defun %fresh-image-test (name check &key pre-test (in-subprocess t) lisp)
   (let* ((dir (uiop:ensure-directory-pathname
                (merge-pathnames (format nil "~a-~D/" name (random 1000000 (make-random-state t)))
                                 (uiop:temporary-directory))))
@@ -222,7 +222,7 @@
                  ;; stands for one that ends the process midway.
                  (catch 'cl-user::early-exit
                    (cl-repository-client/project:cmd-test
-                    :directory dir :system name :sync nil
+                    :directory dir :system name :sync nil :lisp lisp
                     :pre-test-file (and pre-test hook))
                    :passed)
                (cl-repository-client/project:test-image-exited-early ()
@@ -319,6 +319,95 @@
           (%fresh-image-test "cl-repo-fresh-continue"
                              "(progn (continue) (error \"unreachable\"))")))
   #-sbcl (skip "the test image needs SBCL"))
+
+(deftest test-lisp-spec-parts
+  "#421: a Roswell Lisp name (CL_REPOSITORY_LISP, --lisp) splits into the
+   implementation family and the optional version."
+  (flet ((family (s) (cl-repository-client/project::lisp-spec-family s))
+         (version (s) (cl-repository-client/project::lisp-spec-version s)))
+    (ok (equal (family "ccl-bin/1.14") "ccl"))
+    (ok (equal (family "ecl/26.5.5") "ecl"))
+    (ok (equal (family "sbcl-bin") "sbcl"))
+    (ok (equal (family "ABCL-bin/1.9.3") "abcl"))
+    (ok (equal (version "ccl-bin/1.14") "1.14"))
+    (ok (null (version "sbcl-bin")))))
+
+(deftest test-lisp-spec-sources
+  "#421: --lisp wins over CL_REPOSITORY_LISP; an empty variable is unset."
+  (let ((saved (uiop:getenv "CL_REPOSITORY_LISP")))
+    (unwind-protect
+         (progn
+           (setf (uiop:getenv "CL_REPOSITORY_LISP") "ecl/26.5.5")
+           (ok (equal (cl-repository-client/project::test-lisp-spec nil) "ecl/26.5.5"))
+           (ok (equal (cl-repository-client/project::test-lisp-spec "ccl-bin") "ccl-bin"))
+           (ok (null (cl-repository-client/project::test-lisp-spec :local))
+               "a bare --lisp means this Lisp")
+           (setf (uiop:getenv "CL_REPOSITORY_LISP") "")
+           (ok (null (cl-repository-client/project::test-lisp-spec nil))))
+      (setf (uiop:getenv "CL_REPOSITORY_LISP") (or saved "")))))
+
+(deftest running-lisp-matches-its-own-spec
+  "#421: the running Lisp matches its own family (with or without its
+   version); another family or version does not."
+  (let ((family (string-downcase (symbol-name (uiop:implementation-type))))
+        (running-p (lambda (s) (cl-repository-client/project::running-lisp-p s))))
+    (ok (funcall running-p family))
+    (ok (funcall running-p (format nil "~a-bin/~a" family (lisp-implementation-version))))
+    (ok (not (funcall running-p (format nil "~a/0.0.0-none" family))))
+    (ok (not (funcall running-p (if (string= family "ecl") "ccl-bin" "ecl"))))))
+
+(deftest another-lisp-starts-through-ros
+  "#421: a Lisp other than this one starts as `ros -L <spec> +Q`, the way the
+   CI action starts it."
+  (let ((command (cl-repository-client/project::ros-test-image-command "ecl/26.5.5")))
+    (ok (equal (subseq command 0 3) '("ros" "-L" "ecl/26.5.5")))
+    (ok (member "+Q" command :test #'string=))))
+
+(defun %ros-lisp-installed-p (spec)
+  "SPEC (name/version) is a Lisp Roswell has installed."
+  (let ((out (ignore-errors
+               (uiop:run-program '("ros" "list" "installed")
+                                 :output :string :error-output nil :ignore-error-status t))))
+    (and out (search spec out) t)))
+
+(deftest cl-repository-lisp-picks-the-test-image
+  "#421: `cl-repo test` with CL_REPOSITORY_LISP (or --lisp) naming another
+   Lisp runs the suite in that Lisp; it used to run SBCL without a word."
+  (let ((spec "ecl/26.5.5"))
+    (if (not (ignore-errors (%ros-lisp-installed-p spec)))
+        (skip (format nil "Roswell has no ~a" spec))
+        (let ((saved (uiop:getenv "CL_REPOSITORY_LISP")))
+          (unwind-protect
+               (progn
+                 (setf (uiop:getenv "CL_REPOSITORY_LISP") spec)
+                 (ok (eq :passed
+                         (%fresh-image-test
+                          "cl-repo-lisp-env"
+                          "(unless (member :ecl *features*) (error \"not ECL: ~a\" (lisp-implementation-type)))"))
+                     "CL_REPOSITORY_LISP")
+                 (ok (let ((r (%fresh-image-test "cl-repo-lisp-env-fail" "(error \"boom\")")))
+                       (and (integerp r) (plusp r)))
+                     "a failing suite on that Lisp fails")
+                 (setf (uiop:getenv "CL_REPOSITORY_LISP") "")
+                 (ok (eq :passed
+                         (%fresh-image-test
+                          "cl-repo-lisp-flag"
+                          "(unless (member :ecl *features*) (error \"not ECL: ~a\" (lisp-implementation-type)))"
+                          :lisp spec))
+                     "--lisp"))
+            (setf (uiop:getenv "CL_REPOSITORY_LISP") (or saved "")))))))
+
+(deftest in-process-test-refuses-another-lisp
+  "#421: a suite that must run in this image (CL_REPO_TEST_IN_PROCESS) cannot
+   honour a Lisp other than this one: TEST-LISP-UNAVAILABLE, not a silent
+   run on this Lisp. CONTINUE runs it here."
+  (let ((other (if (eq (uiop:implementation-type) :ecl) "ccl-bin" "ecl/26.5.5")))
+    (ok (signals (%fresh-image-test "cl-repo-lisp-inproc" "t" :in-subprocess nil :lisp other)
+                 'cl-repository-client/project:test-lisp-unavailable))
+    (ok (eq :passed
+            (handler-bind ((cl-repository-client/project:test-lisp-unavailable
+                             (lambda (c) (declare (ignore c)) (continue))))
+              (%fresh-image-test "cl-repo-lisp-inproc-continue" "t" :in-subprocess nil :lisp other))))))
 
 (deftest completion-marker-form-writes-token
   "COMPLETION-MARKER-FORM, read and evaluated, writes the token that
