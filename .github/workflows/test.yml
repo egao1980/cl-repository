@@ -1005,6 +1005,23 @@ jobs:
           grep -q "the test image exited before the test-op finished" "$RUNNER_TEMP/abcl-exit.log" \
             || { tail -20 "$RUNNER_TEMP/abcl-exit.log"; echo "::error::no early-exit message"; exit 1; }
 
+      # cl-repository#403: the launcher finds JNA itself, with no CLASSPATH:
+      # its cache, else Maven Central (SHA-256 pinned in roswell/abcl-jna.lisp).
+      - name: Cache cl-repo's JNA jar
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/common-lisp/cl-repo/jna
+          key: cl-repo-jna-5.14.0
+
+      - name: Launcher on ABCL without CLASSPATH (JNA from cl-repo's cache)
+        run: |
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND CLASSPATH
+          (cd ci-abcl-demo && sh "$GITHUB_WORKSPACE/roswell/cl-repo" test > "$RUNNER_TEMP/abcl-jna.log" 2>&1) \
+            || { tail -40 "$RUNNER_TEMP/abcl-jna.log"; echo "::error::cl-repo test failed on ABCL without CLASSPATH"; exit 1; }
+          test -s "$HOME/.cache/common-lisp/cl-repo/jna/jna-5.14.0.jar" \
+            || { echo "::error::no JNA jar in cl-repo's cache"; exit 1; }
+
   # cl-repository#401: this checkout's test-system-impl.yml on ECL with uv
   # and an env line. The fixture's test-op fails unless uv runs and
   # CI_401_PROBE reaches the test. ECL is built once (~6 min) and cached.

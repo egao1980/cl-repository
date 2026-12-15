@@ -1193,6 +1193,81 @@
               "run startup form")
         (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
+(defparameter *checkout-abcl-jna*
+  (merge-pathnames "../../roswell/abcl-jna.lisp"
+                   (uiop:pathname-directory-pathname
+                    #.(or *compile-file-truename* *load-truename*)))
+  "roswell/abcl-jna.lisp of this checkout. Not through ASDF: after the
+   registry tests above, cl-repository-client may resolve to an installed
+   client.")
+
+(deftest every-abcl-image-cl-repo-starts-gets-jna
+  "cl-repository#403: on ABCL the test image and `cl-repo run` load
+   roswell/abcl-jna.lisp and call ENSURE-JNA before the source registry (so
+   before cffi-abcl loads); other Lisps skip it at run time."
+  (ok (probe-file *checkout-abcl-jna*) "this checkout has roswell/abcl-jna.lisp")
+  (let ((form (cl-repository-client/asdf-integration:abcl-jna-form *checkout-abcl-jna*)))
+    (ok (search "(MEMBER :ABCL *FEATURES*)" (prin1-to-string form))
+        "guarded by the :abcl feature at run time")
+    (ok (search "abcl-jna.lisp" (prin1-to-string form)) "loads the file")
+    (ok (null (eval form)) "no-op off ABCL"))
+  (let ((jna (cl-repository-client/asdf-integration:abcl-jna-form)))
+    (if (null jna)
+        (skip "the cl-repository-client registered here has no roswell/abcl-jna.lisp")
+        (let ((forms (cl-repository-client/project::test-image-forms "x" nil nil)))
+          (let ((at (position (cl-repository-client/project::with-portable-print-syntax
+                                (format nil "~S" jna))
+                              forms :test #'equal))
+                (registry (position-if (lambda (f)
+                                         (search "initialize-source-registry" f :test #'char-equal))
+                                       forms)))
+            (ok (and at registry (< at registry))
+                (format nil "test image: before the source registry (~a, ~a)" at registry)))
+          (let ((dir (uiop:ensure-directory-pathname
+                      (format nil "~a/cl-repo-403-~36r/" (uiop:temporary-directory)
+                              (random (expt 36 6) (make-random-state t))))))
+            (ensure-directories-exist dir)
+            (unwind-protect
+                 (let ((run (cl-repository-client/project::run-startup-form dir)))
+                   (ok (search "abcl-jna.lisp\"" run) "run startup form loads it")
+                   (ok (< (search "ENSURE-JNA" run) (search "INITIALIZE-SOURCE-REGISTRY" run))
+                       "run startup form: before the source registry"))
+              (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))))
+
+(deftest abcl-jna-finds-and-names-the-jar
+  "cl-repository#403: roswell/abcl-jna.lisp's portable part: CLASSPATH
+   entries that exist, the cache and ~/.m2 candidates, the Maven Central URL."
+  (let* ((file *checkout-abcl-jna*)
+         (dir (uiop:ensure-directory-pathname
+               (format nil "~a/cl-repo-403b-~36r/" (uiop:temporary-directory)
+                       (random (expt 36 6) (make-random-state t)))))
+         (jar (merge-pathnames "jna.jar" dir)))
+    (load file :verbose nil :print nil)
+    (ensure-directories-exist dir)
+    (with-open-file (o jar :direction :output :if-exists :supersede)
+      (write-line "x" o))
+    (unwind-protect
+         (flet ((f (name) (find-symbol name "CL-REPO-ABCL-JNA")))
+           (ok (equal (funcall (f "CLASSPATH-ENTRIES")
+                               (format nil "/no/such.jar:~a::" (namestring jar)) nil)
+                      (list (namestring (truename jar))))
+               "existing entries only, colon-separated")
+           (ok (equal (funcall (f "CLASSPATH-ENTRIES")
+                               (format nil "C:/no/such.jar;~a" (namestring jar)) t)
+                      (list (namestring (truename jar))))
+               "semicolon-separated on Windows")
+           (ok (null (funcall (f "CLASSPATH-ENTRIES") nil nil)) "no CLASSPATH")
+           (let ((candidates (funcall (f "JNA-JAR-CANDIDATES") "5.14.0")))
+             (ok (search "common-lisp/cl-repo/jna/jna-5.14.0.jar" (namestring (first candidates)))
+                 "cl-repo's cache first")
+             (ok (search ".m2/repository/net/java/dev/jna/jna/5.14.0/jna-5.14.0.jar"
+                         (namestring (second candidates)))
+                 "then Maven's local repository"))
+           (ok (equal (funcall (f "JNA-URL") "5.14.0")
+                      "https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.14.0/jna-5.14.0.jar")
+               "Maven Central URL, version directory matches the jar"))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
 (defun %probe-project ()
   "A temp project directory with one system, cl-repo-190-probe. → the directory."
   (let ((dir (uiop:ensure-directory-pathname

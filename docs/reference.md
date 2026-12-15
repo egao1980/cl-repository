@@ -101,6 +101,8 @@ For a project, `(cl-repo:cmd-sync :directory #p"/path/to/project/")` does what `
 
 Besides SBCL, cl-repo's CI tests CCL, ECL and ABCL ([ci.md](ci.md#other-implementations)). These steps use Clozure CL (CCL) from Roswell (`ros install ccl-bin`); for ECL or ABCL use their Roswell names (`ecl`, `abcl-bin`).
 
+**JNA on ABCL.** CFFI on ABCL needs JNA. The `cl-repo` launcher and the ABCL images it starts add the jars on `CLASSPATH` to ABCL's class loader (Roswell runs `java -jar`, which ignores `CLASSPATH`). With no JNA there, they take `jna-5.14.0.jar` from `~/.cache/common-lisp/cl-repo/jna/` or `~/.m2`, else fetch it from Maven Central into that cache, checked against a pinned SHA-256 ([roswell/abcl-jna.lisp](../roswell/abcl-jna.lisp)).
+
 **A project on CCL, the client on SBCL.** The simplest way. `cl-repo ros` syncs, then starts the Lisp you name with the project's source registry, and `-L ccl-bin` makes that Lisp CCL:
 
 ```sh
