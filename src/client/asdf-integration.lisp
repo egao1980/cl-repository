@@ -26,7 +26,8 @@
            #:output-translations-form
            #:fasl-key
            #:fasl-lock-form
-           #:quiet-deps-form))
+           #:quiet-deps-form
+           #:abcl-jna-form))
 (in-package :cl-repository-client/asdf-integration)
 
 (defun registry-mentions-p (parameter directory)
@@ -107,6 +108,25 @@
     (when file
       `(unless (find-package "CL-REPO-FASL-LOCK")
          (load ,(namestring file) :verbose nil :print nil)))))
+
+(defun abcl-jna-source ()
+  "roswell/abcl-jna.lisp of the cl-repository-client this image runs, or NIL."
+  (let ((system (asdf:registered-system "cl-repository-client")))
+    (and system
+         (asdf:system-source-directory system)
+         (probe-file (merge-pathnames "roswell/abcl-jna.lisp"
+                                      (asdf:system-source-directory system))))))
+
+(defun abcl-jna-form (&optional (file (abcl-jna-source)))
+  "A form, readable before ASDF is loaded and run once it is, that on ABCL
+   loads FILE (roswell/abcl-jna.lisp) and calls its ENSURE-JNA: JNA on the
+   class path before cffi-abcl loads (#403). Other Lisps skip it when it
+   runs. NIL when this client has no such file."
+  (when file
+    `(when (member :abcl *features*)
+       (unless (find-package "CL-REPO-ABCL-JNA")
+         (load ,(namestring file) :verbose nil :print nil))
+       (funcall (find-symbol "ENSURE-JNA" "CL-REPO-ABCL-JNA")))))
 
 (defun quiet-deps-source ()
   "roswell/quiet-deps.lisp of the cl-repository-client this image runs, or

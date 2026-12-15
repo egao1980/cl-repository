@@ -31,7 +31,8 @@
                 #:client-copies-over-replaced #:lockfile-entry-unavailable)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form
-                #:quiet-deps-form)
+                #:quiet-deps-form
+                #:abcl-jna-form)
   (:import-from :cl-repository-client/installer #:systems-root #:*requested-overlay*
                 #:system-install-path #:extract-layer)
   (:import-from :cl-repository-client/qlot-integration
@@ -1478,6 +1479,8 @@ install tree, since the project's .asd is read in this image."
                   (format nil "~S" (output-translations-form))
                   (let ((lock (fasl-lock-form)))
                     (when lock (format nil "~S" lock)))
+                  (let ((jna (abcl-jna-form)))
+                    (when jna (format nil "~S" jna)))
                   (let ((quiet (quiet-deps-form own-directories)))
                     (when quiet (format nil "~S" quiet)))
                   (format nil "(asdf:initialize-source-registry '~S)"
@@ -1784,10 +1787,11 @@ install tree, since the project's .asd is read in this image."
    DEBUGGER NIL: first *NO-DEBUGGER-FORM*, so an unhandled error exits 1
    (#413)."
   (with-portable-print-syntax
-    (format nil "(progn ~a (require \"asdf\") ~s ~s (funcall (find-symbol \"INITIALIZE-SOURCE-REGISTRY\" \"ASDF\") '~s) ~a)"
+    (format nil "(progn ~a (require \"asdf\") ~s ~s ~s (funcall (find-symbol \"INITIALIZE-SOURCE-REGISTRY\" \"ASDF\") '~s) ~a)"
             (if debugger "" *no-debugger-form*)
             (output-translations-form)
             (fasl-lock-form)
+            (abcl-jna-form)
             (namestrings (source-registry-form (project-registry-directories directory)
                                                :locked (locked-versions directory)
                                                :extra (explicit-source-registry-entries)))
