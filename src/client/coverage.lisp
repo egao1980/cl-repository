@@ -234,7 +234,7 @@
     (flet ((cell (hit all)
              (format nil "~:[     -~;~:*~6,1f%~] ~13a"
                      (coverage-percent hit all) (format nil "(~d/~d)" hit all))))
-      (format stream "~&; cl-repo: coverage~%  ~va  ~:[~;~21a~]~21a~a~%"
+      (format stream "~&; cl-repo: coverage~%  ~va  ~:[~*~;~21a~]~21a~a~%"
               width "file" expressions "expressions" "branches" "lines")
       (loop for r in (append records (list (coverage-total records)))
             for name in (append names (list "total"))

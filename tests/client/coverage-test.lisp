@@ -59,6 +59,17 @@ end_of_record
     (ok (search "total" out))
     (ok (search "75.0%" out))))
 
+(deftest summary-header-without-expression-counts
+  "LCOV records have no expression counts: the header is file, branches,
+   lines (#343)."
+  (let* ((out (with-output-to-string (s)
+                (print-coverage-summary (lcov-records) :directory "/p/" :stream s)))
+         (header (second (uiop:split-string out :separator '(#\Newline)))))
+    (ok (null (search "expressions" header)) "no expressions column")
+    (ok (search "branches" header))
+    (ok (search "lines" header))
+    (ok (< (search "branches" header) (search "lines" header)))))
+
 (deftest coverage-minimum
   (let ((records (lcov-records)))
     (ok (= 75.0 (check-coverage-minimum records 70)) "75% passes a 70% minimum")
