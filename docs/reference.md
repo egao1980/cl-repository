@@ -259,6 +259,8 @@ When the project loads a package from the client's tree whose dependency it load
 
 `cl-repo test` runs the suite in a fresh image of the same SBCL that only gets the source registry, so none of the client's own systems (dexador, cl+ssl, its OpenSSL) are loaded there. `CL_REPO_TEST_IN_PROCESS=1` runs it in the client's image instead. There, the compiles of the project's dependencies print no compiler notes, style-warnings or `; compiling file` lines; their real warnings still print, and the project's own files print everything. `CL_REPO_VERBOSE=1` prints the dependencies' notes too.
 
+`CL_REPOSITORY_LISP` (or `cl-repo test --lisp <name>`) names the Roswell Lisp the suite runs on, as in CI: `CL_REPOSITORY_LISP=ecl/26.5.5 cl-repo test`. When it is not the Lisp the client runs on, the test image starts as `ros -L <name> +Q`; the sync still runs in the client. The command prints the Lisp before the suite (`; cl-repo: testing <system> in a fresh image (ros -L ecl/26.5.5)`) and the image names itself (`; cl-repo: test image: ECL 26.5.5`). A suite that must run in the client's image (`CL_REPO_TEST_IN_PROCESS=1`) cannot switch Lisp and fails with "cannot test on <name>" (condition `test-lisp-unavailable`, restart `continue` runs it here). Coverage on a Lisp other than SBCL fails with `coverage-unsupported`.
+
 The test image passes only when it exits 0 and has written a completion marker after `asdf:test-system` returned. An image that exits 0 partway through the suite fails with "the test image exited before the test-op finished" (condition `test-image-exited-early`). The `cl-repo` command checks the same when the suite runs in its own process (`CL_REPO_TEST_IN_PROCESS=1`, CCL, ECL, ABCL): for a `test` command line it makes an empty marker file, names it in `CL_REPO_TEST_MARKER` and runs the client as a child. The outermost `cl-repo test` writes `started` there and `done` once the suite has returned, and an exit 0 that left `started` fails. The `ci` action checks the same for its test phase.
 
 A system with no test-op exits 0.
@@ -469,6 +471,7 @@ Use `--force` to override all protection and force-update.
 | `CL_REPO_VERBOSE=1` | Print the client build output and the dependencies' compiler notes |
 | `CL_REPO_DEBUGGER` | `1` keeps, `0` turns off the debugger of the Lisp `cl-repo run` / `ros` starts; unset: kept only when stdin is a terminal ([Run a Lisp](#run-a-lisp)) |
 | `CL_REPO_TEST_IN_PROCESS=1` | Run `cl-repo test` in the client's image |
+| `CL_REPOSITORY_LISP` | `cl-repo test`: the Roswell Lisp the suite runs on (`ccl-bin/1.14`, `ecl/26.5.5`); `--lisp` overrides it ([cl-repo test](#cl-repo-test)) |
 | `CL_REPO_TEST_MARKER` | Set by the `cl-repo` command for `test`: the completion marker file |
 | `CL_REPO_DYNAMIC_SPACE_MB` | SBCL heap for the client and the test image (default 4096) |
 | `CL_REPO_HTTP_BACKEND` | `async`, `dexador` or `auto` |

@@ -259,6 +259,8 @@ cl-repo が起動するイメージ（クライアント、テストイメージ
 
 `cl-repo test` は同じ SBCL の新しいイメージでテストを実行し、そこにはソースレジストリだけを渡す。クライアント自身のシステム（dexador、cl+ssl とその OpenSSL）はロードされない。`CL_REPO_TEST_IN_PROCESS=1` でクライアントのイメージ内で実行する。そこでは、プロジェクトの依存のコンパイルはコンパイラの note、style-warning、`; compiling file` の行を出さない。依存の本当の warning は出し、プロジェクト自身のファイルはすべて出す。`CL_REPO_VERBOSE=1` で依存の note も出す。
 
+`CL_REPOSITORY_LISP`（または `cl-repo test --lisp <name>`）は、CI と同じく、テストを実行する Roswell の Lisp を指定する：`CL_REPOSITORY_LISP=ecl/26.5.5 cl-repo test`。クライアントが動いている Lisp と違う場合、テストイメージは `ros -L <name> +Q` で起動し、sync はクライアントで行う。コマンドはテストの前に Lisp を表示し（`; cl-repo: testing <system> in a fresh image (ros -L ecl/26.5.5)`）、イメージも自分の名前を出す（`; cl-repo: test image: ECL 26.5.5`）。クライアントのイメージで実行するテスト（`CL_REPO_TEST_IN_PROCESS=1`）は Lisp を切り替えられず、「cannot test on <name>」（コンディション `test-lisp-unavailable`、リスタート `continue` でここで実行）で失敗する。SBCL 以外の Lisp でのカバレッジは `coverage-unsupported` で失敗する。
+
 テストイメージが成功とみなされるのは、終了コード 0 で終わり、`asdf:test-system` が戻った後に完了マーカーを書いた場合だけである。テストの途中で終了コード 0 で終わったイメージは「the test image exited before the test-op finished」（コンディション `test-image-exited-early`）で失敗する。テストが `cl-repo` 自身のプロセスで動くとき（`CL_REPO_TEST_IN_PROCESS=1`、CCL、ECL、ABCL）も `cl-repo` コマンドが同じことを確かめる。`test` を含むコマンドラインでは空のマーカーファイルを作り、`CL_REPO_TEST_MARKER` でその名前を渡してクライアントを子プロセスとして起動する。一番外側の `cl-repo test` がそこに `started` を書き、テストが戻ったら `done` を書く。`started` のまま終了コード 0 で終わると失敗になる。`ci` アクションの test フェーズも同じことを確かめる。
 
 test-op のないシステムは終了コード 0 で終わる。

@@ -42,7 +42,7 @@
                 #:choose-overlay-plists #:detect-local-platform #:overlay-key)
   (:import-from :cl-repository-client/asd-rewrite #:read-system-overlays)
   (:import-from :cl-repository-client/coverage
-                #:check-coverage-supported #:coverage-source #:read-lcov
+                #:check-coverage-supported #:coverage-unsupported #:coverage-source #:read-lcov
                 #:read-expression-counts #:add-expression-counts
                 #:print-coverage-summary #:check-coverage-minimum)
   (:import-from :process-protocol #:set-signal #:get-signal #:signals-supported-p
@@ -93,7 +93,8 @@
            #:local-dependency-directory
            #:local-dependency-missing
            #:local-dependency-path
-           #:local-dependency-resolved))
+           #:local-dependency-resolved
+           #:test-lisp-unavailable))
 (in-package :cl-repository-client/project)
 
 (defvar *default-ql-dist* "https://beta.quicklisp.org/dist/quicklisp.txt"
@@ -1357,21 +1358,103 @@ install tree, since the project's .asd is read in this image."
             "org.armedbear.lisp.Main" "--noinit" "--noinform")))
   #-(or sbcl ccl ecl abcl) nil)
 
+;;; The Lisp of the test image (#421). CL_REPOSITORY_LISP, or `cl-repo test
+;;; --lisp`, names a Roswell Lisp (ccl-bin/1.14, ecl/26.5.5) as the CI action
+;;; does. The CI action starts the client itself on that Lisp; locally the
+;;; client runs on Roswell's default, so a Lisp other than the running one
+;;; starts as `ros -L <name> +Q` and only the suite runs there.
+
+(defvar *test-image-lisp* nil
+  "The Roswell Lisp name the test image starts with (ROS-TEST-IMAGE-COMMAND),
+   or NIL for a fresh image of this Lisp. The image's setup forms then name
+   nothing of this Lisp's own (ASDF-REQUIRE-FORM, TEST-IMAGE-GUARD-FORMS).")
+
+(define-condition test-lisp-unavailable (error)
+  ((lisp :initarg :lisp :reader test-lisp-unavailable-lisp)
+   (reason :initarg :reason :reader test-lisp-unavailable-reason))
+  (:report (lambda (c s)
+             (format s "cl-repo: cannot test on ~a: ~a"
+                     (test-lisp-unavailable-lisp c) (test-lisp-unavailable-reason c))))
+  (:documentation "`cl-repo test` was asked for a Lisp (CL_REPOSITORY_LISP, --lisp)
+   other than the running one, but the suite must run in this image
+   (CL_REPO_TEST_IN_PROCESS, a pre-test function). CONTINUE runs it here."))
+
+(defun test-lisp-spec (&optional lisp)
+  "The Roswell Lisp name the suite should run on, or NIL for the running
+   Lisp. LISP (--lisp) wins; :LOCAL (a bare --lisp) means the running Lisp;
+   else CL_REPOSITORY_LISP when it is not empty."
+  (cond ((eq lisp :local) nil)
+        ((and (stringp lisp) (plusp (length lisp))) lisp)
+        (t (let ((env (uiop:getenv "CL_REPOSITORY_LISP")))
+             (and env (plusp (length env)) env)))))
+
+(defun lisp-spec-family (spec)
+  "\"ccl-bin/1.14\" -> \"ccl\": the Roswell name without version or -bin."
+  (let ((name (string-downcase (subseq spec 0 (or (position #\/ spec) (length spec))))))
+    (if (uiop:string-suffix-p name "-bin")
+        (subseq name 0 (- (length name) 4))
+        name)))
+
+(defun lisp-spec-version (spec)
+  "\"ccl-bin/1.14\" -> \"1.14\"; NIL without a version."
+  (let ((slash (position #\/ spec)))
+    (and slash (< (1+ slash) (length spec)) (subseq spec (1+ slash)))))
+
+(defun running-lisp-p (spec)
+  "True when SPEC names the running Lisp: same implementation, and its
+   version (when SPEC has one) is in LISP-IMPLEMENTATION-VERSION."
+  (let* ((family (lisp-spec-family spec))
+         (type (or (cdr (assoc family '(("allegro" . :acl) ("cmucl" . :cmu)) :test #'string=))
+                   (intern (string-upcase family) :keyword)))
+         (version (lisp-spec-version spec)))
+    (and (eq type (uiop:implementation-type))
+         (or (null version) (search version (lisp-implementation-version)))
+         t)))
+
+(defun ros-test-image-command (spec)
+  "Program and options that start the Roswell Lisp SPEC for the test image,
+   as the CI action starts it: `ros -L SPEC +Q`. An SBCL gets the dynamic
+   space the launcher gives (CL_REPO_DYNAMIC_SPACE_MB, default 4096 MB;
+   empty or 0: Roswell's); other Lisps ignore it."
+  (let* ((env (uiop:getenv "CL_REPO_DYNAMIC_SPACE_MB"))
+         (heap (cond ((null env) "4096")
+                     ((or (zerop (length env)) (string= env "0")
+                          (notevery #'digit-char-p env))
+                      nil)
+                     (t env))))
+    (append (list "ros" "-L" spec)
+            (when heap (list (format nil "dynamic-space-size=~a" heap)))
+            (list "+Q"))))
+
+(defun test-image-description ()
+  "The Lisp the test image runs, for the message before the suite."
+  (if *test-image-lisp*
+      (format nil "ros -L ~a" *test-image-lisp*)
+      (format nil "~a ~a" (lisp-implementation-type) (lisp-implementation-version))))
+
+(defparameter *test-image-announce-form*
+  "(format t \"~&; cl-repo: test image: ~a ~a~%\" (lisp-implementation-type) (lisp-implementation-version))"
+  "The test image's first form: it names its own Lisp, so the log shows
+   which one ran the suite (#421).")
+
 (defun test-image-guard-forms ()
-  "→ (values first-forms last-forms) around a fresh image's --eval forms.
+  "-> (values first-forms last-forms) around a fresh image's --eval forms.
    SBCL's --non-interactive quits on an unhandled error and at the end; other
    Lisps get a *DEBUGGER-HOOK* that exits 1 and a final exit 0. The same Lisp
-   reads the forms, so its reader conditionals pick its quit."
-  #+sbcl (values nil nil)
-  #-sbcl
-  (values
-   (list "(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (ignore-errors (format *error-output* \"~&Unhandled ~a: ~a~%\" (type-of c) c)) (finish-output *error-output*) #+ccl (ccl:quit 1) #+ecl (ext:quit 1) #+abcl (ext:quit :status 1)))")
-   (list "(progn (finish-output) #+ccl (ccl:quit 0) #+ecl (ext:quit 0) #+abcl (ext:quit :status 0))")))
+   reads the forms, so its reader conditionals pick its quit. An image of
+   another Lisp (*TEST-IMAGE-LISP*, started through ros) always gets them."
+  (if (or *test-image-lisp* #-sbcl t)
+      (values
+       (list "(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (ignore-errors (format *error-output* \"~&Unhandled ~a: ~a~%\" (type-of c) c)) (finish-output *error-output*) #+sbcl (sb-ext:exit :code 1 :abort t) #+ccl (ccl:quit 1) #+ecl (ext:quit 1) #+abcl (ext:quit :status 1)))")
+       (list "(progn (finish-output) #+sbcl (sb-ext:exit :code 0) #+ccl (ccl:quit 0) #+ecl (ext:quit 0) #+abcl (ext:quit :status 0))"))
+      (values nil nil)))
 
 (defun asdf-require-form ()
-  "Load ASDF in the test image from this SBCL's contrib, as the client did."
-  (let* ((home-fn (and (find-package "SB-INT")
-                      (find-symbol "SBCL-HOMEDIR-PATHNAME" "SB-INT")))
+  "Load ASDF in the test image from this SBCL's contrib, as the client did.
+   An image of another Lisp (*TEST-IMAGE-LISP*) requires its own."
+  (let* ((home-fn (and (not *test-image-lisp*)
+                       (find-package "SB-INT")
+                       (find-symbol "SBCL-HOMEDIR-PATHNAME" "SB-INT")))
          (home (and home-fn (ignore-errors (funcall home-fn))))
          (fasl (and home (probe-file (merge-pathnames "contrib/asdf.fasl" home)))))
     (if fasl
@@ -1547,7 +1630,7 @@ install tree, since the project's .asd is read in this image."
    COVERAGE (see CALL-WITH-COVERAGE-FILES) prints the coverage summary once
    the image exits, and a total under its :min signals COVERAGE-BELOW-MINIMUM
    after the suite passed (#320)."
-  (msg "~&; cl-repo: testing ~a in a fresh image~%" name)
+  (msg "~&; cl-repo: testing ~a in a fresh image (~a)~%" name (test-image-description))
   (let ((token (format nil "cl-repo-test-done-~36R"
                        (random (expt 2 64) (make-random-state t)))))
     (uiop:with-temporary-file (:pathname marker :prefix "cl-repo-test-done-"
@@ -1557,6 +1640,7 @@ install tree, since the project's .asd is read in this image."
                                          (loop for form in (multiple-value-bind (first last)
                                                                (test-image-guard-forms)
                                                              (append first
+                                                                     (unless *quiet* (list *test-image-announce-form*))
                                                                      (test-image-forms name extras pre-test-file
                                                                                        own-directories
                                                                                        marker token coverage)
@@ -1626,7 +1710,7 @@ install tree, since the project's .asd is read in this image."
             (write-test-marker marker "done"))))))
 
 (defun cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file
-                      locked (lock t) coverage)
+                   locked (lock t) coverage lisp)
   "Sync, then asdf:test-system (%CMD-TEST). Run from the cl-repo launcher, the
    launcher's completion marker reads \"done\" once the suite has returned
    (CALL-WITH-TEST-MARKER, #280)."
@@ -1634,10 +1718,10 @@ install tree, since the project's .asd is read in this image."
    (lambda ()
      (%cmd-test :directory directory :system system :overlay overlay :sync sync
                 :pre-test pre-test :pre-test-file pre-test-file
-                :locked locked :lock lock :coverage coverage))))
+                :locked locked :lock lock :coverage coverage :lisp lisp))))
 
 (defun %cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file
-                       locked (lock t) coverage)
+                    locked (lock t) coverage lisp)
   "Sync, then asdf:test-system. A system with no test-op still exits 0.
    The suite runs in a fresh image (*TEST-IN-SUBPROCESS*); a failure signals
    TESTS-FAILED. PRE-TEST-FILE is loaded there once the install tree is on
@@ -1650,12 +1734,36 @@ install tree, since the project's .asd is read in this image."
    compile the project's own code with sb-cover, print its line and branch
    coverage, write the reports asked for, and fail under :min (#320). SBCL
    2.6.0+ and the fresh image only; elsewhere COVERAGE-UNSUPPORTED, before
-   the sync."
-  (let ((command (and *test-in-subprocess* (not pre-test) (test-image-command)))
-        (checkout (list (uiop:ensure-directory-pathname directory)))
-        (*use-lockfile* (and *use-lockfile* lock)))
+   the sync.
+   LISP (--lisp), else CL_REPOSITORY_LISP: the Roswell Lisp the suite runs
+   on (TEST-LISP-SPEC, #421). Another Lisp than this one starts through
+   `ros -L`; a suite that must run in this image signals
+   TEST-LISP-UNAVAILABLE (CONTINUE: run it here)."
+  (let* ((spec (test-lisp-spec lisp))
+         (foreign (and spec (not (running-lisp-p spec)) spec))
+         (fresh (and *test-in-subprocess* (not pre-test)))
+         (command (cond ((not fresh) nil)
+                        (foreign (ros-test-image-command foreign))
+                        (t (test-image-command))))
+         (*test-image-lisp* (and command foreign))
+         (checkout (list (uiop:ensure-directory-pathname directory)))
+         (*use-lockfile* (and *use-lockfile* lock)))
+    (when (and foreign (not command))
+      (restart-case
+          (error 'test-lisp-unavailable
+                 :lisp foreign
+                 :reason (format nil "the suite runs in this image (~a ~a): ~
+                                      CL_REPO_TEST_IN_PROCESS or a pre-test function"
+                                 (lisp-implementation-type) (lisp-implementation-version)))
+        (continue ()
+          :report "Run the suite in this image's Lisp."
+          nil)))
     (when coverage
-      (check-coverage-supported (and command t)))
+      (if (and *test-image-lisp* (string/= (lisp-spec-family *test-image-lisp*) "sbcl"))
+          (error 'coverage-unsupported
+                 :reason (format nil "coverage uses sb-cover, so it needs SBCL; the suite runs on ~a"
+                                 *test-image-lisp*))
+          (check-coverage-supported (and command t))))
     (if command
         (progn
           (when sync
@@ -1686,6 +1794,8 @@ install tree, since the project's .asd is read in this image."
             (cmd-sync :directory directory :system system :overlay overlay
                       :locked locked :lock lock))
           (let ((name (prepare-test :directory directory :system system :synced sync)))
+            (msg "~&; cl-repo: testing ~a in this image (~a ~a)~%" name
+                 (lisp-implementation-type) (lisp-implementation-version))
             (when pre-test
               (funcall pre-test))
             (when pre-test-file
