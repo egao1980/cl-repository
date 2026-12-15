@@ -101,6 +101,8 @@ sh $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo sync
 
 cl-repo の CI は SBCL のほかに CCL、ECL、ABCL もテストしている（[ci.ja.md](ci.ja.md#他の処理系)）。ここでは Roswell の Clozure CL（CCL、`ros install ccl-bin`）を使う。ECL や ABCL では Roswell での名前（`ecl`、`abcl-bin`）に置き換える。
 
+**ABCL の JNA。** ABCL 上の CFFI には JNA が要る。`cl-repo` ランチャーとそれが起動する ABCL イメージは、`CLASSPATH` の jar を ABCL のクラスローダーに追加する（Roswell は `java -jar` で起動し、`CLASSPATH` は無視される）。そこに JNA がなければ `~/.cache/common-lisp/cl-repo/jna/` か `~/.m2` の `jna-5.14.0.jar` を使い、なければ Maven Central からそのキャッシュに取得して、固定した SHA-256 と照合する（[roswell/abcl-jna.lisp](../roswell/abcl-jna.lisp)）。
+
 **クライアントは SBCL、プロジェクトは CCL。** いちばん簡単な方法。`cl-repo ros` は sync してから、指定した Lisp をプロジェクトのソースレジストリ付きで起動する。`-L ccl-bin` でその Lisp が CCL になる。
 
 ```sh
