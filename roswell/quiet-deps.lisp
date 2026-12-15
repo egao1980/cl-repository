@@ -64,7 +64,7 @@
 
 (defvar *compiled-here* (make-hash-table :test 'equal)
   "Source namestring -> (fasl write date . source text): the project's own
-   files this image compiled whose fasl has its source's write date.")
+   files this image compiled.")
 
 (defun file-text (file)
   "FILE's contents, byte for byte as characters, or NIL."
@@ -79,11 +79,13 @@
             (and fasl (ignore-errors (file-write-date fasl))))))
 
 (defun note-compile (o c text)
-  "C was compiled from TEXT: remember it when the fasl got the source's
-   write date."
+  "C was compiled from TEXT: remember the fasl's write date and TEXT. Every
+   compile, not only a same-second one: the source's date can move to the
+   fasl's later (touch, a checkout) with its text unchanged (#456)."
   (multiple-value-bind (source source-date fasl-date) (write-dates o c)
+    (declare (ignore source-date))
     (when source
-      (if (and source-date fasl-date (= source-date fasl-date))
+      (if fasl-date
           (setf (gethash (namestring source) *compiled-here*) (cons fasl-date text))
           (remhash (namestring source) *compiled-here*)))))
 

@@ -11,6 +11,48 @@
                 #:package-spec-overlays))
 (in-package :cl-repository-packager/tests/asdf-plugin-test)
 
+(defun asdf-state ()
+  "The ASDF state a test here may change, as a plist: source registry,
+   central registry, output translations, and each registered system's name
+   with its object. Two snapshots of unchanged state are EQUAL."
+  (list :source-registry-parameter asdf/source-registry:*source-registry-parameter*
+        :source-registry asdf/source-registry:*source-registry*
+        :central-registry (copy-list asdf:*central-registry*)
+        :output-translations-parameter asdf/output-translations:*output-translations-parameter*
+        :output-translations asdf/output-translations:*output-translations*
+        :systems (sort (mapcar (lambda (name) (cons name (asdf:registered-system name)))
+                               (asdf:registered-systems))
+                       #'string< :key #'car)))
+
+(defun restore-asdf-state (state)
+  "Put back the ASDF STATE an ASDF-STATE snapshot holds: the registries and
+   translations as they were, systems registered since cleared, systems
+   cleared or replaced since registered again."
+  (setf asdf/source-registry:*source-registry-parameter* (getf state :source-registry-parameter)
+        asdf/source-registry:*source-registry* (getf state :source-registry)
+        asdf:*central-registry* (getf state :central-registry)
+        asdf/output-translations:*output-translations-parameter*
+        (getf state :output-translations-parameter)
+        asdf/output-translations:*output-translations* (getf state :output-translations))
+  (let ((systems (getf state :systems)))
+    (dolist (name (asdf:registered-systems))
+      (unless (eq (asdf:registered-system name) (cdr (assoc name systems :test #'string=)))
+        (asdf:clear-system name)))
+    (loop for (name . system) in systems
+          unless (eq system (asdf:registered-system name))
+            do (asdf/system-registry:register-system system))))
+
+(defun call-with-asdf-state (fn)
+  "Call FN, then restore the ASDF state it changed (ASDF-STATE), also when
+   it fails: a live image keeps finding its systems (#423)."
+  (let ((state (asdf-state)))
+    (unwind-protect (funcall fn)
+      (restore-asdf-state state))))
+
+(defmacro with-asdf-state (() &body body)
+  "BODY under CALL-WITH-ASDF-STATE."
+  `(call-with-asdf-state (lambda () ,@body)))
+
 (defun make-temp-system-dir ()
   "Create a temp directory with a .asd that uses :properties :cl-repo."
   (let ((dir (uiop:ensure-directory-pathname
@@ -36,43 +78,45 @@
 
 (deftest auto-package-spec-reads-standard-fields
   (let ((dir (make-temp-system-dir)))
-    (unwind-protect
-         (progn
-           (asdf:initialize-source-registry
-            `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
-           (asdf:clear-system "asd-test")
-           (let ((spec (auto-package-spec "asd-test")))
-             (ok (string= (package-spec-name spec) "asd-test"))
-             (ok (string= (package-spec-version spec) "2.0.0"))))
-      (asdf:clear-system "asd-test")
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+    (with-asdf-state ()
+      (unwind-protect
+           (progn
+             (asdf:initialize-source-registry
+              `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
+             (asdf:clear-system "asd-test")
+             (let ((spec (auto-package-spec "asd-test")))
+               (ok (string= (package-spec-name spec) "asd-test"))
+               (ok (string= (package-spec-version spec) "2.0.0"))))
+        (asdf:clear-system "asd-test")
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest auto-package-spec-reads-cl-repo-properties
   (let ((dir (make-temp-system-dir)))
-    (unwind-protect
-         (progn
-           (asdf:initialize-source-registry
-            `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
-           (asdf:clear-system "asd-test")
-           (let ((spec (auto-package-spec "asd-test")))
-             ;; :provides from :cl-repo
-             (ok (equal (cl-repository-packager/build-matrix::package-spec-provides spec)
-                        '("asd-test" "asd-test/extras")))
-             ;; :cffi-libraries from :cl-repo
-             (ok (equal (cl-repository-packager/build-matrix::package-spec-cffi-libraries spec)
-                        '("libfoo")))
-             ;; :overlays from :cl-repo
-             (ok (= (length (package-spec-overlays spec)) 1))
-             (let ((overlay (first (package-spec-overlays spec))))
-               (ok (string= (cl-repository-packager/build-matrix::overlay-spec-os overlay) "linux"))
-               (ok (string= (cl-repository-packager/build-matrix::overlay-spec-arch overlay) "amd64"))
-               (ok (= (length (cl-repository-packager/build-matrix::overlay-spec-layers overlay)) 1))
-               (ok (string=
-                    (getf (first (cl-repository-packager/build-matrix::overlay-spec-layers overlay))
-                          :role)
-                    "native-library")))))
-      (asdf:clear-system "asd-test")
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+    (with-asdf-state ()
+      (unwind-protect
+           (progn
+             (asdf:initialize-source-registry
+              `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
+             (asdf:clear-system "asd-test")
+             (let ((spec (auto-package-spec "asd-test")))
+               ;; :provides from :cl-repo
+               (ok (equal (cl-repository-packager/build-matrix::package-spec-provides spec)
+                          '("asd-test" "asd-test/extras")))
+               ;; :cffi-libraries from :cl-repo
+               (ok (equal (cl-repository-packager/build-matrix::package-spec-cffi-libraries spec)
+                          '("libfoo")))
+               ;; :overlays from :cl-repo
+               (ok (= (length (package-spec-overlays spec)) 1))
+               (let ((overlay (first (package-spec-overlays spec))))
+                 (ok (string= (cl-repository-packager/build-matrix::overlay-spec-os overlay) "linux"))
+                 (ok (string= (cl-repository-packager/build-matrix::overlay-spec-arch overlay) "amd64"))
+                 (ok (= (length (cl-repository-packager/build-matrix::overlay-spec-layers overlay)) 1))
+                 (ok (string=
+                      (getf (first (cl-repository-packager/build-matrix::overlay-spec-layers overlay))
+                            :role)
+                      "native-library")))))
+        (asdf:clear-system "asd-test")
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest auto-package-spec-reads-unified-overlay-layers
   (let ((dir (uiop:ensure-directory-pathname
@@ -93,19 +137,20 @@
     (with-open-file (s (merge-pathnames "m.lisp" dir)
                        :direction :output :if-exists :supersede)
       (format s "(defpackage :asd-test3 (:use :cl))~%"))
-    (unwind-protect
-         (progn
-           (asdf:initialize-source-registry
-            `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
-           (asdf:clear-system "asd-test3")
-           (let* ((spec (auto-package-spec "asd-test3"))
-                  (overlay (first (package-spec-overlays spec)))
-                  (layers (cl-repository-packager/build-matrix::overlay-spec-layers overlay)))
-             (ok (= (length layers) 2))
-             (ok (string= (getf (first layers) :role) "native-library"))
-             (ok (string= (getf (second layers) :role) "custom-role"))))
-      (asdf:clear-system "asd-test3")
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+    (with-asdf-state ()
+      (unwind-protect
+           (progn
+             (asdf:initialize-source-registry
+              `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
+             (asdf:clear-system "asd-test3")
+             (let* ((spec (auto-package-spec "asd-test3"))
+                    (overlay (first (package-spec-overlays spec)))
+                    (layers (cl-repository-packager/build-matrix::overlay-spec-layers overlay)))
+               (ok (= (length layers) 2))
+               (ok (string= (getf (first layers) :role) "native-library"))
+               (ok (string= (getf (second layers) :role) "custom-role"))))
+        (asdf:clear-system "asd-test3")
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest auto-package-spec-defaults-provides-to-system-name
   (testing "When no :provides in :cl-repo, defaults to system name"
@@ -119,18 +164,19 @@
       (with-open-file (s (merge-pathnames "m.lisp" dir)
                          :direction :output :if-exists :supersede)
         (format s "(defpackage :asd-test2 (:use :cl))~%"))
-      (unwind-protect
-           (progn
-             (asdf:initialize-source-registry
-              `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
-             (asdf:clear-system "asd-test2")
-             (let ((spec (auto-package-spec "asd-test2")))
-               (ok (equal (cl-repository-packager/build-matrix::package-spec-provides spec)
-                          '("asd-test2")))
-               (ok (null (cl-repository-packager/build-matrix::package-spec-cffi-libraries spec)))
-               (ok (null (package-spec-overlays spec)))))
-        (asdf:clear-system "asd-test2")
-        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
+      (with-asdf-state ()
+        (unwind-protect
+             (progn
+               (asdf:initialize-source-registry
+                `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
+               (asdf:clear-system "asd-test2")
+               (let ((spec (auto-package-spec "asd-test2")))
+                 (ok (equal (cl-repository-packager/build-matrix::package-spec-provides spec)
+                            '("asd-test2")))
+                 (ok (null (cl-repository-packager/build-matrix::package-spec-cffi-libraries spec)))
+                 (ok (null (package-spec-overlays spec)))))
+          (asdf:clear-system "asd-test2")
+          (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))
 
 (deftest auto-package-spec-ignores-ci-plist
   (testing ":ci extras do not leak into package-spec"
@@ -148,18 +194,19 @@
       (with-open-file (s (merge-pathnames "m.lisp" dir)
                          :direction :output :if-exists :supersede)
         (format s "(defpackage :asd-ci (:use :cl))~%"))
-      (unwind-protect
-           (progn
-             (asdf:initialize-source-registry
-              `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
-             (asdf:clear-system "asd-ci")
-             (let ((spec (auto-package-spec "asd-ci")))
-               (ok (string= (package-spec-name spec) "asd-ci"))
-               (ok (string= (package-spec-version spec) "1.2.3"))
-               (ok (equal (cl-repository-packager/build-matrix::package-spec-provides spec)
-                          '("asd-ci")))))
-        (asdf:clear-system "asd-ci")
-        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
+      (with-asdf-state ()
+        (unwind-protect
+             (progn
+               (asdf:initialize-source-registry
+                `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
+               (asdf:clear-system "asd-ci")
+               (let ((spec (auto-package-spec "asd-ci")))
+                 (ok (string= (package-spec-name spec) "asd-ci"))
+                 (ok (string= (package-spec-version spec) "1.2.3"))
+                 (ok (equal (cl-repository-packager/build-matrix::package-spec-provides spec)
+                            '("asd-ci")))))
+          (asdf:clear-system "asd-ci")
+          (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))
 
 (deftest collect-external-depends-on-package-inferred
   "PIS children stay in-tree; only foreign systems go in the package-spec."
@@ -179,20 +226,21 @@
     (with-open-file (s (merge-pathnames "core.lisp" dir)
                        :direction :output :if-exists :supersede)
       (format s "(defpackage #:pis-demo/core (:use #:cl) (:import-from #:alexandria #:ensure-list))~%"))
-    (unwind-protect
-         (progn
-           (asdf:initialize-source-registry
-            `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
-           (asdf:clear-system "pis-demo")
-           (let* ((sys (asdf:find-system "pis-demo"))
-                  (deps (collect-external-depends-on sys)))
-             (ok (not (member "pis-demo/main" deps :test #'string=)))
-             (ok (not (member "pis-demo/core" deps :test #'string=)))
-             (ok (member "alexandria" deps :test #'string=))))
-      (asdf:clear-system "pis-demo")
-      (ignore-errors (asdf:clear-system "pis-demo/main"))
-      (ignore-errors (asdf:clear-system "pis-demo/core"))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+    (with-asdf-state ()
+      (unwind-protect
+           (progn
+             (asdf:initialize-source-registry
+              `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
+             (asdf:clear-system "pis-demo")
+             (let* ((sys (asdf:find-system "pis-demo"))
+                    (deps (collect-external-depends-on sys)))
+               (ok (not (member "pis-demo/main" deps :test #'string=)))
+               (ok (not (member "pis-demo/core" deps :test #'string=)))
+               (ok (member "alexandria" deps :test #'string=))))
+        (asdf:clear-system "pis-demo")
+        (ignore-errors (asdf:clear-system "pis-demo/main"))
+        (ignore-errors (asdf:clear-system "pis-demo/core"))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest collect-external-depends-on-includes-defsystem-depends-on
   "cl-stack-brotli's metadata listed cffi but not asdf-native, so consumers
@@ -212,20 +260,21 @@
                        :direction :output :if-exists :supersede)
       (format s "(defsystem \"dsd-demo\" :defsystem-depends-on (\"dsd-definer\")~%")
       (format s "  :depends-on (\"alexandria\"))~%"))
-    (unwind-protect
-         (progn
-           (asdf:initialize-source-registry
-            `(:source-registry (:directory ,(namestring dir))
-                               (:directory ,(namestring def-dir))
-                               :inherit-configuration))
-           (asdf:clear-system "dsd-demo")
-           (let ((deps (collect-external-depends-on (asdf:find-system "dsd-demo"))))
-             (ok (member "dsd-definer" deps :test #'equal))
-             (ok (member "alexandria" deps :test #'equal))))
-      (asdf:clear-system "dsd-demo")
-      (asdf:clear-system "dsd-definer")
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)
-      (uiop:delete-directory-tree def-dir :validate t :if-does-not-exist :ignore))))
+    (with-asdf-state ()
+      (unwind-protect
+           (progn
+             (asdf:initialize-source-registry
+              `(:source-registry (:directory ,(namestring dir))
+                                 (:directory ,(namestring def-dir))
+                :inherit-configuration))
+             (asdf:clear-system "dsd-demo")
+             (let ((deps (collect-external-depends-on (asdf:find-system "dsd-demo"))))
+               (ok (member "dsd-definer" deps :test #'equal))
+               (ok (member "alexandria" deps :test #'equal))))
+        (asdf:clear-system "dsd-demo")
+        (asdf:clear-system "dsd-definer")
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)
+        (uiop:delete-directory-tree def-dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest filter-publish-provides-keeps-slash-drops-tests
   (ok (test-system-name-p "ai-agent-protocol/tests"))
@@ -258,21 +307,22 @@
         (format s "(defsystem ~s :version \"1.0\" :components ((:file \"m\")))~%" name)))
     (with-open-file (s (merge-pathnames "m.lisp" dir) :direction :output :if-exists :supersede)
       (format s "(in-package :cl-user)~%"))
-    (unwind-protect
-         (progn
-           (asdf:initialize-source-registry
-            `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
-           (asdf:clear-system "sib-z")
-           (let ((provides (cl-repository-packager/build-matrix::package-spec-provides
-                            (auto-package-spec "sib-z"))))
-             (ok (string= (first provides) "sib-z"))
-             (ok (equal (sort (copy-list provides) #'string<) '("sib-a" "sib-b" "sib-z")))))
-      (dolist (name '("sib-a" "sib-b" "sib-z")) (asdf:clear-system name))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+    (with-asdf-state ()
+      (unwind-protect
+           (progn
+             (asdf:initialize-source-registry
+              `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
+             (asdf:clear-system "sib-z")
+             (let ((provides (cl-repository-packager/build-matrix::package-spec-provides
+                              (auto-package-spec "sib-z"))))
+               (ok (string= (first provides) "sib-z"))
+               (ok (equal (sort (copy-list provides) #'string<) '("sib-a" "sib-b" "sib-z")))))
+        (dolist (name '("sib-a" "sib-b" "sib-z")) (asdf:clear-system name))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (defun call-with-asd (name text fn)
   "Write NAME.asd holding TEXT in a fresh directory on the source registry,
-   call FN, then clean up."
+   call FN, then clean up and restore the ASDF state (WITH-ASDF-STATE)."
   (let ((dir (uiop:ensure-directory-pathname
               (merge-pathnames (format nil "cl-repo-asd-~a-~36r/" name (random (expt 36 6)))
                                (uiop:temporary-directory)))))
@@ -280,16 +330,17 @@
     (with-open-file (s (merge-pathnames (format nil "~a.asd" name) dir)
                        :direction :output :if-exists :supersede)
       (write-string text s))
-    (unwind-protect
-         (progn
-           (asdf:initialize-source-registry
-            `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
-           (asdf:clear-system name)
-           (funcall fn))
-      (dolist (n (asdf:registered-systems))
-        (when (string= (asdf:primary-system-name n) name)
-          (asdf:clear-system n)))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+    (with-asdf-state ()
+      (unwind-protect
+           (progn
+             (asdf:initialize-source-registry
+              `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
+             (asdf:clear-system name)
+             (funcall fn))
+        (dolist (n (asdf:registered-systems))
+          (when (string= (asdf:primary-system-name n) name)
+            (asdf:clear-system n)))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (defparameter *two-systems-asd*
   "(defsystem \"asd-sec\" :version \"1.2.0\" :depends-on (\"alexandria\")
@@ -351,7 +402,8 @@
 
 (defun call-with-asds (files fn)
   "Write FILES ((name . text) ...) as NAME.asd into one fresh directory on
-   the source registry, call FN, then clean up."
+   the source registry, call FN, then clean up and restore the ASDF state
+   (WITH-ASDF-STATE)."
   (let ((dir (uiop:ensure-directory-pathname
               (merge-pathnames (format nil "cl-repo-asds-~36r/" (random (expt 36 6)))
                                (uiop:temporary-directory)))))
@@ -360,14 +412,15 @@
           do (with-open-file (s (merge-pathnames (format nil "~a.asd" name) dir)
                                 :direction :output :if-exists :supersede)
                (write-string text s)))
-    (unwind-protect
-         (progn
-           (asdf:initialize-source-registry
-            `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
-           (dolist (f files) (asdf:clear-system (car f)))
-           (funcall fn))
-      (dolist (f files) (asdf:clear-system (car f)))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+    (with-asdf-state ()
+      (unwind-protect
+           (progn
+             (asdf:initialize-source-registry
+              `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
+             (dolist (f files) (asdf:clear-system (car f)))
+             (funcall fn))
+        (dolist (f files) (asdf:clear-system (car f)))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (defparameter *protocol-and-backend-asds*
   '(("pj-proto" . "(defsystem \"pj-proto\" :version \"0.2.3\"
@@ -434,3 +487,39 @@
                                                   :test #'string=))
                       (ok (member '("serdes-x" . "0.4.0") deps :test #'equal))
                       (ok (member '("enc-x" . "0.2.0") deps :test #'equal))))))
+
+(defun changed-asdf-state-keys (before after)
+  "Every key of the ASDF-STATE snapshots BEFORE and AFTER that differs."
+  (loop for (key value) on before by #'cddr
+        unless (equal value (getf after key))
+          collect key))
+
+(deftest call-with-asds-restores-asdf-state
+  "#423: the helper left the source registry it set up in place, so a live
+   image could no longer find its systems. Everything it or its body changes
+   comes back, also when the body fails."
+  (let* ((before (asdf-state))
+         (dropped (first (asdf:registered-systems)))
+         (dropped-system (asdf:registered-system dropped)))
+    (ok (signals
+         (call-with-asds *protocol-and-backend-asds*
+                         (lambda ()
+                           (asdf:find-system "pj-back")
+                           (push #p"/nonexistent-423/" asdf:*central-registry*)
+                           (asdf:initialize-output-translations
+                            '(:output-translations :ignore-inherited-configuration))
+                           (asdf:clear-system dropped)
+                           (error "body fails")))
+         'simple-error))
+    (let ((after (asdf-state)))
+      (ok (null (changed-asdf-state-keys before after))
+          (format nil "changed: ~s" (changed-asdf-state-keys before after)))
+      (ok (null (asdf:registered-system "pj-back")) "the scratch system is gone")
+      (ok (eq dropped-system (asdf:registered-system dropped))
+          "a system the body cleared is back"))))
+
+(deftest call-with-asds-restores-asdf-state-after-success
+  (let ((before (asdf-state)))
+    (call-with-asds *protocol-and-backend-asds*
+                    (lambda () (ok (asdf:find-system "pj-proto"))))
+    (ok (null (changed-asdf-state-keys before (asdf-state))))))

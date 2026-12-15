@@ -2172,7 +2172,9 @@
   "cl-repository#419: the image compiles the project's own file in the second
    it was written (a fixture, a fast agent). The fasl's write date equals
    the source's, but this image wrote that fasl from this very text: the
-   next ASDF session (test-op after load-op) does not compile it again."
+   next ASDF session (test-op after load-op) does not compile it again.
+   #456: also when the source's date moved to the fasl's after the compile
+   (here touch; on CI the fasl write crossed a second)."
   (let ((command (cl-repository-client/project::test-image-command)))
     (if (or (null command) (uiop:os-windows-p))
         (skip "needs an SBCL whose core is a separate file, and touch(1)")
@@ -2195,6 +2197,10 @@
                                (format t "~&V=~a~%" (funcall 'cl-user::v-419))))))))
           (%write-file own-asd "(defsystem \"cl-repo-own-419\" :components ((:file \"own\")))")
           (%write-file src "(defun cl-user::v-419 () 1)")
+          ;; #456: an old source date puts the fasl in a later second every
+          ;; time, so the touch below always moves the source's date (CI hit it
+          ;; only when the fasl write crossed a second).
+          (uiop:run-program (list "touch" "-t" "200001010000" (uiop:native-namestring src)))
           (unwind-protect
                (let* ((argv (append command
                                     (loop for form in (butlast (cl-repository-client/project::test-image-forms
