@@ -2079,6 +2079,53 @@
                                         :validate t :if-does-not-exist :ignore)
             (uiop:delete-directory-tree own :validate t :if-does-not-exist :ignore))))))
 
+(deftest an-own-file-compiled-in-the-second-of-its-edit-compiles-once
+  "cl-repository#419: the image compiles the project's own file in the second
+   it was written (a fixture, a fast agent). The fasl's write date equals
+   the source's, but this image wrote that fasl from this very text: the
+   next ASDF session (test-op after load-op) does not compile it again."
+  (let ((command (cl-repository-client/project::test-image-command)))
+    (if (or (null command) (uiop:os-windows-p))
+        (skip "needs an SBCL whose core is a separate file, and touch(1)")
+        (let* ((own (uiop:ensure-directory-pathname
+                     (format nil "~a/cl-repo-419-~36r/" (uiop:temporary-directory)
+                             (random (expt 36 6) (make-random-state t)))))
+               (own-asd (merge-pathnames "cl-repo-own-419.asd" own))
+               (src (merge-pathnames "own.lisp" own))
+               (work (with-standard-io-syntax
+                         (let ((*package* (find-package :cl-user)))
+                           (prin1-to-string
+                            `(progn
+                               (asdf:load-asd ,(uiop:native-namestring own-asd))
+                               (asdf:load-system "cl-repo-own-419")
+                               (let* ((cl-user::c (asdf:find-component "cl-repo-own-419" "own"))
+                                      (cl-user::fasl (first (asdf:output-files 'asdf:compile-op cl-user::c))))
+                                 (uiop:run-program (list "touch" "-r" (uiop:native-namestring cl-user::fasl)
+                                                         ,(uiop:native-namestring src))))
+                               (asdf:load-system "cl-repo-own-419")
+                               (format t "~&V=~a~%" (funcall 'cl-user::v-419))))))))
+          (%write-file own-asd "(defsystem \"cl-repo-own-419\" :components ((:file \"own\")))")
+          (%write-file src "(defun cl-user::v-419 () 1)")
+          (unwind-protect
+               (let* ((argv (append command
+                                    (loop for form in (butlast (cl-repository-client/project::test-image-forms
+                                                                "cl-repo-own-419" nil nil (list own))
+                                                               2)
+                                          append (list "--eval" form))
+                                    (list "--eval" work "--eval" "(uiop:quit 0)")))
+                      (out (uiop:run-program argv :output :string :error-output :output
+                                                  :ignore-error-status t)))
+                 (ok (search "V=1" out) out)
+                 (ok (= 1 (count-if (lambda (line)
+                                      (and (search "compiling file" line)
+                                           (search "own.lisp" line)))
+                                    (uiop:split-string out :separator '(#\Newline))))
+                     "own.lisp compiles once"))
+            (uiop:delete-directory-tree (uiop:ensure-directory-pathname
+                                         (asdf:apply-output-translations own))
+                                        :validate t :if-does-not-exist :ignore)
+            (uiop:delete-directory-tree own :validate t :if-does-not-exist :ignore))))))
+
 (deftest cl-repo-run-drops-its-own-sbcl-home
   "#153: SBCL_HOME naming this SBCL's own home (Roswell set it) is unset
    before `cl-repo run` starts its command; another one stays. Only SBCL off

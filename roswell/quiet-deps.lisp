@@ -49,23 +49,6 @@
                       (and (find-package "C") (find-symbol "COMPILER-NOTE" "C")))))
         (and note (find-class note nil) (typep condition note)))))
 
-(defmethod asdf:perform :around ((o asdf:compile-op) (c asdf:source-file))
-  "Compile a dependency's Lisp file without its notes and style-warnings.
-   Specialized on SOURCE-FILE, so that fasl-lock.lisp's method on
-   CL-SOURCE-FILE stays in place (and runs outside this one)."
-  (if (or (not (typep c 'asdf:cl-source-file))
-          (verbose-p)
-          (own-file-p (asdf:component-pathname c)))
-      (call-next-method)
-      (let ((*compile-verbose* nil)
-            (*compile-print* nil))
-        (handler-bind ((condition
-                         (lambda (condition)
-                           (when (and (quiet-condition-p condition)
-                                      (find-restart 'muffle-warning condition))
-                             (muffle-warning condition)))))
-          (call-next-method)))))
-
 ;;; A fasl written in the same second as the project's own source was edited
 ;;; (cl-repository#201). FILE-WRITE-DATE has a one-second resolution, and
 ;;; ASDF counts an output as current when it is not older than its input:
@@ -73,12 +56,73 @@
 ;;; For a file under *OWN-DIRECTORIES*, equal dates count as stale. The new
 ;;; compile writes the fasl a second or more later, so this settles.
 
+;;; Not when this image wrote that fasl itself, from the text the source
+;;; has now (#419): `cl-repo test` on a file written in the second of its
+;;; compile (a fixture, a fast agent) compiled it again in the test-op's
+;;; session, after the load-op's. The text tells an edit in that second
+;;; (#201) from no edit.
+
+(defvar *compiled-here* (make-hash-table :test 'equal)
+  "Source namestring -> (fasl write date . source text): the project's own
+   files this image compiled whose fasl has its source's write date.")
+
+(defun file-text (file)
+  "FILE's contents, byte for byte as characters, or NIL."
+  (ignore-errors (uiop:read-file-string file :external-format :latin-1)))
+
+(defun write-dates (o c)
+  "C's source, and the write dates of it and of its fasl (NIL: missing)."
+  (let ((source (asdf:component-pathname c))
+        (fasl (first (asdf:output-files o c))))
+    (values source
+            (and source (ignore-errors (file-write-date source)))
+            (and fasl (ignore-errors (file-write-date fasl))))))
+
+(defun note-compile (o c text)
+  "C was compiled from TEXT: remember it when the fasl got the source's
+   write date."
+  (multiple-value-bind (source source-date fasl-date) (write-dates o c)
+    (when source
+      (if (and source-date fasl-date (= source-date fasl-date))
+          (setf (gethash (namestring source) *compiled-here*) (cons fasl-date text))
+          (remhash (namestring source) *compiled-here*)))))
+
+(defun compiled-here-p (source fasl-date)
+  "Whether this image wrote SOURCE's fasl (dated FASL-DATE) from the text
+   SOURCE has now."
+  (let ((entry (gethash (namestring source) *compiled-here*)))
+    (and entry
+         (eql (car entry) fasl-date)
+         (equal (cdr entry) (file-text source)))))
+
+(defmethod asdf:perform :around ((o asdf:compile-op) (c asdf:source-file))
+  "Compile a dependency's Lisp file without its notes and style-warnings.
+   Specialized on SOURCE-FILE, so that fasl-lock.lisp's method on
+   CL-SOURCE-FILE stays in place (and runs outside this one). The project's
+   own file compiles as before, and is noted (NOTE-COMPILE, #419)."
+  (let* ((source (asdf:component-pathname c))
+         (own (and (typep c 'asdf:cl-source-file) (own-file-p source)))
+         (text (and own (file-text source))))
+    (multiple-value-prog1
+        (if (or (not (typep c 'asdf:cl-source-file))
+                (verbose-p)
+                own)
+            (call-next-method)
+            (let ((*compile-verbose* nil)
+                  (*compile-print* nil))
+              (handler-bind ((condition
+                               (lambda (condition)
+                                 (when (and (quiet-condition-p condition)
+                                            (find-restart 'muffle-warning condition))
+                                   (muffle-warning condition)))))
+                (call-next-method))))
+      (when text
+        (note-compile o c text)))))
+
 (defmethod asdf:operation-done-p :around ((o asdf:compile-op) (c asdf:cl-source-file))
   (let ((done (call-next-method)))
     (if (and done (own-file-p (asdf:component-pathname c)))
-        (let* ((source (asdf:component-pathname c))
-               (fasl (first (asdf:output-files o c)))
-               (source-date (and source (ignore-errors (file-write-date source))))
-               (fasl-date (and fasl (ignore-errors (file-write-date fasl)))))
-          (not (and source-date fasl-date (= source-date fasl-date))))
+        (multiple-value-bind (source source-date fasl-date) (write-dates o c)
+          (not (and source-date fasl-date (= source-date fasl-date)
+                    (not (compiled-here-p source fasl-date)))))
         done)))
