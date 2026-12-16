@@ -34,6 +34,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check source publisher checkout pin and ref
+        run: ruby scripts/check-publish-source.rb < .github/workflows/publish-source.yml
+
       - name: Check docs translation sync
         run: |
           bash scripts/check-doc-translations.sh
