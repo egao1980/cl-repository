@@ -20,6 +20,8 @@ ql trivial-gray-streams
 github egao1980/rove
 # cl-stack HTTP (wire protocol + dexador backend; replaces direct dexador in oci-client)
 github egao1980/encoding-protocol
+# encoding-protocol HEAD depends on concurrency-protocol (#467)
+github egao1980/concurrency-protocol
 # digests: crypto-protocol's built-in SHA-256 / SHA-512, MD5 for the QL exporter (no ironclad)
 github egao1980/crypto-protocol
 github egao1980/asn1-protocol
