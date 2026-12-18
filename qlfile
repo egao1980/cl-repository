@@ -39,15 +39,14 @@ github egao1980/process-protocol
 github egao1980/process-backend-uiop
 github egao1980/ip-protocol
 github egao1980/http-encoding-chipz
-github egao1980/http-backend-dexador
+# 0.2.11: qlot cannot read 0.3.0's (:feature … (:version …)) dependency, so it
+# installs none of dexador's dependencies (fast-http, …; #467)
+github egao1980/http-backend-dexador :ref 15582a64080a9ee23f20bcf5f8aeca2782d24184
 github egao1980/cl-stack-ssl
 # cl-stack async HTTP: the client's default backend (http-backend-async on
 # event-backend-libuv). setup-client seeds these and pulls the libuv overlay.
 github egao1980/http-backend-async
-# http-backend-async 0.7.0 depends on sysinfo-protocol and a backend per OS (#467);
-# fast-http is named here because qlot cannot read http-backend-dexador.asd's
-# dependency list, and the async backend's is no longer enough on its own
-ql fast-http
+# http-backend-async 0.7.0 depends on sysinfo-protocol and a backend per OS (#467)
 github egao1980/sysinfo-protocol
 github egao1980/sysinfo-backend-linux
 github egao1980/sysinfo-backend-darwin
