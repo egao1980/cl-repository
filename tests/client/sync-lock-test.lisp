@@ -2060,7 +2060,8 @@
 (defun fake-lisp-features (spec)
   (incf *feature-asks*)
   (if (string= (cl-repository-client/target-lisps:lisp-spec-family spec) "fakelisp")
-      '(:cl-repo-fakelisp :common-lisp)
+      '(:features (:cl-repo-fakelisp :common-lisp)
+        :systems ("asdf" "cl-repo-fakelisp-ffi" "uiop"))
       (error 'cl-repository-client/target-lisps:lisp-features-unavailable
              :lisp spec :reason "no such Lisp in the test")))
 
@@ -2068,7 +2069,7 @@
   (let ((*spec* (append *spec* '(("cl-repo-lk-s" ("1.0")) ("cl-repo-lk-e" ("1.0")))))
         (*fake-systems* (append *fake-systems* '("cl-repo-lk-s" "cl-repo-lk-e")))
         (*feature-asks* 0)
-        (cl-repository-client/target-lisps:*lisp-features-function* #'fake-lisp-features)
+        (cl-repository-client/target-lisps:*lisp-probe-function* #'fake-lisp-features)
         (cl-repository-client/target-lisps:*lisp-features-directory*
           (merge-pathnames "lisp-features/" (uiop:pathname-parent-directory-pathname dir))))
     (cl-repository-client/target-lisps:clear-lisp-features-cache)
@@ -2127,6 +2128,28 @@
       (ok (= 1 *feature-asks*) "fakelisp asked once")
       (ok (quiet-p (sync dir :lisp :local)) "current for the running Lisp")
       (ok (quiet-p (sync dir :lisp "fakelisp/1.0" :locked t)) "and for fakelisp"))))
+
+(deftest issue-469-a-target-lisps-own-systems-are-present
+  "A gated dependency on a system the target Lisp ships (miser-ffi on
+   Miser; here cl-repo-fakelisp-ffi) is present for it: not installed, not
+   locked, and its name kept in the Lisps record."
+  (with-fake-lisp (dir)
+    (write-asd dir (append *gated-deps* '((:feature :cl-repo-fakelisp "cl-repo-fakelisp-ffi"))))
+    (let ((calls (sync dir :lisp "fakelisp/1.0")))
+      (ok (null (sync-error dir)) "the sync passes")
+      (ok (installed-p calls "cl-repo-lk-e") "lk-e installed for fakelisp")
+      (ng (installed-p calls "cl-repo-fakelisp-ffi") "its own system not installed")
+      (ng (lock-entry-of dir "cl-repo-fakelisp-ffi") "nor locked")
+      (ok (member "cl-repo-fakelisp-ffi"
+                  (cl-repository-client/target-lisps:target-systems
+                   (find "fakelisp" (cl-repository-client/lockfile:read-lockfile-lisps
+                                     (merge-pathnames "cl-repo.lock" dir))
+                         :key #'first :test #'string=))
+                  :test #'string=)
+          "the record names it")
+      (ok (quiet-p (sync dir :lisp "fakelisp/1.0" :locked t)) "the lock is current"))
+    (ng (cl-repository-client/protected-systems:implementation-system-p "cl-repo-fakelisp-ffi")
+        "outside the run: not the running Lisp's")))
 
 (deftest issue-469-a-lock-resolved-without-the-target-lisp-is-not-current
   "A lock resolved for the running Lisp alone is not current for --lisp
@@ -2199,21 +2222,23 @@
 
 (deftest issue-469-install-with-lisp-walks-that-lisps-dependencies
   "`cl-repo install lk-g --lisp fakelisp/1.0`: lk-g's gated dependencies
-   for both Lisps; without --lisp, the running Lisp's only."
+   for both Lisps; without --lisp, the running Lisp's only. Run in DIR:
+   install adds to the cl-repo.lock of the current directory."
   (with-fake-lisp (dir)
-    (let ((*spec* (append *spec* `(("cl-repo-lk-g" ("1.0" ,@(rest *gated-deps*))))))
-          (*fake-systems* (append *fake-systems* '("cl-repo-lk-g"))))
-      (setf *calls* (make-calls))
-      (cl-repository-client/commands:cmd-install "cl-repo-lk-g" :dependencies t)
-      (ok (installed-p *calls* "cl-repo-lk-s") "lk-s installed")
-      (ng (installed-p *calls* "cl-repo-lk-e") "lk-e not, without --lisp")
-      (forget-systems)
-      (asdf:clear-system "cl-repo-lk-g")
-      (setf *calls* (make-calls))
-      (cl-repository-client/commands:cmd-install "cl-repo-lk-g" :dependencies t
-                                                                :lisp "fakelisp/1.0")
-      (ok (installed-p *calls* "cl-repo-lk-e") "lk-e installed with --lisp")
-      (asdf:clear-system "cl-repo-lk-g"))))
+    (uiop:with-current-directory (dir)
+      (let ((*spec* (append *spec* `(("cl-repo-lk-g" ("1.0" ,@(rest *gated-deps*))))))
+            (*fake-systems* (append *fake-systems* '("cl-repo-lk-g"))))
+        (setf *calls* (make-calls))
+        (cl-repository-client/commands:cmd-install "cl-repo-lk-g" :dependencies t)
+        (ok (installed-p *calls* "cl-repo-lk-s") "lk-s installed")
+        (ng (installed-p *calls* "cl-repo-lk-e") "lk-e not, without --lisp")
+        (forget-systems)
+        (asdf:clear-system "cl-repo-lk-g")
+        (setf *calls* (make-calls))
+        (cl-repository-client/commands:cmd-install "cl-repo-lk-g" :dependencies t
+                                                                  :lisp "fakelisp/1.0")
+        (ok (installed-p *calls* "cl-repo-lk-e") "lk-e installed with --lisp")
+        (asdf:clear-system "cl-repo-lk-g")))))
 
 (deftest issue-469-target-lisps
   "Gates hold when one target's features satisfy them; package configs
@@ -2221,7 +2246,8 @@
    asked once and kept per versioned Lisp; a Lisp that cannot be asked
    signals, and USE-RUNNING-LISP resolves for the running Lisp."
   (let ((cl-repository-client/target-lisps:*target-lisps*
-          '(("a" :x) ("b" :y))))
+          (list (cl-repository-client/target-lisps:make-target "a" '(:x))
+                (cl-repository-client/target-lisps:make-target "b" '(:y)))))
     (ok (cl-repository-client/target-lisps:dependency-feature-p :y))
     (ok (cl-repository-client/target-lisps:dependency-feature-p '(:not :x)) "b lacks :x")
     (ng (cl-repository-client/target-lisps:dependency-feature-p :z))
@@ -2236,7 +2262,7 @@
                 (format nil "~a/cl-repo-469-~36r/" (uiop:temporary-directory)
                         (random (expt 36 8) (make-random-state t)))))
          (*feature-asks* 0)
-         (cl-repository-client/target-lisps:*lisp-features-function* #'fake-lisp-features)
+         (cl-repository-client/target-lisps:*lisp-probe-function* #'fake-lisp-features)
          (cl-repository-client/target-lisps:*lisp-features-directory* root))
     (unwind-protect
          (progn

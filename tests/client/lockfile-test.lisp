@@ -117,7 +117,8 @@
    ADD-LOCKFILE-ENTRY keeps the record."
   (let ((path (merge-pathnames "cl-repo-lisps-test.lock" (uiop:temporary-directory)))
         (inputs '(("foo.asd" "sha256:aaa")))
-        (lisps '(("sbcl" :sbcl :unix) ("ecl" :ecl :unix)))
+        (lisps '(("sbcl" :features (:sbcl :unix) :systems nil)
+                 ("ecl" :features (:ecl :unix) :systems ("asdf" "uiop" "sockets"))))
         (entry (make-instance 'lockfile-entry :system "cl-unicode" :version "0.3.2"
                                               :index-digest "sha256:idx" :registry "ghcr.io"
                                               :lisps '("ecl"))))
