@@ -22,6 +22,8 @@ github egao1980/rove
 github egao1980/encoding-protocol
 # encoding-protocol HEAD depends on concurrency-protocol (#467)
 github egao1980/concurrency-protocol
+# http-protocol and secrets-protocol HEAD depend on datetime-protocol (#467)
+github egao1980/datetime-protocol
 # digests: crypto-protocol's built-in SHA-256 / SHA-512, MD5 for the QL exporter (no ironclad)
 github egao1980/crypto-protocol
 github egao1980/asn1-protocol
