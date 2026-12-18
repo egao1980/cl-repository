@@ -17,6 +17,7 @@
    :cl-repository-client/asd-rewrite
    :cl-repository-client/asd-version
    :cl-repository-client/coverage
+   :cl-repository-client/target-lisps
    :cl-repository-client/project
    :cl-repository-client/quickload
    :cl-repository-client/commands
