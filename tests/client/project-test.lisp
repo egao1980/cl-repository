@@ -323,8 +323,8 @@
 (deftest test-lisp-spec-parts
   "#421: a Roswell Lisp name (CL_REPOSITORY_LISP, --lisp) splits into the
    implementation family and the optional version."
-  (flet ((family (s) (cl-repository-client/project::lisp-spec-family s))
-         (version (s) (cl-repository-client/project::lisp-spec-version s)))
+  (flet ((family (s) (cl-repository-client/target-lisps:lisp-spec-family s))
+         (version (s) (cl-repository-client/target-lisps:lisp-spec-version s)))
     (ok (equal (family "ccl-bin/1.14") "ccl"))
     (ok (equal (family "ecl/26.5.5") "ecl"))
     (ok (equal (family "sbcl-bin") "sbcl"))
@@ -350,7 +350,7 @@
   "#421: the running Lisp matches its own family (with or without its
    version); another family or version does not."
   (let ((family (string-downcase (symbol-name (uiop:implementation-type))))
-        (running-p (lambda (s) (cl-repository-client/project::running-lisp-p s))))
+        (running-p (lambda (s) (cl-repository-client/target-lisps:running-lisp-p s))))
     (ok (funcall running-p family))
     (ok (funcall running-p (format nil "~a-bin/~a" family (lisp-implementation-version))))
     (ok (not (funcall running-p (format nil "~a/0.0.0-none" family))))

@@ -262,6 +262,8 @@ exec ros +Q -- $0 "$@"
   (format t "  --lisp <impl>         CL implementation for add-overlay (optional)~%")
   (format t "                        test: run the suite on this Roswell Lisp (ccl-bin/1.14,~%")
   (format t "                        ecl/26.5.5) through ros -L; default CL_REPOSITORY_LISP~%")
+  (format t "                        sync, test, install: (:feature ...) dependencies are resolved~%")
+  (format t "                        for this Lisp too (run: from ros -L <impl>)~%")
   (format t "  --native-paths <p>    Comma-separated native lib paths for add-overlay~%")
   (format t "  --tag <tag>           Version tag for add-overlay (default: from .asd or latest)~%")
   (format t "  --version <ver>       Force the package version for publish~%")
@@ -495,7 +497,8 @@ exec ros +Q -- $0 "$@"
                (ros:quit 1))
              (dolist (ref cmd-args)
                (cmd-install ref :registry-url registry-url :namespace namespace
-                                :dependencies (not (getf opts :no-deps)))))
+                                :dependencies (not (getf opts :no-deps))
+                                :lisp (getf opts :lisp))))
 
             ((string-equal command "update")
              (cmd-update :registry-url registry-url :namespace namespace))
@@ -539,7 +542,8 @@ exec ros +Q -- $0 "$@"
                        :system (command-system cmd-args (getf opts :system))
                        :overlay (overlay-opt opts)
                        :locked (getf opts :locked)
-                       :lock (not (getf opts :no-lock))))
+                       :lock (not (getf opts :no-lock))
+                       :lisp (getf opts :lisp)))
 
             ((string-equal command "test")
              (cmd-test :directory (uiop:getcwd) :system (command-system cmd-args (getf opts :system))

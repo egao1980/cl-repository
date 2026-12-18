@@ -16,10 +16,11 @@
   (:import-from :cl-repository-client/version-utils #:version< #:select-preferred-version)
   (:import-from :cl-repository-client/lockfile
                 #:lockfile-path #:read-lockfile #:write-lockfile #:read-lockfile-inputs
-                #:lockfile-entry-system #:lockfile-entry-version)
+                #:read-lockfile-lisps
+                #:lockfile-entry-system #:lockfile-entry-version #:lockfile-entry-lisps)
   (:import-from :cl-repository-client/sync-lock
                 #:lockfile-not-current #:lockfile-stale-reason #:closure-lock-entries
-                #:project-inputs
+                #:project-inputs #:closure-packages #:closure-client-packages
                 #:lockfile-closure-gap #:lockfile-policy-gap #:lockfile-reproduction-gap
                 #:install-lockfile-entries #:lockfile-tag-moved
                 #:closure-line-conflicts #:line-conflict-package #:describe-line-conflict
@@ -29,6 +30,10 @@
                 #:client-tree-lock-entries #:settle-client-tree-drift
                 #:*client-tree-accept-writes-lock*
                 #:client-copies-over-replaced #:lockfile-entry-unavailable)
+  (:import-from :cl-repository-client/target-lisps
+                #:lisp-spec-family #:lisp-spec-version #:running-lisp-p #:running-lisp-family
+                #:*target-lisps* #:run-targets #:target-families #:command-roswell-lisp
+                #:make-target #:target-family #:target-features #:target-systems)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form
                 #:quiet-deps-form
@@ -858,6 +863,72 @@ install tree, since the project's .asd is read in this image."
             (add names unmet)))))
     (values closure missing)))
 
+;;; Lisps (#469). Feature-gated dependencies are resolved for the target
+;;; Lisps (*TARGET-LISPS*): the running Lisp and the one --lisp,
+;;; CL_REPOSITORY_LISP or `ros -L` names. A resolving sync adds the Lisps the
+;;; old lock was resolved for, so one cl-repo.lock holds the union. It
+;;; records them with their features, (:lisps (("sbcl" . features) ...)),
+;;; and each entry not every one of them needs gets :lisps ("ecl" ...). A
+;;; sync from the lock installs the entries of this run's Lisps only.
+
+(defun lockfile-lisps-gap (path)
+  "NIL when the lock at PATH was resolved for every Lisp of *TARGET-LISPS*.
+   Otherwise which it was not, a phrase. A lock with no Lisps record was
+   resolved for the running Lisp."
+  (let* ((recorded (read-lockfile-lisps path))
+         (families (if (listp recorded)
+                       (mapcar #'car recorded)
+                       (list (running-lisp-family))))
+         (missing (remove-if (lambda (family) (member family families :test #'string=))
+                             (target-families))))
+    (when missing
+      (format nil "it was resolved for ~{~a~^, ~}, not ~{~a~^, ~}" families missing))))
+
+(defun target-entries (entries)
+  "The ENTRIES one of *TARGET-LISPS* needs: those with no :lisps, and those
+   whose :lisps names one of them."
+  (let ((families (target-families)))
+    (remove-if-not (lambda (entry)
+                     (let ((lisps (lockfile-entry-lisps entry)))
+                       (or (null lisps)
+                           (some (lambda (family) (member family lisps :test #'string=))
+                                 families))))
+                   entries)))
+
+(defun lock-targets (dir targets)
+  "TARGETS, and the Lisps DIR's cl-repo.lock was resolved for that are not
+   among them, with the features it recorded: what a resolving sync
+   resolves for, so a sync for one Lisp keeps what the lock holds for the
+   others."
+  (let ((recorded (and *use-lockfile* (read-lockfile-lisps (lockfile-path dir)))))
+    (append targets
+            (and (listp recorded)
+                 (remove-if (lambda (lisp) (member (car lisp) targets :key #'car :test #'string=))
+                            recorded)))))
+
+(defun closure-package-names (dir system)
+  "The packages the closure of the project in DIR (SYSTEM only, when given)
+   loads, for *TARGET-LISPS*: install tree and client tree."
+  (let ((names (project-closure dir system)))
+    (append (mapcar #'car (closure-packages names))
+            (mapcar #'car (closure-client-packages names)))))
+
+(defun mark-entry-lisps (entries dir system targets)
+  "Set the :lisps of each of ENTRIES to the families of TARGETS whose own
+   closure holds its package; NIL when all of them do. → ENTRIES."
+  (when (rest targets)
+    (let ((held (loop for target in targets
+                      collect (cons (car target)
+                                    (let ((*target-lisps* (list target)))
+                                      (closure-package-names dir system))))))
+      (dolist (entry entries)
+        (let ((lisps (loop for (family . packages) in held
+                           when (member (lockfile-entry-system entry) packages :test #'string=)
+                             collect family)))
+          (setf (lockfile-entry-lisps entry)
+                (if (or (null lisps) (= (length lisps) (length targets))) nil lisps))))))
+  entries)
+
 (defun sync-from-lockfile (dir system &key strict)
   "Install the project in DIR from its cl-repo.lock when the lock is current:
    its inputs record matches the content of the project's .asd files, qlfile,
@@ -891,6 +962,9 @@ install tree, since the project's .asd is read in this image."
           (setf reason (format nil "it cannot be read (~a)" e)))))
     (unless reason
       (setf reason (lockfile-policy-gap entries)))
+    (unless reason
+      ;; resolved for other Lisps than this run's (#469)
+      (setf reason (lockfile-lisps-gap path)))
     ;; an entry that records no registry or digest and is not installed here
     ;; came from a local-only install: resolve rather than pull a tag no
     ;; registry has (#163)
@@ -901,7 +975,7 @@ install tree, since the project's .asd is read in this image."
       ;; longer serves: the lock cannot be installed as written (#222)
       (handler-case (when (install-lockfile-entries
                            ;; a :client-tree entry the client's own tree serves (#172)
-                           (remove-if #'client-tree-entry-satisfied-p entries))
+                           (remove-if #'client-tree-entry-satisfied-p (target-entries entries)))
                       (register-project dir))
         (lockfile-tag-moved (e)
           (setf reason (princ-to-string e)))))
@@ -924,7 +998,7 @@ install tree, since the project's .asd is read in this image."
     (cond ((null reason)
            (msg "~&; cl-repo: dependencies from cl-repo.lock (~d package~:p)~%" (length entries))
            (when (and (or rewrite (and unrecorded (not strict))) (not *dry-run*))
-             (write-lockfile entries path (project-inputs dir))
+             (write-lockfile entries path (project-inputs dir) (read-lockfile-lisps path))
              (msg "~&; cl-repo: ~:[recorded the project's inputs in~;updated~] cl-repo.lock~%"
                   rewrite))
            t)
@@ -1098,7 +1172,9 @@ install tree, since the project's .asd is read in this image."
    loaded from, at the versions the registry resolves, which are the ones the
    test image and `cl-repo run` load. Digests come from INSTALLS (this sync's
    INSTALL-RESULTs) or the old lock where they can. With SYSTEM (a sync of one
-   system) the old entries outside its closure are kept. → the entries."
+   system) the old entries outside its closure are kept. Resolved for more
+   than one Lisp (*TARGET-LISPS*), the lock records them and the entries
+   only some of them need (MARK-ENTRY-LISPS, #469). → the entries."
   (let* ((path (lockfile-path dir))
          (previous (and (probe-file path) (ignore-errors (read-lockfile path))))
          (entries (closure-lock-entries (project-closure dir system)
@@ -1109,22 +1185,35 @@ install tree, since the project's .asd is read in this image."
                       :key #'lockfile-entry-system :test #'string=)
           (push old entries)))
       (setf entries (sort entries #'string< :key #'lockfile-entry-system)))
-    (write-lockfile entries path (project-inputs dir))
+    (write-lockfile (mark-entry-lisps entries dir system *target-lisps*) path (project-inputs dir)
+                    (if (rest *target-lisps*)
+                        ;; keywords only: another image need not have a feature's package
+                        ;; (cffi-features:darwin)
+                        (mapcar (lambda (target)
+                                  (make-target (target-family target)
+                                               (remove-if-not #'keywordp (target-features target))
+                                               (target-systems target)))
+                                *target-lisps*)
+                        :none))
     (setf cl-repository-client/asdf-integration:*locked-versions*
           (mapcar (lambda (e) (cons (lockfile-entry-system e) (lockfile-entry-version e)))
                   entries))
     (msg "~&; cl-repo: wrote cl-repo.lock (~d package~:p)~%" (length entries))
     entries))
 
-(defun cmd-sync (&key (directory (uiop:getcwd)) system overlay locked (lock t))
+(defun cmd-sync (&key (directory (uiop:getcwd)) system overlay locked (lock t) lisp)
   "Install what the .asd and qlfile ask for.
    Without SYSTEM, every system the project's top-level .asd files define:
    each primary system, with its secondary systems (\"foo/agent\") as local
    roots whose dependencies are walked too. SYSTEM limits the walk to it.
    OVERLAY names an opt-in overlay such as cuda, installed on top of the automatic stack.
+   LISP (--lisp), else CL_REPOSITORY_LISP: a Roswell Lisp the project also
+   runs on; (:feature EXPR DEP) dependencies are resolved for it and the
+   running Lisp (RUN-TARGETS, #469).
    cl-repo.lock: when it is current (SYNC-FROM-LOCKFILE), the dependencies
    are installed from it, with no resolution and no tag listing. Otherwise
-   they are resolved and the closure is written to it (WRITE-PROJECT-LOCK).
+   they are resolved and the closure is written to it (WRITE-PROJECT-LOCK),
+   for these Lisps and the ones the old lock was resolved for (LOCK-TARGETS).
    LOCKED T (--locked) installs from the lock and signals LOCKFILE-NOT-CURRENT
    rather than resolve. LOCKED :RESTORE (`cl-repo restore`) installs every
    entry of the lock again, current or not (CMD-RESTORE).
@@ -1142,6 +1231,7 @@ install tree, since the project's .asd is read in this image."
                (not (project-directory-p dir)))
       (error 'not-a-project :directory dir))
     (let* ((outer (null *sync-stack*))
+           (run (if outer (run-targets (test-lisp-spec lisp)) *target-lisps*))
            (*use-lockfile* (and *use-lockfile* lock))
            (installs '())
            ;; the lock is written from the closure; no install adds to it
@@ -1166,28 +1256,31 @@ install tree, since the project's .asd is read in this image."
           (register-project dir)
           (clear-project-systems dir)
           (cond
-           ((eq locked :restore)
-            (cmd-restore :registry-url *default-registry* :namespace *default-namespace*))
-           ((and outer *use-lockfile* (sync-from-lockfile dir system :strict locked)))
-           (t
-            ;; stale trees of the closure first, so a system an old image
-            ;; carried counts as missing (#295); then the trees the walk
-            ;; reached that were not installed now
-            (let ((checked (make-hash-table :test 'equal)))
-              (unless *dry-run*
-                (refresh-project-trees dir system :checked checked :qlfile nil))
-              (sync-resolving dir system)
-              (unless *dry-run*
-                (when (refresh-project-trees dir system :installs installs :checked checked)
-                  (sync-resolving dir system))))
-            (unless *dry-run*
-              (settle-package-lines dir system)
-              (when outer
-                (when *use-lockfile*
-                  (settle-resolved-client-tree dir system))
-                (isolate-client-dependents dir system)))
-            (when (and outer *use-lockfile* (not *dry-run*))
-              (write-project-lock dir system installs)))))))))
+            ((eq locked :restore)
+             (cmd-restore :registry-url *default-registry* :namespace *default-namespace*))
+            ((and outer *use-lockfile*
+                  (let ((*target-lisps* run))
+                    (sync-from-lockfile dir system :strict locked))))
+            (t
+             (let ((*target-lisps* (if outer (lock-targets dir run) run)))
+               ;; stale trees of the closure first, so a system an old image
+               ;; carried counts as missing (#295); then the trees the walk
+               ;; reached that were not installed now
+               (let ((checked (make-hash-table :test 'equal)))
+                 (unless *dry-run*
+                   (refresh-project-trees dir system :checked checked :qlfile nil))
+                 (sync-resolving dir system)
+                 (unless *dry-run*
+                   (when (refresh-project-trees dir system :installs installs :checked checked)
+                     (sync-resolving dir system))))
+               (unless *dry-run*
+                 (settle-package-lines dir system)
+                 (when outer
+                   (when *use-lockfile*
+                     (settle-resolved-client-tree dir system))
+                   (isolate-client-dependents dir system)))
+               (when (and outer *use-lockfile* (not *dry-run*))
+                 (write-project-lock dir system installs))))))))))
 
 (defun project-directory-p (directory)
   "True when DIRECTORY holds a project: a top-level .asd file or a qlfile."
@@ -1387,29 +1480,6 @@ install tree, since the project's .asd is read in this image."
         ((and (stringp lisp) (plusp (length lisp))) lisp)
         (t (let ((env (uiop:getenv "CL_REPOSITORY_LISP")))
              (and env (plusp (length env)) env)))))
-
-(defun lisp-spec-family (spec)
-  "\"ccl-bin/1.14\" -> \"ccl\": the Roswell name without version or -bin."
-  (let ((name (string-downcase (subseq spec 0 (or (position #\/ spec) (length spec))))))
-    (if (uiop:string-suffix-p name "-bin")
-        (subseq name 0 (- (length name) 4))
-        name)))
-
-(defun lisp-spec-version (spec)
-  "\"ccl-bin/1.14\" -> \"1.14\"; NIL without a version."
-  (let ((slash (position #\/ spec)))
-    (and slash (< (1+ slash) (length spec)) (subseq spec (1+ slash)))))
-
-(defun running-lisp-p (spec)
-  "True when SPEC names the running Lisp: same implementation, and its
-   version (when SPEC has one) is in LISP-IMPLEMENTATION-VERSION."
-  (let* ((family (lisp-spec-family spec))
-         (type (or (cdr (assoc family '(("allegro" . :acl) ("cmucl" . :cmu)) :test #'string=))
-                   (intern (string-upcase family) :keyword)))
-         (version (lisp-spec-version spec)))
-    (and (eq type (uiop:implementation-type))
-         (or (null version) (search version (lisp-implementation-version)))
-         t)))
 
 (defun ros-test-image-command (spec)
   "Program and options that start the Roswell Lisp SPEC for the test image,
@@ -1770,7 +1840,7 @@ install tree, since the project's .asd is read in this image."
             ;; the suite runs in the fresh image, which loads the locked versions
             (with-loaded-systems-pinned (:except checkout :warn-shadowing nil)
               (cmd-sync :directory directory :system system :overlay overlay
-                        :locked locked :lock lock)))
+                        :locked locked :lock lock :lisp lisp)))
           ;; TEST-SETUP reads the project's .asd here: its :defsystem-depends-on
           ;; that this image runs stay the loaded copies (cffi 0.24.1.86 over
           ;; the client's 0.24.1: EXPORT name conflicts). The fresh image
@@ -1792,7 +1862,7 @@ install tree, since the project's .asd is read in this image."
         (with-loaded-systems-pinned (:except checkout)
           (when sync
             (cmd-sync :directory directory :system system :overlay overlay
-                      :locked locked :lock lock))
+                      :locked locked :lock lock :lisp lisp))
           (let ((name (prepare-test :directory directory :system system :synced sync)))
             (msg "~&; cl-repo: testing ~a in this image (~a ~a)~%" name
                  (lisp-implementation-type) (lisp-implementation-version))
@@ -1968,7 +2038,9 @@ install tree, since the project's .asd is read in this image."
   (when (null argv)
     (error "cl-repo: run requires a command"))
   (let ((*standard-output* *error-output*))
-    (cmd-sync :directory directory :system system :overlay overlay))
+    (cmd-sync :directory directory :system system :overlay overlay
+              ;; `ros -L ecl/26.5.5 ...` runs the project on ECL (#469)
+              :lisp (command-roswell-lisp argv)))
   (drop-own-sbcl-home)
   (let* ((form (run-startup-form directory))
          (args (lisp-startup (first argv) form (rest argv)))

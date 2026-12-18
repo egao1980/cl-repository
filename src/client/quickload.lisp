@@ -14,6 +14,7 @@
   (:import-from :cl-oci/annotations #:+ann-version+ #:+cl-alias-for+)
   (:import-from :cl-oci/serialization #:from-json)
   (:import-from :cl-oci/config #:cl-system-config)
+  (:import-from :cl-repository-client/target-lisps #:dependency-feature-p)
   (:import-from :cl-repository-client/installer #:install-system #:install-result
                 #:install-result-path #:install-result-name #:install-result-version
                 #:install-result-index-digest #:install-result-source-digest
@@ -423,7 +424,7 @@
     ((and (consp dep) (eq (first dep) :version) (>= (length dep) 2))
      (asdf-dep-name (second dep)))
     ((and (consp dep) (eq (first dep) :feature) (>= (length dep) 3))
-     (when (uiop:featurep (second dep))
+     (when (dependency-feature-p (second dep))
        (asdf-dep-name (third dep))))
     ((and (consp dep) (eq (first dep) :require))
      nil)

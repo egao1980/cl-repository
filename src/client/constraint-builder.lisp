@@ -19,7 +19,8 @@
   (:import-from :cl-oci/descriptor #:descriptor-digest)
   (:import-from :cl-oci/digest #:format-digest #:compute-digest)
   (:import-from :cl-oci/config #:cl-system-config #:config-system-name #:config-version
-                #:config-depends-on #:config-provides #:active-dependencies)
+                #:config-depends-on #:config-provides)
+  (:import-from :cl-repository-client/target-lisps #:target-dependencies)
   (:import-from :cl-oci/system-names #:oci-package-name #:asdf-primary-system-name)
   (:import-from :cl-oci/serialization #:from-json)
   (:import-from :babel #:octets-to-string)
@@ -118,9 +119,9 @@
   (etypecase dep (string nil) (cons (cdr dep))))
 
 (defun config-deps (config)
-  "CONFIG's dependencies for this Lisp: (:feature EXPR DEP) only where EXPR
-   holds, without the gate (#406)."
-  (active-dependencies (config-depends-on config)))
+  "CONFIG's dependencies for the target Lisps: (:feature EXPR DEP) only where
+   EXPR holds on one of them (*TARGET-LISPS*, #469), without the gate (#406)."
+  (target-dependencies (config-depends-on config)))
 
 (defun pkg-var (name version)
   "Create SAT variable name for a package-version pair."

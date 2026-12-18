@@ -5,6 +5,7 @@
   (:import-from :cl-oci-client/pin #:pinned-system-p #:asd-defsystem-form)
   (:import-from :cl-repository-client/asdf-integration #:registry-search)
   (:import-from :cl-repository-client/installer #:installed-package)
+  (:import-from :cl-repository-client/target-lisps #:dependency-feature-p)
   (:export #:asdf-dep-spec
            #:system-direct-dep-specs
            #:quicklisp-source-p
@@ -27,7 +28,7 @@
     ((and (consp dep) (eq (first dep) :version) (>= (length dep) 3))
      (values (asdf-dep-spec (second dep)) (princ-to-string (third dep))))
     ((and (consp dep) (eq (first dep) :feature) (>= (length dep) 3))
-     (if (uiop:featurep (second dep))
+     (if (dependency-feature-p (second dep))
          (asdf-dep-spec (third dep))
          (values nil nil)))
     ((and (consp dep) (eq (first dep) :require))
