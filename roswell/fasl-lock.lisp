@@ -440,12 +440,18 @@
           (setf (gethash system *dependency-checks*) (cons session switched))
           switched))))
 
+(defun not-done-stamp ()
+  "The stamp of an action that is not done, as this ASDF reads it: NIL from
+   ASDF 3.3 on; T before (ECL ships 3.1), where NIL means done long ago and
+   the compile drops out of the plan (cl-repository#461)."
+  (if (asdf:version-satisfies (asdf:asdf-version) "3.3") nil t))
+
 (defmethod asdf/action:compute-action-stamp :around (plan (o asdf:compile-op) (c asdf:cl-source-file) &key just-done)
   "A file of a system whose dependencies switched install
    (DEPENDENCIES-SWITCHED-P) is not done: it compiles again."
   (declare (ignore plan))
   (if (and (not just-done) (dependencies-switched-p (asdf:component-system c)))
-      (values nil nil)
+      (values (not-done-stamp) nil)
       (call-next-method)))
 
 (defmethod asdf:perform :after ((o asdf:load-op) (s asdf:system))
