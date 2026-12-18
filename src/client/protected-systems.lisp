@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/protected-systems
   (:use :cl)
+  (:import-from :cl-repository-client/target-lisps #:target-builtin-system-p)
   (:export #:*protected-system-prefixes*
            #:*protect-loaded-systems*
            #:*loaded-systems-snapshot*
@@ -55,7 +56,8 @@
   #-sbcl nil)
 
 (defun implementation-system-p (system-name)
-  "True when SYSTEM-NAME ships with this Lisp or with ASDF.
+  "True when SYSTEM-NAME ships with this Lisp or with ASDF, or with a
+   target Lisp of the run (TARGET-BUILTIN-SYSTEM-P: miser-ffi on Miser).
    uiop and asdf are the host ASDF. On SBCL, contrib/*.asd (sb-posix,
    sb-rotate-byte, and the other contribs) are the implementation.
    A third-party name that merely starts with sb- is not included unless
@@ -68,7 +70,8 @@
                    (probe-file (merge-pathnames
                                 (format nil "contrib/~a/~a.asd" name name)
                                 home)))
-               t)))))
+               t))
+        (and (target-builtin-system-p name) t))))
 
 (defun system-protected-p (system-name)
   "Return T when SYSTEM-NAME should not be updated/reinstalled.

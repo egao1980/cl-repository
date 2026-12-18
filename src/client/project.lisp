@@ -31,8 +31,9 @@
                 #:*client-tree-accept-writes-lock*
                 #:client-copies-over-replaced #:lockfile-entry-unavailable)
   (:import-from :cl-repository-client/target-lisps
-                #:lisp-spec-family #:running-lisp-p #:running-lisp-family
-                #:*target-lisps* #:run-targets #:target-families #:command-roswell-lisp)
+                #:lisp-spec-family #:lisp-spec-version #:running-lisp-p #:running-lisp-family
+                #:*target-lisps* #:run-targets #:target-families #:command-roswell-lisp
+                #:make-target #:target-family #:target-features #:target-systems)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form
                 #:quiet-deps-form
@@ -1186,10 +1187,12 @@ install tree, since the project's .asd is read in this image."
       (setf entries (sort entries #'string< :key #'lockfile-entry-system)))
     (write-lockfile (mark-entry-lisps entries dir system *target-lisps*) path (project-inputs dir)
                     (if (rest *target-lisps*)
-                        ;; keywords only: another image need not have a
-                        ;; feature's package (cffi-features:darwin)
-                        (mapcar (lambda (lisp)
-                                  (cons (car lisp) (remove-if-not #'keywordp (cdr lisp))))
+                        ;; keywords only: another image need not have a feature's package
+                        ;; (cffi-features:darwin)
+                        (mapcar (lambda (target)
+                                  (make-target (target-family target)
+                                               (remove-if-not #'keywordp (target-features target))
+                                               (target-systems target)))
                                 *target-lisps*)
                         :none))
     (setf cl-repository-client/asdf-integration:*locked-versions*

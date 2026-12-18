@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/lockfile
   (:use :cl)
+  (:import-from :cl-repository-client/target-lisps #:target-record-p)
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:read-sexp-file)
   (:export #:lockfile-entry
            #:lockfile-entry-system
@@ -109,20 +110,17 @@
         record
         :none)))
 
-;;; The Lisps record (#469): a form (:lisps (("sbcl" . features) ("ecl"
-;;; . features) ...)) after the inputs, the Lisp families the lock was
-;;; resolved for and the *FEATURES* each had then. A lock with none was
-;;; resolved for the Lisp the client ran on.
+;;; The Lisps record (#469): a form (:lisps (("sbcl" :features F :systems S)
+;;; ("ecl" :features F :systems S) ...)) after the inputs: the Lisp families
+;;; the lock was resolved for, the *FEATURES* each had then, and the systems
+;;; each ships (none for the Lisp the client ran on: it knows its own). A
+;;; lock with none was resolved for the Lisp the client ran on.
 
 (defun read-lockfile-lisps (&optional (path (lockfile-path)))
-  "The Lisps record of the lockfile at PATH: ((family . features) ...), or
-   :NONE when the lock has none."
+  "The Lisps record of the lockfile at PATH: targets (family :features F
+   :systems S), or :NONE when the lock has none."
   (let ((record (read-lockfile-record path :lisps)))
-    (if (and (listp record)
-             (every (lambda (lisp)
-                      (and (consp lisp) (stringp (car lisp))
-                           (listp (cdr lisp)) (every #'keywordp (cdr lisp))))
-                    record))
+    (if (and (listp record) (every #'target-record-p record))
         record
         :none)))
 
