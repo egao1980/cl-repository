@@ -1553,7 +1553,7 @@
                                 ,(cl-repository-client/asdf-integration:fasl-lock-form)))))
                       (format nil "(asdf:initialize-source-registry '(:source-registry (:directory ~s) (:directory ~s) :ignore-inherited-configuration))"
                               (namestring dep) (namestring user))
-                      (format nil "(progn (asdf:load-system ~s) (format t \"~~&CLREPO-431 ~~a~~%\" (let ((s (find-symbol \"USER-VALUE\" \"C431-USER\"))) (and s (funcall s)))) (finish-output) (uiop:quit 0))"
+                      (format nil "(progn (asdf:load-system ~s) (format t \"~~&CLREPO-431 ~~a~~%\" (let ((s (and (find-package \"C431-USER\") (find-symbol \"USER-VALUE\" \"C431-USER\")))) (and s (funcall s)))) (finish-output) (uiop:quit 0))"
                               load)))
          (out (uiop:run-program
                (append (list "env" (format nil "XDG_CACHE_HOME=~a" (uiop:native-namestring cache))
@@ -1573,7 +1573,7 @@
    install again, whose fasls are older than c431-user's, ASDF compared
    timestamps and kept c431-user's stale fasl. A switch of install now
    recompiles the dependency, so its dependents follow."
-  (dolist (impl '("sbcl-bin" "ccl-bin"))
+  (dolist (impl '("sbcl-bin" "ccl-bin" "ecl"))
     (if (not (%ros-has-impl-p impl))
         (skip (format nil "ros -L ~a: not installed" impl))
         (let* ((tmp (%scratch-dir "431"))
@@ -1624,6 +1624,36 @@
                      (ok (= 4 (length before)) (format nil "~a: two fasls per store" impl))
                      (ok (equal before (%fasl-stamps cache))
                          (format nil "~a: the second round compiles nothing" impl)))))
+            (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore))))))
+
+#-windows
+(deftest issue-461-a-switch-compiles-changed-and-new-files
+  "cl-repository#461: after a switch of install (#431), ECL's ASDF (3.1)
+   read the NIL stamp the switch check returned as done long ago: no file
+   of the system compiled. A changed file loaded its stale fasl, a new file
+   failed with `Cannot open …fas` (the dependency compiled once before, as
+   in a restored CI cache). Each Lisp now compiles both."
+  (dolist (impl '("sbcl-bin" "ccl-bin" "ecl"))
+    (if (not (%ros-has-impl-p impl))
+        (skip (format nil "ros -L ~a: not installed" impl))
+        (let* ((tmp (%scratch-dir "461"))
+               (cache (merge-pathnames "cache/" tmp)))
+          (unwind-protect
+               (destructuring-bind (new old user) (%switch-store (merge-pathnames "systems/" tmp))
+                 (%switch-run impl cache new user "c431-dep")
+                 (sleep 2)
+                 (ok (equal "CLREPO-431 1" (%switch-run impl cache old user "c431-user"))
+                     (format nil "~a: compiled against the old copy" impl))
+                 (sleep 2)
+                 (%write-file (merge-pathnames "c431-user.asd" user)
+                              "(defsystem \"c431-user\" :depends-on (\"c431-dep\") :serial t :components ((:file \"user\") (:file \"extra\")))")
+                 (%write-file (merge-pathnames "user.lisp" user)
+                              "(defpackage :c431-user (:use :cl)) (in-package :c431-user) (defun user-value () (list (c431-dep:dep-value) :changed (extra)))")
+                 (%write-file (merge-pathnames "extra.lisp" user)
+                              "(in-package :c431-user) (defun extra () :new)")
+                 (let ((line (%switch-run impl cache new user "c431-user")))
+                   (ok (equal "CLREPO-431 (2 CHANGED NEW)" line)
+                       (format nil "~a: the changed and the new file compiled (~a)" impl line))))
             (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore))))))
 
 (deftest issue-413-the-debugger-follows-cl-repo-debugger-and-stdin
