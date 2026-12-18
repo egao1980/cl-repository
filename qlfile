@@ -44,6 +44,14 @@ github egao1980/cl-stack-ssl
 # cl-stack async HTTP: the client's default backend (http-backend-async on
 # event-backend-libuv). setup-client seeds these and pulls the libuv overlay.
 github egao1980/http-backend-async
+# http-backend-async 0.7.0 depends on sysinfo-protocol and a backend per OS (#467);
+# fast-http is named here because qlot cannot read http-backend-dexador.asd's
+# dependency list, and the async backend's is no longer enough on its own
+ql fast-http
+github egao1980/sysinfo-protocol
+github egao1980/sysinfo-backend-linux
+github egao1980/sysinfo-backend-darwin
+github egao1980/sysinfo-backend-windows
 github egao1980/event-backend-libuv
 github egao1980/event-protocol
 github egao1980/ws-protocol
