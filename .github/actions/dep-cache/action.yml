@@ -127,6 +127,31 @@ runs:
         key: ${{ steps.key.outputs.key }}
         restore-keys: ${{ steps.key.outputs.restore-keys }}
 
+    # The checkout's own fasls stay out of the cache (cl-repository#461):
+    # they are only worth anything next to the exact sources they came from,
+    # and a restored cache pairs them with another commit's checkout. Dropped
+    # after a restore (caches saved before this step have them) and before a
+    # save. Its .cl-repository/ (a project-local store) is kept.
+    - name: Drop the checkout's own fasls
+      if: >-
+        inputs.enabled == 'true' &&
+        ((inputs.mode == 'restore' && steps.cache.outputs.cache-matched-key != '') ||
+         (inputs.mode == 'save' && inputs.key != '' && inputs.cache-hit != 'true'))
+      shell: bash
+      env:
+        FASL: ${{ inputs.mode == 'save' && inputs.fasl || steps.key.outputs.fasl }}
+      run: |
+        set -euo pipefail
+        [[ -n "${FASL}" && -d "${FASL}" ]] || exit 0
+        # D:\a\r\r -> /a/r/r: ASDF's translation keeps the path below the drive.
+        own="${GITHUB_WORKSPACE//\\//}"; own="${own#[A-Za-z]:}"; own="${own%/}"
+        [[ -n "${own}" ]] || exit 0
+        find "${FASL}" -mindepth 2 -type d -path "*${own}" -prune -print \
+          | while IFS= read -r dir; do
+              echo "dep cache: dropping the checkout's fasls in ${dir}"
+              find "${dir}" -mindepth 1 -maxdepth 1 ! -name .cl-repository -exec rm -rf {} +
+            done
+
     - name: Save dependency cache
       if: inputs.enabled == 'true' && inputs.mode == 'save' && inputs.key != '' && inputs.cache-hit != 'true'
       uses: actions/cache/save@v5
