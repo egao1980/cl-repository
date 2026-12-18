@@ -110,6 +110,40 @@
                                                           (uiop:temporary-directory))))
         "no lock: no record")))
 
+(deftest issue-469-lockfile-lisps-record
+  "cl-repository#469: the Lisps a lock was resolved for, with their features,
+   are a record after the inputs; an entry only some of them need names
+   them. Both round-trip, the entries stay readable as before, and
+   ADD-LOCKFILE-ENTRY keeps the record."
+  (let ((path (merge-pathnames "cl-repo-lisps-test.lock" (uiop:temporary-directory)))
+        (inputs '(("foo.asd" "sha256:aaa")))
+        (lisps '(("sbcl" :sbcl :unix) ("ecl" :ecl :unix)))
+        (entry (make-instance 'lockfile-entry :system "cl-unicode" :version "0.3.2"
+                                              :index-digest "sha256:idx" :registry "ghcr.io"
+                                              :lisps '("ecl"))))
+    (unwind-protect
+         (progn
+           (write-lockfile (list entry) path inputs)
+           (ok (eq :none (cl-repository-client/lockfile:read-lockfile-lisps path))
+               "no record written")
+           (write-lockfile (list entry) path inputs lisps)
+           (ok (equal lisps (cl-repository-client/lockfile:read-lockfile-lisps path))
+               "the record round-trips")
+           (ok (equal inputs (read-lockfile-inputs path)) "the inputs record still reads")
+           (ok (equal '("ecl") (cl-repository-client/lockfile:lockfile-entry-lisps
+                                (first (read-lockfile path))))
+               "the entry's :lisps round-trips")
+           (add-lockfile-entry (make-instance 'lockfile-entry :system "cffi" :version "0.24.1"
+                                                              :index-digest "sha256:c"
+                                                              :registry "ghcr.io")
+                               path)
+           (ok (equal lisps (cl-repository-client/lockfile:read-lockfile-lisps path))
+               "ADD-LOCKFILE-ENTRY keeps it")
+           (ok (null (cl-repository-client/lockfile:lockfile-entry-lisps
+                      (second (read-lockfile path))))
+               "an entry every Lisp needs has none"))
+      (when (probe-file path) (delete-file path)))))
+
 (deftest lockfile-read-missing
   (testing "Reading a non-existent lockfile returns NIL"
     (ok (null (read-lockfile (merge-pathnames "does-not-exist.lock" (uiop:temporary-directory)))))))

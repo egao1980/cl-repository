@@ -2045,3 +2045,221 @@
             (ok (null error) (format nil "the sync passes: ~a" error))))
         (ok (equal '(("cl-repo-lk-u" . "1.0")) (closure-client-packages '("cl-repo-lk-u")))
             "lk-u still loads from the client's tree")))))
+
+;;; Feature-gated dependencies for another Lisp (#469). The project needs
+;;; lk-e on a Lisp with :cl-repo-fakelisp ("fakelisp/1.0", whose features
+;;; the stub reports) and lk-s elsewhere, the running Lisp included.
+
+(defvar *feature-asks* 0)
+
+(defparameter *gated-deps*
+  '("cl-repo-lk-a"
+    (:feature :cl-repo-fakelisp "cl-repo-lk-e")
+    (:feature (:not :cl-repo-fakelisp) "cl-repo-lk-s")))
+
+(defun fake-lisp-features (spec)
+  (incf *feature-asks*)
+  (if (string= (cl-repository-client/target-lisps:lisp-spec-family spec) "fakelisp")
+      '(:cl-repo-fakelisp :common-lisp)
+      (error 'cl-repository-client/target-lisps:lisp-features-unavailable
+             :lisp spec :reason "no such Lisp in the test")))
+
+(defun call-with-fake-lisp (dir thunk)
+  (let ((*spec* (append *spec* '(("cl-repo-lk-s" ("1.0")) ("cl-repo-lk-e" ("1.0")))))
+        (*fake-systems* (append *fake-systems* '("cl-repo-lk-s" "cl-repo-lk-e")))
+        (*feature-asks* 0)
+        (cl-repository-client/target-lisps:*lisp-features-function* #'fake-lisp-features)
+        (cl-repository-client/target-lisps:*lisp-features-directory*
+          (merge-pathnames "lisp-features/" (uiop:pathname-parent-directory-pathname dir))))
+    (cl-repository-client/target-lisps:clear-lisp-features-cache)
+    (unwind-protect
+         (progn (write-asd dir *gated-deps*)
+           (funcall thunk))
+      (forget-systems)
+      (cl-repository-client/target-lisps:clear-lisp-features-cache))))
+
+(defmacro with-fake-lisp ((dir) &body body)
+  `(with-fake-registry (,dir)
+     (call-with-fake-lisp ,dir (lambda () ,@body))))
+
+(defun lock-lisps (dir system)
+  (let ((entry (lock-entry-of dir system)))
+    (and entry (cl-repository-client/lockfile:lockfile-entry-lisps entry))))
+
+(defun recorded-lisps (dir)
+  (let ((record (cl-repository-client/lockfile:read-lockfile-lisps
+                 (merge-pathnames "cl-repo.lock" dir))))
+    (if (listp record) (mapcar #'car record) record)))
+
+(defun installed-p (calls name)
+  (and (assoc name (calls-installs calls) :test #'string=) t))
+
+(deftest issue-469-a-sync-for-the-running-lisp-is-unchanged
+  "No --lisp: only the running Lisp's gated dependency, and a lock with no
+   Lisps record and no :lisps entries, as before."
+  (with-fake-lisp (dir)
+    (let ((calls (sync dir :lisp :local)))
+      (ok (installed-p calls "cl-repo-lk-s") "lk-s installed")
+      (ng (installed-p calls "cl-repo-lk-e") "lk-e not")
+      (ok (equal '("cl-repo-lk-a" "cl-repo-lk-b" "cl-repo-lk-s") (mapcar #'first (lock-of dir)))
+          (format nil "lock: ~s" (lock-of dir)))
+      (ok (eq :none (recorded-lisps dir)) "no Lisps record")
+      (ok (notany (lambda (s) (lock-lisps dir s)) '("cl-repo-lk-a" "cl-repo-lk-s"))
+          "no :lisps entries")
+      (ok (zerop *feature-asks*) "no Lisp asked"))))
+
+(deftest issue-469-a-sync-for-another-lisp-locks-what-its-features-select
+  "--lisp fakelisp/1.0: the union of both Lisps' dependencies, each gated
+   one marked with the Lisp that needs it; the lock is then current for
+   either Lisp."
+  (with-fake-lisp (dir)
+    (let ((calls (sync dir :lisp "fakelisp/1.0"))
+          (running (cl-repository-client/target-lisps:running-lisp-family)))
+      (ok (installed-p calls "cl-repo-lk-e") "lk-e installed for fakelisp")
+      (ok (installed-p calls "cl-repo-lk-s") "lk-s installed for the running Lisp")
+      (ok (equal '("cl-repo-lk-a" "cl-repo-lk-b" "cl-repo-lk-e" "cl-repo-lk-s")
+                 (mapcar #'first (lock-of dir)))
+          (format nil "lock: ~s" (lock-of dir)))
+      (ok (equal '("fakelisp") (lock-lisps dir "cl-repo-lk-e")) "lk-e is fakelisp's")
+      (ok (equal (list running) (lock-lisps dir "cl-repo-lk-s")) "lk-s the running Lisp's")
+      (ok (null (lock-lisps dir "cl-repo-lk-a")) "lk-a both")
+      (ok (equal (list running "fakelisp") (recorded-lisps dir)) "both recorded")
+      (ok (= 1 *feature-asks*) "fakelisp asked once")
+      (ok (quiet-p (sync dir :lisp :local)) "current for the running Lisp")
+      (ok (quiet-p (sync dir :lisp "fakelisp/1.0" :locked t)) "and for fakelisp"))))
+
+(deftest issue-469-a-lock-resolved-without-the-target-lisp-is-not-current
+  "A lock resolved for the running Lisp alone is not current for --lisp
+   fakelisp: --locked says so; a plain sync resolves and adds lk-e."
+  (with-fake-lisp (dir)
+    (sync dir :lisp :local)
+    (let ((e (handler-case (progn (sync dir :lisp "fakelisp/1.0" :locked t) nil)
+               (lockfile-not-current (e) e))))
+      (ok e "--locked fails")
+      (ok (and e (search "not fakelisp" (princ-to-string e)))
+          (format nil "and says why: ~a" e)))
+    (let ((calls (sync dir :lisp "fakelisp/1.0")))
+      (ok (resolved-p calls) "resolved")
+      (ok (installed-p calls "cl-repo-lk-e") "lk-e installed")
+      (ok (lock-entry-of dir "cl-repo-lk-e") "and locked"))))
+
+(deftest issue-469-a-resolving-sync-keeps-the-lisps-the-lock-was-resolved-for
+  "The .asd changes after a fakelisp sync; a sync for the running Lisp
+   resolves again for both, from the features the lock recorded, without
+   asking fakelisp."
+  (with-fake-lisp (dir)
+    (sync dir :lisp "fakelisp/1.0")
+    (write-asd dir (reverse *gated-deps*))
+    (cl-repository-client/target-lisps:clear-lisp-features-cache)
+    (setf *feature-asks* 0)
+    (progn
+      (ok (lockfile-stale-reason dir) "the lock is stale")
+      (sync dir :lisp :local)
+      (ok (null (lockfile-stale-reason dir)) "and written again"))
+    (ok (equal '("fakelisp") (lock-lisps dir "cl-repo-lk-e")) "lk-e still locked for fakelisp")
+    (ok (member "fakelisp" (recorded-lisps dir) :test #'string=) "fakelisp still recorded")
+    (ok (zerop *feature-asks*) "from the lock's record")))
+
+(deftest issue-469-a-sync-from-the-lock-installs-this-runs-lisps-only
+  "On a machine without the installs, a sync for the running Lisp from a
+   lock for both installs lk-s and not lk-e; a fakelisp sync installs lk-e
+   from the lock, resolving nothing."
+  (with-fake-lisp (dir)
+    (sync dir :lisp "fakelisp/1.0")
+    (dolist (name '("cl-repo-lk-e" "cl-repo-lk-s"))
+      (uiop:delete-directory-tree
+       (uiop:pathname-parent-directory-pathname (system-install-path name "1.0"))
+       :validate t :if-does-not-exist :ignore))
+    (let ((calls (sync dir :lisp :local)))
+      (ok (not (resolved-p calls)) "from the lock")
+      (ok (installed-p calls "cl-repo-lk-s") "lk-s installed")
+      (ng (installed-p calls "cl-repo-lk-e") "lk-e not"))
+    (let ((calls (sync dir :lisp "fakelisp/1.0")))
+      (ok (not (resolved-p calls)) "from the lock")
+      (ok (installed-p calls "cl-repo-lk-e") "lk-e installed"))))
+
+(deftest issue-469-test-with-lisp-syncs-for-that-lisp
+  "`cl-repo test --lisp fakelisp/1.0`: the sync before the suite installs
+   and locks fakelisp's dependencies. The test image is not started."
+  (with-fake-lisp (dir)
+    (setf *calls* (make-calls))
+    (forget-systems)
+    (let ((started '()))
+      (with-stubs ((cl-repository-client/project::run-test-image
+                    (lambda (command &rest args)
+                      (declare (ignore args))
+                      (push command started)
+                      t)))
+        (let ((cl-repository-client/project:*test-in-subprocess* t))
+          (cmd-test :directory dir :lisp "fakelisp/1.0")))
+      (ok (equal '("ros" "-L" "fakelisp/1.0") (subseq (first started) 0 3))
+          (format nil "the image starts on fakelisp: ~s" started)))
+    (ok (installed-p *calls* "cl-repo-lk-e") "lk-e installed")
+    (ok (equal '("fakelisp") (lock-lisps dir "cl-repo-lk-e")) "and locked for fakelisp")))
+
+(deftest issue-469-install-with-lisp-walks-that-lisps-dependencies
+  "`cl-repo install lk-g --lisp fakelisp/1.0`: lk-g's gated dependencies
+   for both Lisps; without --lisp, the running Lisp's only."
+  (with-fake-lisp (dir)
+    (let ((*spec* (append *spec* `(("cl-repo-lk-g" ("1.0" ,@(rest *gated-deps*))))))
+          (*fake-systems* (append *fake-systems* '("cl-repo-lk-g"))))
+      (setf *calls* (make-calls))
+      (cl-repository-client/commands:cmd-install "cl-repo-lk-g" :dependencies t)
+      (ok (installed-p *calls* "cl-repo-lk-s") "lk-s installed")
+      (ng (installed-p *calls* "cl-repo-lk-e") "lk-e not, without --lisp")
+      (forget-systems)
+      (asdf:clear-system "cl-repo-lk-g")
+      (setf *calls* (make-calls))
+      (cl-repository-client/commands:cmd-install "cl-repo-lk-g" :dependencies t
+                                                                :lisp "fakelisp/1.0")
+      (ok (installed-p *calls* "cl-repo-lk-e") "lk-e installed with --lisp")
+      (asdf:clear-system "cl-repo-lk-g"))))
+
+(deftest issue-469-target-lisps
+  "Gates hold when one target's features satisfy them; package configs
+   list the union; `ros -L` names the Lisp of `cl-repo run`; features are
+   asked once and kept per versioned Lisp; a Lisp that cannot be asked
+   signals, and USE-RUNNING-LISP resolves for the running Lisp."
+  (let ((cl-repository-client/target-lisps:*target-lisps*
+          '(("a" :x) ("b" :y))))
+    (ok (cl-repository-client/target-lisps:dependency-feature-p :y))
+    (ok (cl-repository-client/target-lisps:dependency-feature-p '(:not :x)) "b lacks :x")
+    (ng (cl-repository-client/target-lisps:dependency-feature-p :z))
+    (ok (equal '("p" "s" "q" "r")
+               (cl-repository-client/target-lisps:target-dependencies
+                '((:feature :x "p") (:feature :y "q") (:feature (:not :x) "r") "s")))))
+  (ok (equal "ecl/26.5.5" (cl-repository-client/target-lisps:command-roswell-lisp
+                           '("ros" "-L" "ecl/26.5.5" "+Q" "run"))))
+  (ok (null (cl-repository-client/target-lisps:command-roswell-lisp '("ros" "run" "--" "-L" "x"))))
+  (ok (null (cl-repository-client/target-lisps:command-roswell-lisp '("sbcl" "-L" "x"))))
+  (let* ((root (uiop:ensure-directory-pathname
+                (format nil "~a/cl-repo-469-~36r/" (uiop:temporary-directory)
+                        (random (expt 36 8) (make-random-state t)))))
+         (*feature-asks* 0)
+         (cl-repository-client/target-lisps:*lisp-features-function* #'fake-lisp-features)
+         (cl-repository-client/target-lisps:*lisp-features-directory* root))
+    (unwind-protect
+         (progn
+           (cl-repository-client/target-lisps:clear-lisp-features-cache)
+           (ok (equal '(:cl-repo-fakelisp :common-lisp)
+                      (cl-repository-client/target-lisps:lisp-features "fakelisp/1.0")))
+           (cl-repository-client/target-lisps:lisp-features "fakelisp/1.0")
+           (cl-repository-client/target-lisps:clear-lisp-features-cache)
+           (cl-repository-client/target-lisps:lisp-features "fakelisp/1.0")
+           (ok (= 1 *feature-asks*) "asked once: then the process, then the disk")
+           (cl-repository-client/target-lisps:lisp-features "fakelisp")
+           (cl-repository-client/target-lisps:clear-lisp-features-cache)
+           (cl-repository-client/target-lisps:lisp-features "fakelisp")
+           (ok (= 3 *feature-asks*) "no version: not kept on disk")
+           (ok (signals (cl-repository-client/target-lisps:run-targets "nolisp/1.0")
+                        'cl-repository-client/target-lisps:lisp-features-unavailable))
+           (ok (equal (list (cl-repository-client/target-lisps:running-lisp-family))
+                      (mapcar #'car
+                              (handler-bind ((cl-repository-client/target-lisps:lisp-features-unavailable
+                                               (lambda (c)
+                                                 (declare (ignore c))
+                                                 (invoke-restart 'cl-repository-client/target-lisps:use-running-lisp))))
+                                (cl-repository-client/target-lisps:run-targets "nolisp/1.0"))))
+               "USE-RUNNING-LISP: the running Lisp alone"))
+      (cl-repository-client/target-lisps:clear-lisp-features-cache)
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
