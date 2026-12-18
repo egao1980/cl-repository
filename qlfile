@@ -20,6 +20,10 @@ ql trivial-gray-streams
 github egao1980/rove
 # cl-stack HTTP (wire protocol + dexador backend; replaces direct dexador in oci-client)
 github egao1980/encoding-protocol
+# encoding-protocol HEAD depends on concurrency-protocol (#467)
+github egao1980/concurrency-protocol
+# http-protocol and secrets-protocol HEAD depend on datetime-protocol (#467)
+github egao1980/datetime-protocol
 # digests: crypto-protocol's built-in SHA-256 / SHA-512, MD5 for the QL exporter (no ironclad)
 github egao1980/crypto-protocol
 github egao1980/asn1-protocol
@@ -35,11 +39,18 @@ github egao1980/process-protocol
 github egao1980/process-backend-uiop
 github egao1980/ip-protocol
 github egao1980/http-encoding-chipz
-github egao1980/http-backend-dexador
+# 0.2.11: qlot cannot read 0.3.0's (:feature … (:version …)) dependency, so it
+# installs none of dexador's dependencies (fast-http, …; #467)
+github egao1980/http-backend-dexador :ref 15582a64080a9ee23f20bcf5f8aeca2782d24184
 github egao1980/cl-stack-ssl
 # cl-stack async HTTP: the client's default backend (http-backend-async on
 # event-backend-libuv). setup-client seeds these and pulls the libuv overlay.
 github egao1980/http-backend-async
+# http-backend-async 0.7.0 depends on sysinfo-protocol and a backend per OS (#467)
+github egao1980/sysinfo-protocol
+github egao1980/sysinfo-backend-linux
+github egao1980/sysinfo-backend-darwin
+github egao1980/sysinfo-backend-windows
 github egao1980/event-backend-libuv
 github egao1980/event-protocol
 github egao1980/ws-protocol
