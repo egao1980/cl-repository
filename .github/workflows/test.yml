@@ -1052,7 +1052,7 @@ jobs:
         include:
           - { os: ubuntu-latest, lisps: "sbcl-bin ccl-bin/1.14 ecl/26.5.5 abcl-bin/1.9.3" }
           # Roswell's abcl-bin install fails on Windows ("does not exist"
-          # after unpacking): ABCL runs there from its jar (abcl.org serves 1.9.2).
+          # after unpacking): ABCL runs there from its jar (Maven Central org.abcl:abcl:1.9.2).
           - { os: windows-latest, lisps: "sbcl-bin ccl-bin/1.14", abcl-jar: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -1121,9 +1121,10 @@ jobs:
         if: matrix.abcl-jar
         run: |
           set -euo pipefail
-          curl -fsSL --retry 4 -o "$RUNNER_TEMP/abcl.tar.gz" https://abcl.org/releases/1.9.2/abcl-bin-1.9.2.tar.gz
-          (cd "$RUNNER_TEMP" && tar -xzf abcl.tar.gz)
-          jar="$RUNNER_TEMP/abcl-bin-1.9.2/abcl.jar"
+          # Maven Central: abcl.org was unreachable on 2026-12-20 (#481).
+          jar="$RUNNER_TEMP/abcl-1.9.2.jar"
+          curl -fsSL --retry 4 -o "$jar" https://repo1.maven.org/maven2/org/abcl/abcl/1.9.2/abcl-1.9.2.jar
+          echo "dc3ce051fb0a19822d46c4ad75d0d3b9fb8e9024  $jar" | sha1sum -c -
           if command -v cygpath >/dev/null 2>&1; then jar="$(cygpath -m "$jar")"; fi
           java -jar "$jar" --noinform --noinit --eval '(progn (format t "~&~a ~a~%" (lisp-implementation-type) (lisp-implementation-version)) (ext:quit))'
           echo "CL_REPO_LOCK_COMMANDS=abcl java -jar $jar --noinform --noinit" >> "$GITHUB_ENV"
