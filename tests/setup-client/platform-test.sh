@@ -130,6 +130,39 @@ printf '%s\n' 'ql yason' '# a comment' 'github egao1980/cl-stack-pathlib # dev-o
 check "qlfile seeds skip rove and dev-only" "yason crypto-protocol" \
   "$(qlfile_seeds "${work}/qlfile" | tr '\n' ' ' | sed 's/ $//')"
 
+# --- the Lisp's *features* for feature-gated deps (#481) ---
+stubs "${work}/f" Linux x86_64 'cl-repo-platform linux/amd64\ncl-repo-features sbcl 64-bit linux\n'
+check "features come with the platform" "linux/amd64|SBCL 64-BIT LINUX" \
+  "$(PATH="${work}/f:/usr/bin:/bin"; choose_platform >/dev/null 2>&1; printf '%s|%s' "${PLATFORM}" "${LISP_FEATURES# }")"
+check "no Lisp answered: no features" "|" \
+  "$(PATH="${work}/d:/usr/bin:/bin"; choose_platform >/dev/null 2>&1; printf '%s|' "${LISP_FEATURES}")"
+
+# --- filter_deps: feature-gated deps only when their feature holds ---
+deps='alexandria,atomic-protocol@>=0.3.0,miser-thread;feature=:miser,sb-x@>=1;feature=(:or :sbcl :ccl),winx;feature=(:and :sbcl (:not :linux)),bad;feature=(:frob :x'
+LISP_FEATURES="SBCL LINUX"
+check "gated deps follow the features" "alexandria atomic-protocol sb-x ?bad" \
+  "$(filter_deps "${deps}" | tr '\n' ' ' | sed 's/ $//')"
+LISP_FEATURES="MISER LINUX"
+check "a Lisp with the feature gets the dep" "alexandria atomic-protocol miser-thread" \
+  "$(filter_deps "alexandria,atomic-protocol@>=0.3.0,miser-thread;feature=:miser" | tr '\n' ' ' | sed 's/ $//')"
+check "an EXPR it cannot read: try it" "?bad" "$(filter_deps "bad;feature=(:frob :x")"
+LISP_FEATURES=""
+check "no features known: gated deps are tried" "alexandria ?miser-thread" \
+  "$(filter_deps "alexandria, miser-thread;feature=:miser" | tr '\n' ' ' | sed 's/ $//')"
+check "plain depends-on list" "a b" "$(filter_deps "a,b" | tr '\n' ' ' | sed 's/ $//')"
+
+# --- pull_system_tree: a tried gated dep that is not in OCI is skipped ---
+resolve_system() { [[ "$1" == */have ]] || return 1; RESOLVED_REF="$1:1"; RESOLVED_DEPS="${GATED_DEPS}"; }
+pull_extract() { :; }
+system_extracted() { return 1; }
+GATED_DEPS="gone;feature=:miser"
+LISP_FEATURES=""
+check "tried gated dep missing from OCI: skipped" "  oras pull ghcr.io/egao1980/cl-systems/have:1|  skip gone: feature-gated, not in OCI" \
+  "$( (pull_system_tree "${work}/tree" have 2>&1) | tr '\n' '|' | sed 's/|$//')"
+GATED_DEPS="gone"
+check "a plain dep missing from OCI still fails" "died" \
+  "$( (pull_system_tree "${work}/tree" have >/dev/null 2>&1) && echo pulled || echo died)"
+
 # --- a real Lisp, when there is one: it agrees with this machine ---
 if PATH="${real_path}" command -v ros >/dev/null 2>&1; then
   real="$(PATH="${real_path}" lisp_platform)"

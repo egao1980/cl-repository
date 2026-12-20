@@ -58,7 +58,10 @@ ann = d.get("annotations") or {}
 emit(ann.get("org.opencontainers.image.version") or "")
 emit(ann.get("dev.common-lisp.alias-for") or "")
 emit(d.get("artifactType") or "")
-emit(ann.get("dev.common-lisp.system.depends-on") or "")
+# The versioned list keeps the ;feature=EXPR of a dep (#481); older images
+# have only the plain one.
+emit(ann.get("dev.common-lisp.system.depends-on.versioned")
+     or ann.get("dev.common-lisp.system.depends-on") or "")
 '
 }
 
@@ -210,11 +213,12 @@ uname_platform() {
 # debugger hook makes any error exit: a Lisp waiting in its debugger (CCL
 # waits for input) would hang the install.
 LISP_REQUIRE_ASDF='(require "asdf")'
-LISP_PLATFORM_FORM='(progn (setf *debugger-hook* (lambda (c h) (declare (ignore c h)) (uiop:quit 1))) (flet ((has (&rest names) (some (lambda (name) (member name *features*)) names))) (format t "~&cl-repo-platform ~a/~a~%" (cond ((has :darwin) "darwin") ((has :linux) "linux") ((has :windows :win32 :mswindows) "windows") ((has :freebsd) "freebsd") ((has :openbsd) "openbsd") ((has :netbsd) "netbsd") (t "")) (cond ((has :x86-64 :x86_64 :amd64) "amd64") ((has :arm64 :aarch64) "arm64") ((has :x86 :i386 :i486 :i586 :i686) "386") ((has :arm) "arm") ((has :ppc64) "ppc64") ((has :ppc) "ppc") (t "")))) (finish-output) (uiop:quit 0))'
+LISP_PLATFORM_FORM='(progn (setf *debugger-hook* (lambda (c h) (declare (ignore c h)) (uiop:quit 1))) (flet ((has (&rest names) (some (lambda (name) (member name *features*)) names))) (format t "~&cl-repo-platform ~a/~a~%" (cond ((has :darwin) "darwin") ((has :linux) "linux") ((has :windows :win32 :mswindows) "windows") ((has :freebsd) "freebsd") ((has :openbsd) "openbsd") ((has :netbsd) "netbsd") (t "")) (cond ((has :x86-64 :x86_64 :amd64) "amd64") ((has :arm64 :aarch64) "arm64") ((has :x86 :i386 :i486 :i586 :i686) "386") ((has :arm) "arm") ((has :ppc64) "ppc64") ((has :ppc) "ppc") (t "")))) (format t "~&cl-repo-features~{ ~a~}~%" *features*) (finish-output) (uiop:quit 0))'
 
-# os/arch of the Lisp, from its *features*; fails when it gives none.
-lisp_platform() {
-  local lisp="${CL_REPOSITORY_LISP:-}" out line
+# What the Lisp answers to LISP_PLATFORM_FORM (CR stripped); fails when it
+# does not answer.
+lisp_answer() {
+  local lisp="${CL_REPOSITORY_LISP:-}" out
   local -a cmd=(ros)
   command -v ros >/dev/null 2>&1 || return 1
   [[ -n "${lisp}" ]] && cmd+=(-L "${lisp}")
@@ -223,14 +227,31 @@ lisp_platform() {
     cmd=(timeout 300 "${cmd[@]}")
   fi
   out="$("${cmd[@]}" </dev/null 2>/dev/null)" || return 1
-  line="$(printf '%s\n' "${out//$'\r'/}" | sed -n 's/^cl-repo-platform //p' | tail -1)"
+  printf '%s\n' "${out//$'\r'/}"
+}
+
+# os/arch in ANSWER (lisp_answer's output); fails when it gives none.
+answer_platform() {
+  local line
+  line="$(printf '%s\n' "$1" | sed -n 's/^cl-repo-platform //p' | tail -1)"
   [[ "${line}" == ?*/?* ]] || return 1
   printf '%s' "${line}"
 }
 
-# Sets PLATFORM (os/arch) and PLATFORM_FROM (where it came from).
+# os/arch of the Lisp, from its *features*; fails when it gives none.
+lisp_platform() {
+  local answer
+  answer="$(lisp_answer)" || return 1
+  answer_platform "${answer}"
+}
+
+# Sets PLATFORM (os/arch) and PLATFORM_FROM (where it came from), and
+# LISP_FEATURES (the Lisp's *features*, upcased, space-separated; empty when
+# no Lisp was asked).
+LISP_FEATURES=""
 choose_platform() {
-  local want="${CL_REPOSITORY_PLATFORM:-}" os arch host
+  local want="${CL_REPOSITORY_PLATFORM:-}" os arch host answer
+  LISP_FEATURES=""
   if [[ -n "${want}" ]]; then
     [[ "${want}" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$ ]] \
       || die "CL_REPOSITORY_PLATFORM must be os/arch, e.g. darwin/amd64 (got '${want}')"
@@ -240,7 +261,9 @@ choose_platform() {
     PLATFORM_FROM="CL_REPOSITORY_PLATFORM"
     return 0
   fi
-  if PLATFORM="$(lisp_platform)"; then
+  if answer="$(lisp_answer)" && PLATFORM="$(answer_platform "${answer}")"; then
+    LISP_FEATURES="$(printf '%s\n' "${answer}" | sed -n 's/^cl-repo-features//p' | tail -1 \
+      | tr '[:lower:]' '[:upper:]')"
     PLATFORM_FROM="the Lisp (ros${CL_REPOSITORY_LISP:+ -L ${CL_REPOSITORY_LISP}})"
     host="$(uname_platform)"
     if [[ "${host}" != "${PLATFORM}" ]]; then
@@ -366,17 +389,81 @@ system_extracted() {
   find "${dest}" -name "${name}.asd" -print -quit | grep -q .
 }
 
+# The deps to pull from DEPS, a manifest's comma-separated depends-on list,
+# one name per line. A dep "name@>=v;feature=EXPR" (#481) is kept when EXPR
+# holds for LISP_FEATURES; with no features known, or an EXPR it cannot read,
+# it comes out as "?name": pulled when it is in OCI, skipped when not.
+filter_deps() {
+  "${PY}" -c '
+import re, sys
+deps, feats = sys.argv[1], set(sys.argv[2].upper().split())
+known = bool(feats)
+def read(s):
+    toks = re.findall(r"\(|\)|[^\s()]+", s)
+    def rd(i):
+        if toks[i] == "(":
+            out, i = [], i + 1
+            while toks[i] != ")":
+                x, i = rd(i)
+                out.append(x)
+            return out, i + 1
+        if toks[i] == ")":
+            raise ValueError(s)
+        return toks[i].split(":")[-1].upper(), i + 1
+    x, i = rd(0)
+    if i != len(toks):
+        raise ValueError(s)
+    return x
+def holds(x):
+    if isinstance(x, str):
+        return x in feats
+    op, args = x[0], x[1:]
+    if op == "AND":
+        return all(holds(a) for a in args)
+    if op == "OR":
+        return any(holds(a) for a in args)
+    if op == "NOT" and len(args) == 1:
+        return not holds(args[0])
+    raise ValueError(op)
+out = []
+for d in deps.split(","):
+    d = d.strip()
+    if not d:
+        continue
+    spec, _, feature = d.partition(";feature=")
+    name = spec.split("@", 1)[0].strip()
+    if not name:
+        continue
+    if not feature:
+        out.append(name)
+        continue
+    try:
+        if not known:
+            raise ValueError
+        if holds(read(feature)):
+            out.append(name)
+    except (ValueError, IndexError):
+        out.append("?" + name)
+sys.stdout.buffer.write("".join(n + "\n" for n in out).encode("utf-8"))
+' "$1" "${LISP_FEATURES}"
+}
+
 pull_system_tree() {
   local dest="$1"
   shift
   local -a queue=("$@")
   local seen=" "
-  local name ns deps dep pulled qi oci_name pkg
+  local name ns deps dep pulled qi oci_name pkg optional
   qi=0
 
   while [[ "${qi}" -lt "${#queue[@]}" ]]; do
     name="${queue[$qi]}"
     qi=$((qi + 1))
+    optional=0
+    if [[ "${name}" == \?* ]]; then
+      optional=1
+      name="${name#\?}"
+    fi
     [[ -n "${name}" ]] || continue
     skip_dep "${name}" && continue
     [[ "${seen}" == *" ${name} "* ]] && continue
@@ -402,16 +489,20 @@ pull_system_tree() {
       done
       [[ "${pkg}" == "${name}" ]] && break
     done
+    if [[ "${pulled}" -ne 1 && "${optional}" -eq 1 ]]; then
+      log "  skip ${name}: feature-gated, not in OCI"
+      seen="${seen/ ${name} / }"
+      continue
+    fi
     if [[ "${pulled}" -ne 1 ]]; then
       die "not in OCI: ${name} (tried ${SYSTEMS_NS}/{${oci_name},${name}} and ${CLIENT_NS}/{${oci_name},${name}})"
     fi
     if [[ -n "${deps}" ]]; then
-      IFS=',' read -r -a dep_arr <<< "${deps}"
-      for dep in "${dep_arr[@]}"; do
-        dep="${dep// /}"
+      while IFS= read -r dep; do
+        dep="$(nocr "${dep// /}")"
         [[ -n "${dep}" ]] || continue
         queue[${#queue[@]}]="${dep}"
-      done
+      done <<< "$(filter_deps "${deps}")"
     fi
   done
 }
