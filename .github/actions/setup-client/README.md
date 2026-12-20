@@ -68,7 +68,7 @@ jobs:
 | `version` | `latest` | OCI tag; `latest` is the name-anchor |
 | `image` | `ghcr.io/egao1980/cl-repository/cl-repository-client` | |
 | `systems` | `ghcr.io/egao1980/cl-systems` | Namespace for qlfile bootstrap deps |
-| `pull-deps` | `true` | oras-pull qlfile systems + transitive `depends-on` from cl-systems (no QL) |
+| `pull-deps` | `true` | oras-pull qlfile systems + transitive `depends-on` from cl-systems (no QL); a `(:feature …)` dep only when the Lisp has the feature |
 | `dest` | `.cl-repository` | Extract root |
 | `oras-version` | `1.2.3` | |
 
