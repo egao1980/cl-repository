@@ -191,6 +191,28 @@ echo ok
 (defun %file-names (dir)
   (sort (mapcar #'file-namestring (uiop:directory-files dir)) #'string<))
 
+(deftest atomic-write-lands-on-the-target-name
+  "cl-repository#477: ABCL reparses the temp .rove.tmp-T-N as name .rove,
+   type tmp-T-N, and the rename merged that type into a type-less target:
+   bin/rove landed on bin/rove.tmp-T-N. A file with no type, a dot-file and a
+   file with a type all land on their own name, with no temp left."
+  (let ((dir (%scratch-dir "atomic-target")))
+    (unwind-protect
+         (progn
+           (ensure-directories-exist (merge-pathnames "bin/" dir))
+           (dolist (name '("bin/rove" "LICENSE" ".gitignore" "foo.lisp"))
+             (let ((path (merge-pathnames name dir)))
+               (dolist (text '("one" "two"))
+                 (cl-repository-client/atomic-file:with-atomic-output-file (s path)
+                   (write-string text s)))
+               (ok (probe-file path) name)
+               (ok (equal "two" (ignore-errors (uiop:read-file-string path))) name)))
+           (ok (equal '(".gitignore" "LICENSE" "foo.lisp") (%file-names dir))
+               "top level: no temp files left")
+           (ok (equal '("rove") (%file-names (merge-pathnames "bin/" dir)))
+               "bin/: no temp files left"))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
 (deftest atomic-write-that-fails-leaves-no-temp
   "cl-repository#102: a write that does not complete must delete its temp and
    leave the target as it was."
