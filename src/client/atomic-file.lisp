@@ -24,6 +24,21 @@
                  :type (pathname-type path)
                  :defaults path))
 
+(defun rename-target (path temp)
+  "PATH as the target of renaming TEMP. RENAME-FILE merges the target with
+   TEMP's truename, so a NIL name or type of PATH can be filled in from it.
+   ABCL reparses the temp .rove.tmp-T-N as name .rove, type tmp-T-N: a
+   type-less bin/rove landed on bin/rove.tmp-T-N (cl-repository#477). CCL
+   parses .gitignore as name NIL, type gitignore: it landed on the temp's name.
+   There the missing part is made :UNSPECIFIC; ECL refuses :UNSPECIFIC, and
+   where the merge already gives PATH, PATH is used as it is."
+  (if (equal (namestring (merge-pathnames path (truename temp)))
+             (namestring path))
+      path
+      (make-pathname :name (or (pathname-name path) :unspecific)
+                     :type (or (pathname-type path) :unspecific)
+                     :defaults path)))
+
 (defun call-with-atomic-output-file (path thunk &key (element-type 'character))
   "Call THUNK with an output stream to a temp file, then rename onto PATH.
    Prevents concurrent writers from corrupting PATH and readers from seeing
@@ -38,7 +53,7 @@
            (with-open-file (s temp :direction :output :if-exists :supersede
                                    :element-type element-type)
              (funcall thunk s))
-           (uiop:rename-file-overwriting-target temp path)
+           (uiop:rename-file-overwriting-target temp (rename-target path temp))
            (setf done t))
       (unless done
         (ignore-errors (delete-file temp))))))
