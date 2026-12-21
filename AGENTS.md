@@ -20,6 +20,7 @@ cl-oci (CLOS data model) <- cl-oci-client (HTTP) <- cl-repository-packager (buil
 - **JSON**: `yason` for encoding/decoding (Quicklisp-native, hash-table-based).
 - **Testing**: `rove` framework. Test systems use explicit `:components` (not `package-inferred-system`).
 - **Dependencies**: managed via `qlfile` (qlot). Register external packages with `register-system-packages` in `.asd` files.
+- **qlfile.lock** pins every qlfile source to a commit, so CI does not break when a dependency's head gains a dependency (#474). Do not run `qlot update` in a feature PR: the weekly `qlfile-bump` workflow (or a manual dispatch of it) moves the lock and opens its own PR. After adding or changing a qlfile line, run `qlot update <name>` for that source only and commit the lock with it.
 
 ## Documentation Localization
 
