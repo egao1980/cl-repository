@@ -43,7 +43,7 @@
                                    algorithm)))))
 
 (defun %hex (octets)
-  (string-downcase (encoding-protocol:encode octets :encoding :base16)))
+  (encoding-protocol:encode-base16 octets :case :lower))
 
 (defun compute-digest (data &key (algorithm "sha256"))
   "Compute a digest of DATA (octet vector or string). Returns a DIGEST instance."

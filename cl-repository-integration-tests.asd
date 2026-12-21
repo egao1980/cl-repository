@@ -8,6 +8,7 @@
                "cl-oci-client"
                "cl-repository-packager"
                "cl-repository-client"
+               "cl-repository-test-support"
                "cffi"
                "babel"
                "rove")
@@ -22,5 +23,7 @@
                (:file "overlay-test")
                (:file "all"))
   :perform (test-op (o c)
-            (unless (symbol-call :rove :run c)
-              (error "Tests failed: ~A" (component-name c)))))
+                    (symbol-call :cl-repository-test-support :call-with-suite-asdf-state
+                                 (lambda ()
+                                   (unless (symbol-call :rove :run c)
+                                     (error "Tests failed: ~A" (component-name c)))))))

@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/tests/no-ironclad-test
-  (:use :cl :rove))
+  (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:call-with-asdf-state))
 (in-package :cl-repository-client/tests/no-ironclad-test)
 
 ;;; The client computes its digests with crypto-protocol's built-in SHA-256
@@ -19,18 +20,20 @@
 
 (defun %closure (names)
   "Every system NAMES depend on, as found by ASDF here, names included."
-  (let ((seen (make-hash-table :test 'equal)))
-    (labels ((walk (name)
-               (unless (gethash name seen)
-                 (setf (gethash name seen) t)
-                 (let ((system (asdf:find-system name nil)))
-                   (when system
-                     (dolist (spec (append (asdf:system-defsystem-depends-on system)
-                                           (asdf:system-depends-on system)))
-                       (let ((dep (%spec-name spec)))
-                         (when dep (walk dep)))))))))
-      (mapc #'walk names))
-    (loop for k being the hash-keys of seen collect k)))
+  (call-with-asdf-state
+   (lambda ()
+     (let ((seen (make-hash-table :test 'equal)))
+       (labels ((walk (name)
+                  (unless (gethash name seen)
+                    (setf (gethash name seen) t)
+                    (let ((system (asdf:find-system name nil)))
+                      (when system
+                        (dolist (spec (append (asdf:system-defsystem-depends-on system)
+                                              (asdf:system-depends-on system)))
+                          (let ((dep (%spec-name spec)))
+                            (when dep (walk dep)))))))))
+         (mapc #'walk names))
+       (loop for k being the hash-keys of seen collect k)))))
 
 (defparameter +client-systems+
   '("cl-repository-client" "cl-oci" "cl-oci-client"

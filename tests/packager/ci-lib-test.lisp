@@ -1,5 +1,7 @@
 (defpackage :cl-repository-packager/tests/ci-lib-test
-  (:use :cl :rove))
+  (:use :cl :rove)
+  (:import-from :cl-repository-test-support
+                #:with-asdf-state #:call-with-asdf-state))
 (in-package :cl-repository-packager/tests/ci-lib-test)
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
@@ -51,26 +53,26 @@
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
 (deftest ci-plist-from-asd
-  (let ((dir (make-temp-dir)))
-    (unwind-protect
-         (progn
-           (write-asd dir "ci-demo.asd"
-                      :systems '("ci-demo")
-                      :extra ":properties (:cl-repo (:ci (:with (\"dissect\") :sources ((\"rove\" :ql)) :also-tests t)))")
-           (with-open-file (s (merge-pathnames "m.lisp" dir) :direction :output :if-exists :supersede)
-             (format s "(defpackage :ci-demo (:use :cl))~%"))
-           (asdf:initialize-source-registry
-            `(:source-registry (:directory ,(namestring dir)) :inherit-configuration))
-           (asdf:clear-system "ci-demo")
-           (let* ((ci (cl-repository-ci-lib:system-ci-plist "ci-demo"))
-                  (with (cl-repository-ci-lib:ci-with ci '("extra")))
-                  (sources (cl-repository-ci-lib:ci-sources ci)))
-             (ok (cl-repository-ci-lib:ci-also-tests ci))
-             (ok (member "dissect" with :test #'string=))
-             (ok (member "extra" with :test #'string=))
-             (ok (equal (first sources) '("rove" :ql)))))
-      (asdf:clear-system "ci-demo")
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let ((dir (make-temp-dir)))
+      (unwind-protect
+           (progn
+             (write-asd dir "ci-demo.asd"
+                        :systems '("ci-demo")
+                        :extra ":properties (:cl-repo (:ci (:with (\"dissect\") :sources ((\"rove\" :ql)) :also-tests t)))")
+             (with-open-file (s (merge-pathnames "m.lisp" dir) :direction :output :if-exists :supersede)
+               (format s "(defpackage :ci-demo (:use :cl))~%"))
+             (asdf:initialize-source-registry
+              `(:source-registry (:directory ,(namestring dir)) :inherit-configuration))
+             (asdf:clear-system "ci-demo")
+             (let* ((ci (cl-repository-ci-lib:system-ci-plist "ci-demo"))
+                    (with (cl-repository-ci-lib:ci-with ci '("extra")))
+                    (sources (cl-repository-ci-lib:ci-sources ci)))
+               (ok (cl-repository-ci-lib:ci-also-tests ci))
+               (ok (member "dissect" with :test #'string=))
+               (ok (member "extra" with :test #'string=))
+               (ok (equal (first sources) '("rove" :ql)))))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest ci-defaults-when-absent
   (ok (eq (cl-repository-ci-lib:ci-also-tests nil) t))
@@ -291,36 +293,34 @@
    system keeps only that system (as publish.lisp computes it), and the spec
    it publishes is that system's: title and description from its own
    defsystem."
-  (let ((dir (make-temp-dir))
-        (saved asdf:*source-registry-parameter*))
-    (unwind-protect
-        (progn
-          (write-asd dir "mp168-backend-memory.asd"
-                     :systems '("mp168-backend-memory")
-                     :extra ":version \"0.2.0\" :description \"backend: record sends in memory\"")
-          (write-asd dir "mp168-protocol.asd"
-                     :systems '("mp168-protocol")
-                     :extra ":version \"0.2.0\" :description \"the mail protocol\"")
-          (asdf:initialize-source-registry
-           `(:source-registry (:directory ,(namestring dir)) :inherit-configuration))
-          (loop for (system description) in '(("mp168-protocol" "the mail protocol")
-                                              ("mp168-backend-memory" "backend: record sends in memory"))
-                do (asdf:clear-system system)
-                   (let* ((spec (cl-repository-packager/asdf-plugin:auto-package-spec system))
-                          (kept (cl-repository-ci-lib:own-provides
-                                 system
-                                 (cl-repository-packager/asdf-plugin:filter-publish-provides
-                                  system (cl-repository-packager/build-matrix:package-spec-provides spec))
-                                 :explicit-system system :source-dir dir))
-                          (ann (cl-repository-packager/build-matrix::make-annotations spec)))
-                     (ok (equal kept (list system)) (format nil "~a mounts no sibling" system))
-                     (ok (equal system (gethash cl-oci/annotations:+ann-title+ ann))
-                         (format nil "~a: its own title" system))
-                     (ok (equal description (gethash cl-oci/annotations:+ann-description+ ann))
-                         (format nil "~a: its own description" system)))))
-      (dolist (system '("mp168-protocol" "mp168-backend-memory")) (asdf:clear-system system))
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let ((dir (make-temp-dir)))
+      (unwind-protect
+           (progn
+             (write-asd dir "mp168-backend-memory.asd"
+                        :systems '("mp168-backend-memory")
+                        :extra ":version \"0.2.0\" :description \"backend: record sends in memory\"")
+             (write-asd dir "mp168-protocol.asd"
+                        :systems '("mp168-protocol")
+                        :extra ":version \"0.2.0\" :description \"the mail protocol\"")
+             (asdf:initialize-source-registry
+              `(:source-registry (:directory ,(namestring dir)) :inherit-configuration))
+             (loop for (system description) in '(("mp168-protocol" "the mail protocol")
+                                                 ("mp168-backend-memory" "backend: record sends in memory"))
+                   do (asdf:clear-system system)
+                      (let* ((spec (cl-repository-packager/asdf-plugin:auto-package-spec system))
+                             (kept (cl-repository-ci-lib:own-provides
+                                    system
+                                    (cl-repository-packager/asdf-plugin:filter-publish-provides
+                                     system (cl-repository-packager/build-matrix:package-spec-provides spec))
+                                    :explicit-system system :source-dir dir))
+                             (ann (cl-repository-packager/build-matrix::make-annotations spec)))
+                        (ok (equal kept (list system)) (format nil "~a mounts no sibling" system))
+                        (ok (equal system (gethash cl-oci/annotations:+ann-title+ ann))
+                            (format nil "~a: its own title" system))
+                        (ok (equal description (gethash cl-oci/annotations:+ann-description+ ann))
+                            (format nil "~a: its own description" system)))))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest sibling-asd-files-are-the-unprovided-ones
   "cl-repository#117: cli-backend-clingon:0.2.0 shipped a stale cli-protocol.asd."
@@ -383,23 +383,22 @@
   "A prebuilt client tree (cl-repo-bin) carries its fasls in
    _fasl/<fasl-key>/; the translation maps the tree there
    wherever it was extracted. A source tree (no _fasl/) gets none."
-  (let ((dir (make-temp-dir)))
-    (unwind-protect
-         (progn
-           (ok (null (cl-repository-ci-lib:client-fasl-translations (namestring dir))))
-           (setf dir (truename dir))
-           (ok (null (cl-repository-ci-lib:client-fasl-translations nil)))
-           (ok (null (cl-repository-ci-lib:client-fasl-translations "")))
-           (ensure-directories-exist (merge-pathnames "_fasl/" dir))
-           (let ((fasl (cl-repository-ci-lib:client-fasl-directory (namestring dir))))
-             (ok (equal (pathname-directory fasl)
-                        (append (pathname-directory dir)
-                                (list "_fasl" (cl-repository-ci-lib:fasl-key))))))
-           (let* ((entries (cl-repository-ci-lib:client-fasl-translations (namestring dir)))
-                  (source (merge-pathnames "cl-oci-1.0.0/src/a.lisp" dir)))
-             (ok (= 1 (length entries)))
-             ;; Bound, so the test image keeps its own translations.
-             (let ((asdf::*output-translations* nil))
+  (with-asdf-state ()
+    (let ((dir (make-temp-dir)))
+      (unwind-protect
+           (progn
+             (ok (null (cl-repository-ci-lib:client-fasl-translations (namestring dir))))
+             (setf dir (truename dir))
+             (ok (null (cl-repository-ci-lib:client-fasl-translations nil)))
+             (ok (null (cl-repository-ci-lib:client-fasl-translations "")))
+             (ensure-directories-exist (merge-pathnames "_fasl/" dir))
+             (let ((fasl (cl-repository-ci-lib:client-fasl-directory (namestring dir))))
+               (ok (equal (pathname-directory fasl)
+                          (append (pathname-directory dir)
+                                  (list "_fasl" (cl-repository-ci-lib:fasl-key))))))
+             (let* ((entries (cl-repository-ci-lib:client-fasl-translations (namestring dir)))
+                    (source (merge-pathnames "cl-oci-1.0.0/src/a.lisp" dir)))
+               (ok (= 1 (length entries)))
                (asdf:initialize-output-translations
                 `(:output-translations ,@entries :ignore-inherited-configuration))
                (let ((out (asdf:apply-output-translations source)))
@@ -407,8 +406,8 @@
                             (append (pathname-directory dir)
                                     (list "_fasl" (cl-repository-ci-lib:fasl-key)
                                           "cl-oci-1.0.0" "src"))))
-                 (ok (equal (pathname-name out) "a"))))))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+                 (ok (equal (pathname-name out) "a")))))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 ;;; cl-repository#370: publish loaded the packager and cl-oci-client with the
 ;;; install tree first on the registry. The install tree had fast-http 0.3.1,
@@ -439,26 +438,27 @@
 (defun call-with-two-struct-copies (fn)
   "Load an old DEP from one tree, put a tree with an incompatible newer DEP and
    a TOP that needs it on the registry, and call FN with TOP's name and DEP's."
-  (let* ((root (make-temp-dir))
-         (tag (format nil "~36r" (random (expt 36 6))))
-         (dep (format nil "r370-dep-~a" tag))
-         (top (format nil "r370-top-~a" tag))
-         (old (merge-pathnames "old/" root))
-         (new (merge-pathnames "new/" root))
-         (asdf:*central-registry* asdf:*central-registry*))
-    (unwind-protect
-         (progn
-           (write-struct-tree old dep nil "0.3.0" '("a"))
-           (write-struct-tree new dep top "0.3.1" '("a" "b" "c"))
-           ;; Each step in a session of its own, as the top-level loads of the
-           ;; CI script: the test-op session caches the first answer for DEP.
-           (asdf/session:with-asdf-session (:override t :override-cache t)
-             (asdf:load-asd (merge-pathnames (format nil "~a.asd" dep) old))
-             (asdf:load-system dep))
-           (push new asdf:*central-registry*)
-           (asdf/session:with-asdf-session (:override t :override-cache t)
-             (funcall fn top dep old)))
-      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+  (call-with-asdf-state
+   (lambda ()
+     (let* ((root (make-temp-dir))
+            (tag (format nil "~36r" (random (expt 36 6))))
+            (dep (format nil "r370-dep-~a" tag))
+            (top (format nil "r370-top-~a" tag))
+            (old (merge-pathnames "old/" root))
+            (new (merge-pathnames "new/" root)))
+       (unwind-protect
+            (progn
+              (write-struct-tree old dep nil "0.3.0" '("a"))
+              (write-struct-tree new dep top "0.3.1" '("a" "b" "c"))
+              ;; Each step in a session of its own, as the top-level loads of the
+              ;; CI script: the test-op session caches the first answer for DEP.
+              (asdf/session:with-asdf-session (:override t :override-cache t)
+                (asdf:load-asd (merge-pathnames (format nil "~a.asd" dep) old))
+                (asdf:load-system dep))
+              (push new asdf:*central-registry*)
+              (asdf/session:with-asdf-session (:override t :override-cache t)
+                (funcall fn top dep old)))
+         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
 
 (deftest plain-load-recompiles-a-loaded-system-incompatibly
   "The failure itself: the newer copy on the registry is loaded over the live one."

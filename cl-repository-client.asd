@@ -14,7 +14,7 @@
   ;; set / unset environment variables. No sb-posix: both are portable.
   ;; http-backend-dexador, http-encoding-chipz: the HTTP backend the client
   ;; loads on demand, loaded here so no-ironclad-test sees it (dexador, cl-cookie).
-  :depends-on ("cl-repository-client" "rove"
+  :depends-on ("cl-repository-client" "rove" "cl-repository-test-support"
                (:version "cl-stack-pathlib" "0.13.0") (:version "process-protocol" "0.5.0")
                "http-backend-dexador" "http-encoding-chipz")
   :serial t
@@ -47,8 +47,10 @@
                (:file "bundle-test")
                (:file "all"))
   :perform (test-op (o c)
-            (unless (symbol-call :rove :run c)
-              (error "Tests failed: ~A" (component-name c)))))
+                    (symbol-call :cl-repository-test-support :call-with-suite-asdf-state
+                                 (lambda ()
+                                   (unless (symbol-call :rove :run c)
+                                     (error "Tests failed: ~A" (component-name c)))))))
 
 (register-system-packages "babel" '(:babel))
 (register-system-packages "chipz" '(:chipz))

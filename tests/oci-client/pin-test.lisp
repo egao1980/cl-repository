@@ -1,5 +1,7 @@
 (defpackage :cl-oci-client/tests/pin-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support
+                #:with-asdf-state #:call-with-asdf-state)
   (:import-from :cl-oci-client/pin #:with-loaded-systems-pinned
                 #:loaded-system-shadows-newer #:shadowed-newer-version)
   (:import-from :cl-oci-client/registry #:signal-registry-error)
@@ -9,12 +11,14 @@
 
 (defmacro deftest-unpinned (name &body body)
   "DEFTEST whose BODY starts with no pin: cmd-test runs the suite inside its
-   own WITH-LOADED-SYSTEMS-PINNED, which a nested one would reuse."
+   own WITH-LOADED-SYSTEMS-PINNED, which a nested one would reuse. The ASDF
+   state is restored after the test as with WITH-ASDF-STATE."
   (let ((doc (when (stringp (first body)) (list (pop body)))))
     `(deftest ,name ,@doc
-       (let ((cl-oci-client/pin::*pinned* nil)
-             (cl-oci-client/pin::*checked* nil))
-         ,@body))))
+       (with-asdf-state ()
+         (let ((cl-oci-client/pin::*pinned* nil)
+               (cl-oci-client/pin::*checked* nil))
+           ,@body)))))
 
 ;;; The suite runs inside test-op, whose ASDF session caches system lookups:
 ;;; each lookup gets a session of its own so registry changes show, as they do
@@ -43,8 +47,7 @@
 (deftest-unpinned loaded-systems-stay-where-they-were-loaded-from
   "The client's http-protocol 0.3.9 was recompiled from an install tree's 0.3.0
    once that tree came first in the registry."
-  (let ((live (%tmp-tree "live")) (stale (%tmp-tree "stale"))
-        (saved asdf:*source-registry-parameter*))
+  (let ((live (%tmp-tree "live")) (stale (%tmp-tree "stale")))
     (%write-system live "2.0.0")
     (%write-system stale "1.0.0")
     (unwind-protect
@@ -62,7 +65,6 @@
              (ok (equal "1.0.0" (asdf:component-version (%find "pin-demo"))))))
       (asdf:clear-system "pin-demo")
       (when (find-package "PIN-DEMO") (delete-package "PIN-DEMO"))
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
       (uiop:delete-directory-tree live :validate t :if-does-not-exist :ignore)
       (uiop:delete-directory-tree stale :validate t :if-does-not-exist :ignore))))
 
@@ -80,8 +82,7 @@
 (deftest-unpinned pinning-skips-the-checkout
   "cmd-test pins what the image already runs, except the project checkout:
    its systems must load from the checkout even when already loaded."
-  (let ((live (%tmp-tree "co")) (other (%tmp-tree "co-other"))
-        (saved asdf:*source-registry-parameter*))
+  (let ((live (%tmp-tree "co")) (other (%tmp-tree "co-other")))
     (%write-system live "2.0.0")
     (%write-system other "1.0.0")
     (unwind-protect
@@ -97,7 +98,6 @@
              (ok (equal "1.0.0" (asdf:component-version (%find "pin-demo"))))))
       (asdf:clear-system "pin-demo")
       (when (find-package "PIN-DEMO") (delete-package "PIN-DEMO"))
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
       (uiop:delete-directory-tree live :validate t :if-does-not-exist :ignore)
       (uiop:delete-directory-tree other :validate t :if-does-not-exist :ignore))))
 
@@ -106,33 +106,32 @@
    resolve it twice under the pin: the warnings signalled and the version used.
    WARN-SHADOWING is the scope's; INNER resolves inside a nested scope that
    asks for the opposite."
-  (let ((live (%tmp-tree "sh-live")) (other (%tmp-tree "sh-other"))
-        (saved asdf:*source-registry-parameter*)
-        (seen '()))
-    (%write-system live loaded-version)
-    (%write-system other registry-version)
-    (unwind-protect
-         (progn
-           (asdf:initialize-source-registry `(:source-registry (:directory ,live) :ignore-inherited-configuration))
-           (%load "pin-demo")
-           (asdf:initialize-source-registry
-            `(:source-registry (:directory ,other) (:directory ,live) :ignore-inherited-configuration))
-           (handler-bind ((loaded-system-shadows-newer
-                            (lambda (w) (push w seen) (muffle-warning w))))
-             (with-loaded-systems-pinned (:warn-shadowing warn-shadowing)
-               (flet ((resolve ()
-                        (%find "pin-demo")
-                        (values (reverse seen)
-                                (asdf:component-version (%find "pin-demo")))))
-                 (if inner
-                     (with-loaded-systems-pinned (:warn-shadowing (not warn-shadowing))
-                       (resolve))
-                     (resolve))))))
-      (asdf:clear-system "pin-demo")
-      (when (find-package "PIN-DEMO") (delete-package "PIN-DEMO"))
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
-      (uiop:delete-directory-tree live :validate t :if-does-not-exist :ignore)
-      (uiop:delete-directory-tree other :validate t :if-does-not-exist :ignore))))
+  (call-with-asdf-state
+   (lambda ()
+     (let ((live (%tmp-tree "sh-live")) (other (%tmp-tree "sh-other"))
+           (seen '()))
+       (%write-system live loaded-version)
+       (%write-system other registry-version)
+       (unwind-protect
+            (progn
+              (asdf:initialize-source-registry `(:source-registry (:directory ,live) :ignore-inherited-configuration))
+              (%load "pin-demo")
+              (asdf:initialize-source-registry
+               `(:source-registry (:directory ,other) (:directory ,live) :ignore-inherited-configuration))
+              (handler-bind ((loaded-system-shadows-newer
+                               (lambda (w) (push w seen) (muffle-warning w))))
+                (with-loaded-systems-pinned (:warn-shadowing warn-shadowing)
+                  (flet ((resolve ()
+                           (%find "pin-demo")
+                           (values (reverse seen)
+                                   (asdf:component-version (%find "pin-demo")))))
+                    (if inner
+                        (with-loaded-systems-pinned (:warn-shadowing (not warn-shadowing))
+                          (resolve))
+                        (resolve))))))
+         (when (find-package "PIN-DEMO") (delete-package "PIN-DEMO"))
+         (uiop:delete-directory-tree live :validate t :if-does-not-exist :ignore)
+         (uiop:delete-directory-tree other :validate t :if-does-not-exist :ignore))))))
 
 (deftest-unpinned pinned-system-warns-when-the-registry-has-newer
   "A project that locks a newer version of a system the client runs gets told
@@ -161,8 +160,7 @@
 (deftest-unpinned pinning-skips-systems-the-checkout-defines
   "A checkout of a system the client runs (http-backend-async) is tested from
    the checkout: its systems are not pinned to the client's loaded copy."
-  (let ((client (%tmp-tree "cl-copy")) (checkout (%tmp-tree "co-def"))
-        (saved asdf:*source-registry-parameter*))
+  (let ((client (%tmp-tree "cl-copy")) (checkout (%tmp-tree "co-def")))
     (%write-system client "1.0.0")
     (%write-system checkout "2.0.0")
     (unwind-protect
@@ -175,7 +173,6 @@
              (ok (equal "2.0.0" (asdf:component-version (%find "pin-demo"))))))
       (asdf:clear-system "pin-demo")
       (when (find-package "PIN-DEMO") (delete-package "PIN-DEMO"))
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
       (uiop:delete-directory-tree client :validate t :if-does-not-exist :ignore)
       (uiop:delete-directory-tree checkout :validate t :if-does-not-exist :ignore))))
 
@@ -195,7 +192,6 @@
    one it defines is returned as registered, one it does not define is not
    found, and no .asd is read."
   (let ((live (%tmp-tree "s-live")) (newer (%tmp-tree "s-newer"))
-        (saved asdf:*source-registry-parameter*)
         (flag (intern "*PIN-DEMO-208-READ*" :cl-user)))
     (%write-system live "1.0.0")
     (with-open-file (s (merge-pathnames "pin-demo.asd" live) :direction :output
@@ -257,7 +253,6 @@
         (asdf:clear-system s))
       (dolist (p '("PIN-DEMO" "PIN-PI/SUB"))
         (when (find-package p) (delete-package p)))
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
       (uiop:delete-directory-tree live :validate t :if-does-not-exist :ignore)
       (uiop:delete-directory-tree newer :validate t :if-does-not-exist :ignore))))
 
@@ -320,7 +315,6 @@
 (deftest-unpinned issue-232-registry-copy-with-read-time-forms-still-warns
   "The shadowing warning is given when the registry's newer .asd has #. forms."
   (let ((live (%tmp-tree "rt-live")) (other (%tmp-tree "rt-other"))
-        (saved asdf:*source-registry-parameter*)
         (seen '()))
     (%write-system live "1.0.0")
     (%write-read-time-asd other "2.0.0")
@@ -338,6 +332,5 @@
            (ok (equal "2.0.0" (and seen (shadowed-newer-version (first seen))))))
       (asdf:clear-system "pin-demo")
       (when (find-package "PIN-DEMO") (delete-package "PIN-DEMO"))
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
       (uiop:delete-directory-tree live :validate t :if-does-not-exist :ignore)
       (uiop:delete-directory-tree other :validate t :if-does-not-exist :ignore))))

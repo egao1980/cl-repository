@@ -17,7 +17,7 @@
 
 (defsystem "cl-oci-client/tests"
   :pathname "tests/oci-client"
-  :depends-on ("cl-oci-client" "rove")
+  :depends-on ("cl-oci-client" "rove" "cl-repository-test-support")
   :serial t
   :components ((:file "registry-test")
                (:file "pin-test")
@@ -28,8 +28,10 @@
                (:file "pagination-test")
                (:file "all"))
   :perform (test-op (o c)
-            (unless (symbol-call :rove :run c)
-              (error "Tests failed: ~A" (component-name c)))))
+                    (symbol-call :cl-repository-test-support :call-with-suite-asdf-state
+                                 (lambda ()
+                                   (unless (symbol-call :rove :run c)
+                                     (error "Tests failed: ~A" (component-name c)))))))
 
 (register-system-packages "http-protocol" '(:http-protocol :http))
 (register-system-packages "http-backend-dexador" '(:http-backend-dexador))

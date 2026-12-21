@@ -10,7 +10,7 @@
 
 (defsystem "cl-repository-ql-exporter/tests"
   :pathname "tests/ql-exporter"
-  :depends-on ("cl-repository-ql-exporter" "rove")
+  :depends-on ("cl-repository-ql-exporter" "rove" "cl-repository-test-support")
   :serial t
   :components ((:file "dist-parser-test")
                (:file "repackager-test")
@@ -18,8 +18,10 @@
                (:file "no-ironclad-test")
                (:file "all"))
   :perform (test-op (o c)
-            (unless (symbol-call :rove :run c)
-              (error "Tests failed: ~A" (component-name c)))))
+                    (symbol-call :cl-repository-test-support :call-with-suite-asdf-state
+                                 (lambda ()
+                                   (unless (symbol-call :rove :run c)
+                                     (error "Tests failed: ~A" (component-name c)))))))
 
 (register-system-packages "http-protocol" '(:http-protocol :http))
 (register-system-packages "http-backend-dexador" '(:http-backend-dexador))

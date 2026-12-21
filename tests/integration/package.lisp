@@ -1,5 +1,6 @@
 (defpackage :cl-repository/tests/integration
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-oci-client/registry #:make-registry #:ping)
   (:import-from :cl-oci-client/push #:push-blob-monolithic #:push-manifest)
   (:import-from :cl-oci-client/pull #:pull-manifest #:pull-blob #:manifest-exists-p #:blob-exists-p)

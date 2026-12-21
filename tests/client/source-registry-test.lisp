@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/tests/source-registry-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:note-installed-system
                 #:registry-search #:*full-scans* #:*incremental-registry* #:*locked-versions*)
@@ -133,19 +134,16 @@
 ;;; carries its own copy of the system must not change the answer.
 
 (defmacro with-temp-store ((root) &body body)
-  `(let* ((,root (uiop:ensure-directory-pathname
-                  (format nil "~a/cl-repo-ir-~36r/systems/" (uiop:temporary-directory)
-                          (random (expt 36 6) (make-random-state t)))))
-          (cl-repository-client/installer::*systems-root* ,root)
-          (saved asdf:*source-registry-parameter*))
-     (declare (ignorable ,root))
-     (ensure-directories-exist ,root)
-     (unwind-protect (progn ,@body)
-       (dolist (name '("cl-repo-ir-x" "cl-repo-ir-a" "cl-repo-ir-z"))
-         (asdf:clear-system name))
-       (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
-       (uiop:delete-directory-tree (uiop:pathname-parent-directory-pathname ,root)
-                                   :validate t :if-does-not-exist :ignore))))
+  `(with-asdf-state ()
+     (let* ((,root (uiop:ensure-directory-pathname
+                    (format nil "~a/cl-repo-ir-~36r/systems/" (uiop:temporary-directory)
+                            (random (expt 36 6) (make-random-state t)))))
+            (cl-repository-client/installer::*systems-root* ,root))
+       (declare (ignorable ,root))
+       (ensure-directories-exist ,root)
+       (unwind-protect (progn ,@body)
+         (uiop:delete-directory-tree (uiop:pathname-parent-directory-pathname ,root)
+                                     :validate t :if-does-not-exist :ignore)))))
 
 (defun x-files (version)
   (list (cons "cl-repo-ir-x.asd" (asd-text "cl-repo-ir-x" version))))

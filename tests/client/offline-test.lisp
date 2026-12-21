@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/tests/offline-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:call-with-asdf-state)
   (:import-from :cl-repository-client/quickload
                 #:outdated-installs #:ensure-system-installed #:*registries*)
   (:import-from :cl-repository-client/constraint-builder
@@ -52,38 +53,36 @@
    (namespace ns); and an OFFLINE-BACKEND that no host has answered yet.
    Retries are those of a sync: *TRANSPORT-RETRY* keeps its backoff of 1, 2
    and 4 s. FN gets the backend."
-  (let* ((root (uiop:ensure-directory-pathname
-                (format nil "~a/cl-repo-offline-~36r/" (uiop:temporary-directory)
-                        (random (expt 36 8) (make-random-state t)))))
-         (systems (merge-pathnames "systems/" root))
-         (saved asdf:*source-registry-parameter*)
-         (old-store (uiop:getenv "CL_REPO_CONFIG_CACHE"))
-         (backend (make-instance 'offline-backend)))
-    (ensure-directories-exist systems)
-    (dolist (name packages)
-      (let ((file (merge-pathnames (format nil "~a/1.0/~a.asd" name name) systems)))
-        (ensure-directories-exist file)
-        (with-open-file (o file :direction :output :if-exists :supersede)
-          (format o "(defsystem ~s :version \"1.0\")~%" name))))
-    (unwind-protect
-         (let ((cl-repository-client/installer::*systems-root* systems)
-               (*registries* (mapcar (lambda (url) (list url :namespace "ns")) registries))
-               (cl-repository-client/asdf-integration:*locked-versions* nil)
-               (cl-repository-client/constraint-builder:*resolution-cache* nil)
-               (cl-oci-client/pull:*pull-cache* nil)
-               (http-protocol:*http-backend* backend)
-               (cl-oci-client/http::*http-backend-kind* :dexador)
-               (cl-oci-client/http::*http-clients* '())
-               (cl-oci-client/http:*host-outcomes* (make-hash-table :test 'equal)))
-           (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") "off")
-           (asdf:initialize-source-registry
-            `(:source-registry (:tree ,(namestring systems)) :ignore-inherited-configuration))
-           (funcall fn backend))
-      (dolist (name packages)
-        (asdf:clear-system name))
-      (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (or old-store ""))
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
-      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+  (call-with-asdf-state
+   (lambda ()
+     (let* ((root (uiop:ensure-directory-pathname
+                   (format nil "~a/cl-repo-offline-~36r/" (uiop:temporary-directory)
+                           (random (expt 36 8) (make-random-state t)))))
+            (systems (merge-pathnames "systems/" root))
+            (old-store (uiop:getenv "CL_REPO_CONFIG_CACHE"))
+            (backend (make-instance 'offline-backend)))
+       (ensure-directories-exist systems)
+       (dolist (name packages)
+         (let ((file (merge-pathnames (format nil "~a/1.0/~a.asd" name name) systems)))
+           (ensure-directories-exist file)
+           (with-open-file (o file :direction :output :if-exists :supersede)
+             (format o "(defsystem ~s :version \"1.0\")~%" name))))
+       (unwind-protect
+            (let ((cl-repository-client/installer::*systems-root* systems)
+                  (*registries* (mapcar (lambda (url) (list url :namespace "ns")) registries))
+                  (cl-repository-client/asdf-integration:*locked-versions* nil)
+                  (cl-repository-client/constraint-builder:*resolution-cache* nil)
+                  (cl-oci-client/pull:*pull-cache* nil)
+                  (http-protocol:*http-backend* backend)
+                  (cl-oci-client/http::*http-backend-kind* :dexador)
+                  (cl-oci-client/http::*http-clients* '())
+                  (cl-oci-client/http:*host-outcomes* (make-hash-table :test 'equal)))
+              (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") "off")
+              (asdf:initialize-source-registry
+               `(:source-registry (:tree ,(namestring systems)) :ignore-inherited-configuration))
+              (funcall fn backend))
+         (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (or old-store ""))
+         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
 
 (defun capturing-log (fn)
   "(values what FN returns, its cl-repo log, the seconds it took)."
