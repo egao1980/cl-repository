@@ -34,5 +34,9 @@
   (:import-from :babel #:string-to-octets))
 (in-package :cl-repository/tests/integration)
 
+(each-around (run)
+             (with-asdf-state ()
+               (funcall run)))
+
 (defparameter *registry-url* "http://localhost:5050")
 (defparameter *test-namespace* "cl-repo-test")
