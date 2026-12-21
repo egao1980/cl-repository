@@ -28,6 +28,8 @@ github egao1980/datetime-protocol
 github egao1980/crypto-protocol
 github egao1980/asn1-protocol
 github egao1980/compression-protocol
+# compression-protocol HEAD depends on buffer-protocol (#474)
+github egao1980/buffer-protocol
 github egao1980/http-protocol
 # http-protocol 0.4.1+ depends on mime-protocol (→ serdes-protocol)
 github egao1980/mime-protocol

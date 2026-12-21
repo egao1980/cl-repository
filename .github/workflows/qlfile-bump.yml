@@ -1,0 +1,61 @@
+name: qlfile bump
+
+# CI installs what qlfile.lock pins, so a dependency that grows at the head of
+# its repository breaks only this bump, not every pull request (#474). This
+# workflow moves the lock to the current heads, then tests the new lock and
+# opens a pull request for it. When the tests fail, edit the qlfile on the
+# bump branch (a new dependency to add, a ref to pin) and push.
+#
+# A pull request opened with GITHUB_TOKEN starts no pull_request workflows, so
+# the bump dispatches test.yml on its branch itself: the run's checks land on
+# the bump commit, which is the pull request's head.
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+env:
+  SBCL_VERSION: 2.6.7
+  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup-roswell
+        with:
+          sbcl-version: ${{ env.SBCL_VERSION }}
+
+      - name: Update qlfile.lock
+        run: |
+          command -v qlot >/dev/null || ros install qlot
+          qlot update
+
+      - name: Push the bump and open a pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git add qlfile.lock
+          if git diff --cached --quiet; then
+            echo "qlfile.lock is current"
+            exit 0
+          fi
+          branch="agent/qlfile-bump-$(date -u +%Y%m%d)-$(openssl rand -hex 2)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "${branch}"
+          git commit -q -m "qlfile.lock: move the qlfile's sources to their current heads"
+          git push -q origin "${branch}"
+          gh workflow run test.yml --ref "${branch}"
+          gh pr create --base main --head "${branch}" \
+            --title "qlfile.lock: current heads ($(date -u +%Y-%m-%d))" \
+            --body "Scheduled \`qlot update\` (#474). The test workflow runs on this branch by dispatch. If it fails, a source gained a dependency or broke: fix the qlfile on this branch."
