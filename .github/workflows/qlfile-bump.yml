@@ -37,6 +37,8 @@ jobs:
       - name: Update qlfile.lock
         run: |
           command -v qlot >/dev/null || ros install qlot
+          # update needs the project-local dist (.qlot/), which install makes
+          qlot install
           qlot update
 
       - name: Push the bump and open a pull request
