@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/tests/sync-lock-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:call-with-asdf-state)
   (:import-from :cl-repository-client/project #:cmd-sync #:cmd-test #:cmd-lock-project
                 #:not-a-project)
   (:import-from :cl-repository-client/sync-lock
@@ -130,64 +131,63 @@
     (asdf:clear-system name)))
 
 (defun call-with-fake-registry (thunk)
-  (let* ((root (uiop:ensure-directory-pathname
-                (format nil "~a/cl-repo-lk-~36r/" (uiop:temporary-directory)
-                        (random (expt 36 8) (make-random-state t)))))
-         (dir (merge-pathnames "proj/" root))
-         (saved asdf:*source-registry-parameter*)
-         (old-store (uiop:getenv "CL_REPO_CONFIG_CACHE"))
-         (*calls* (make-calls)))
-    (ensure-directories-exist dir)
-    (ensure-directories-exist (merge-pathnames "systems/" root))
-    (write-project dir)
-    (unwind-protect
-         (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" root))
-               (cl-repository-client/quickload:*registries* '(("https://fake.test" :namespace "ns")))
-               (cl-repository-client/commands:*default-registry* "https://fake.test")
-               (cl-repository-client/commands:*default-namespace* "ns")
-               (cl-repository-client/protected-systems::*loaded-systems-snapshot*
-                (make-hash-table :test 'equal))
-               (cl-repository-client/quickload::*config-loaded* t)
-               (cl-repository-client/project:*sync-with* nil)
-               (cl-repository-client/project:*use-lockfile* t)
-               (cl-repository-client/asdf-integration:*locked-versions* nil)
-               (cl-repository-client/digest-cache:*installed-digests* (make-hash-table :test 'equal))
-               (cl-repository-client/constraint-builder:*resolution-cache* nil)
-               (cl-oci-client/pull:*pull-cache* nil)
-               (cl-repository-client/constraint-builder::*version-lister*
-                 (lambda (name registries)
-                   (declare (ignore registries))
-                   (incf (calls-listings *calls*))
-                   (mapcar #'car (spec-versions name))))
-               (cl-repository-client/constraint-builder::*config-fetcher*
-                 (lambda (name version registries)
-                   (declare (ignore registries))
-                   (incf (calls-fetches *calls*))
-                   (and (assoc version (spec-versions name) :test #'string=)
-                        (make-instance 'cl-system-config :system-name name :version version
-                                                         :depends-on (spec-deps name version)))))
-               (cl-oci/runtime:*quiet* t))
-           (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") "off")
-           (with-stubs ((cl-repository-client/installer:install-system #'fake-install)
-                        (cl-oci-client/pull:pull-manifest-raw #'fake-manifest)
-                        (cl-oci-client/content-discovery:list-tags
-                         (lambda (registry repository &rest keys)
-                           (declare (ignore registry keys))
-                           (incf (calls-tag-lists *calls*))
-                           (mapcar #'car (spec-versions (repository-name repository)))))
-                        (cl-oci-client/registry:registry-request
-                         (lambda (&rest args)
-                           (incf (calls-network *calls*))
-                           (error "network request in a test: ~s" args)))
-                        (cl-oci-client/registry:registry-request-batch
-                         (lambda (&rest args)
-                           (incf (calls-network *calls*))
-                           (error "network request in a test: ~s" args))))
-             (funcall thunk dir)))
-      (forget-systems)
-      (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (or old-store ""))
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
-      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+  (call-with-asdf-state
+   (lambda ()
+     (let* ((root (uiop:ensure-directory-pathname
+                   (format nil "~a/cl-repo-lk-~36r/" (uiop:temporary-directory)
+                           (random (expt 36 8) (make-random-state t)))))
+            (dir (merge-pathnames "proj/" root))
+            (old-store (uiop:getenv "CL_REPO_CONFIG_CACHE"))
+            (*calls* (make-calls)))
+       (ensure-directories-exist dir)
+       (ensure-directories-exist (merge-pathnames "systems/" root))
+       (write-project dir)
+       (unwind-protect
+            (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" root))
+                  (cl-repository-client/quickload:*registries* '(("https://fake.test" :namespace "ns")))
+                  (cl-repository-client/commands:*default-registry* "https://fake.test")
+                  (cl-repository-client/commands:*default-namespace* "ns")
+                  (cl-repository-client/protected-systems::*loaded-systems-snapshot*
+                    (make-hash-table :test 'equal))
+                  (cl-repository-client/quickload::*config-loaded* t)
+                  (cl-repository-client/project:*sync-with* nil)
+                  (cl-repository-client/project:*use-lockfile* t)
+                  (cl-repository-client/asdf-integration:*locked-versions* nil)
+                  (cl-repository-client/digest-cache:*installed-digests* (make-hash-table :test 'equal))
+                  (cl-repository-client/constraint-builder:*resolution-cache* nil)
+                  (cl-oci-client/pull:*pull-cache* nil)
+                  (cl-repository-client/constraint-builder::*version-lister*
+                    (lambda (name registries)
+                      (declare (ignore registries))
+                      (incf (calls-listings *calls*))
+                      (mapcar #'car (spec-versions name))))
+                  (cl-repository-client/constraint-builder::*config-fetcher*
+                    (lambda (name version registries)
+                      (declare (ignore registries))
+                      (incf (calls-fetches *calls*))
+                      (and (assoc version (spec-versions name) :test #'string=)
+                           (make-instance 'cl-system-config :system-name name :version version
+                                                            :depends-on (spec-deps name version)))))
+                  (cl-oci/runtime:*quiet* t))
+              (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") "off")
+              (with-stubs ((cl-repository-client/installer:install-system #'fake-install)
+                           (cl-oci-client/pull:pull-manifest-raw #'fake-manifest)
+                           (cl-oci-client/content-discovery:list-tags
+                            (lambda (registry repository &rest keys)
+                              (declare (ignore registry keys))
+                              (incf (calls-tag-lists *calls*))
+                              (mapcar #'car (spec-versions (repository-name repository)))))
+                           (cl-oci-client/registry:registry-request
+                            (lambda (&rest args)
+                              (incf (calls-network *calls*))
+                              (error "network request in a test: ~s" args)))
+                           (cl-oci-client/registry:registry-request-batch
+                            (lambda (&rest args)
+                              (incf (calls-network *calls*))
+                              (error "network request in a test: ~s" args))))
+                (funcall thunk dir)))
+         (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (or old-store ""))
+         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
 
 (defmacro with-fake-registry ((dir) &body body)
   `(call-with-fake-registry (lambda (,dir) ,@body)))
@@ -615,7 +615,7 @@
       (let ((cl-oci-client/pin::*pinned* nil)
             (cl-oci-client/pin::*checked* nil))
         (handler-bind ((cl-oci-client/pin:loaded-system-shadows-newer
-                        (lambda (w) (push w warnings) (muffle-warning w))))
+                         (lambda (w) (push w warnings) (muffle-warning w))))
           (asdf:clear-system *project*)
           (asdf:clear-system "cl-repo-lk-a")
           (cmd-sync :directory dir)))

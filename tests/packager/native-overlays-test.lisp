@@ -1,5 +1,6 @@
 (defpackage :cl-repository-packager/tests/native-overlays-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-repository-packager/asdf-plugin
                 #:auto-package-spec #:derived-native-overlays #:check-native-libraries)
   (:import-from :cl-repository-packager/build-matrix
@@ -41,24 +42,24 @@
   (with-open-file (s path :direction :output :if-exists :supersede) (write-string "x" s)))
 
 (defmacro with-project ((dir &key properties (components ''((:native-library "foo") (:native-library "gpu" :optional t))) files) &body body)
-  `(let ((,dir (uiop:ensure-directory-pathname
-                (merge-pathnames (format nil "cl-repo-native-~a/" (random 100000000))
-                                 (uiop:temporary-directory)))))
-     (ensure-directories-exist ,dir)
-     (unwind-protect
-          (progn
-            (with-open-file (s (merge-pathnames "nat-demo.asd" ,dir) :direction :output :if-exists :supersede)
-              (let ((*package* (find-package :asdf-user)))
-                (write `(asdf:defsystem "nat-demo" :version "1.0.0"
-                          :properties (:cl-repo ,,properties)
-                          :components ,,components)
-                       :stream s :case :downcase)))
-            (dolist (f ,files) (touch (merge-pathnames f ,dir)))
-            (asdf:clear-system "nat-demo")
-            (asdf:load-asd (merge-pathnames "nat-demo.asd" ,dir))
-            ,@body)
-       (asdf:clear-system "nat-demo")
-       (uiop:delete-directory-tree ,dir :validate t :if-does-not-exist :ignore))))
+  `(with-asdf-state ()
+     (let ((,dir (uiop:ensure-directory-pathname
+                  (merge-pathnames (format nil "cl-repo-native-~a/" (random 100000000))
+                                   (uiop:temporary-directory)))))
+       (ensure-directories-exist ,dir)
+       (unwind-protect
+            (progn
+              (with-open-file (s (merge-pathnames "nat-demo.asd" ,dir) :direction :output :if-exists :supersede)
+                (let ((*package* (find-package :asdf-user)))
+                  (write `(asdf:defsystem "nat-demo" :version "1.0.0"
+                            :properties (:cl-repo ,,properties)
+                            :components ,,components)
+                         :stream s :case :downcase)))
+              (dolist (f ,files) (touch (merge-pathnames f ,dir)))
+              (asdf:clear-system "nat-demo")
+              (asdf:load-asd (merge-pathnames "nat-demo.asd" ,dir))
+              ,@body)
+         (uiop:delete-directory-tree ,dir :validate t :if-does-not-exist :ignore)))))
 
 (defun overlay-summary (spec)
   "→ sorted ((\"os-arch\" file-name …) …)"

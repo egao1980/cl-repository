@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/tests/project-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-repository-client/project #:expand-ci-env #:discover-project-system #:command-system
                 #:project-registry-directories #:expand-lisp-command
                 #:local-dependency-directory #:local-dependency-missing #:local-dependency-path)
@@ -174,63 +175,65 @@
 (deftest pre-test-runs-after-registry-setup-before-load
   "CMD-TEST's PRE-TEST runs once the project is on the registry and before the
    system loads (canned CI pre-test hooks rely on both)."
-  (let* ((dir (uiop:ensure-directory-pathname
-               (merge-pathnames (format nil "cl-repo-pretest-~D/" (random 1000000 (make-random-state t)))
-                                (uiop:temporary-directory))))
-         (seen-system nil))
-    (ensure-directories-exist dir)
-    (unwind-protect
-         (progn
-           (with-open-file (o (merge-pathnames "cl-repo-pretest-demo.asd" dir) :direction :output)
-             (write-string "(defsystem \"cl-repo-pretest-demo\" :components ((:file \"demo\")))" o))
-           (with-open-file (o (merge-pathnames "demo.lisp" dir) :direction :output)
-             (write-string "(unless cl-user::*cl-repo-pretest-ran* (error \"pre-test did not run first\"))" o))
-           (setf cl-user::*cl-repo-pretest-ran* nil)
-           ;; an empty install tree: no other system's init file runs here
-           (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" dir)))
-             (ensure-directories-exist cl-repository-client/installer::*systems-root*)
-           (cl-repository-client/project:cmd-test
-            :directory dir :system "cl-repo-pretest-demo" :sync nil
-            :pre-test (lambda ()
-                        (setf seen-system (and (asdf:find-system "cl-repo-pretest-demo" nil) t)
-                              cl-user::*cl-repo-pretest-ran* t))))
-           (ok seen-system "the project system is findable when the hook runs")
-           (ok cl-user::*cl-repo-pretest-ran*))
-      (asdf:clear-system "cl-repo-pretest-demo")
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let* ((dir (uiop:ensure-directory-pathname
+                 (merge-pathnames (format nil "cl-repo-pretest-~D/" (random 1000000 (make-random-state t)))
+                                  (uiop:temporary-directory))))
+           (seen-system nil))
+      (ensure-directories-exist dir)
+      (unwind-protect
+           (progn
+             (with-open-file (o (merge-pathnames "cl-repo-pretest-demo.asd" dir) :direction :output)
+               (write-string "(defsystem \"cl-repo-pretest-demo\" :components ((:file \"demo\")))" o))
+             (with-open-file (o (merge-pathnames "demo.lisp" dir) :direction :output)
+               (write-string "(unless cl-user::*cl-repo-pretest-ran* (error \"pre-test did not run first\"))" o))
+             (setf cl-user::*cl-repo-pretest-ran* nil)
+             ;; an empty install tree: no other system's init file runs here
+             (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" dir)))
+               (ensure-directories-exist cl-repository-client/installer::*systems-root*)
+               (cl-repository-client/project:cmd-test
+                :directory dir :system "cl-repo-pretest-demo" :sync nil
+                :pre-test (lambda ()
+                            (setf seen-system (and (asdf:find-system "cl-repo-pretest-demo" nil) t)
+                                  cl-user::*cl-repo-pretest-ran* t))))
+             (ok seen-system "the project system is findable when the hook runs")
+             (ok cl-user::*cl-repo-pretest-ran*))
+        (asdf:clear-system "cl-repo-pretest-demo")
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 ;;; A throwaway project in a temp directory whose test-op runs CHECK (a form
 ;;; read in the test image); cmd-test runs it in a fresh image.
 (defun %fresh-image-test (name check &key pre-test (in-subprocess t) lisp)
-  (let* ((dir (uiop:ensure-directory-pathname
-               (merge-pathnames (format nil "~a-~D/" name (random 1000000 (make-random-state t)))
-                                (uiop:temporary-directory))))
-         (hook (merge-pathnames "pre-test.lisp" dir))
-         (cl-repository-client/project:*test-in-subprocess* in-subprocess))
-    (ensure-directories-exist dir)
-    (unwind-protect
-         (progn
-           (with-open-file (o (merge-pathnames (format nil "~a.asd" name) dir) :direction :output)
-             (format o "(defsystem ~S :perform (test-op (o c) ~A))" name check))
-           (when pre-test
-             (with-open-file (o hook :direction :output)
-               (write-string pre-test o)))
-           (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" dir)))
-             (ensure-directories-exist cl-repository-client/installer::*systems-root*)
-             (handler-case
-                 ;; In process, a test-op that throws to CL-USER::EARLY-EXIT
-                 ;; stands for one that ends the process midway.
-                 (catch 'cl-user::early-exit
-                   (cl-repository-client/project:cmd-test
-                    :directory dir :system name :sync nil :lisp lisp
-                    :pre-test-file (and pre-test hook))
-                   :passed)
-               (cl-repository-client/project:test-image-exited-early ()
-                 :exited-early)
-               (cl-repository-client/project:tests-failed (e)
-                 (cl-repository-client/project::tests-failed-exit-code e)))))
-      (asdf:clear-system name)
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let* ((dir (uiop:ensure-directory-pathname
+                 (merge-pathnames (format nil "~a-~D/" name (random 1000000 (make-random-state t)))
+                                  (uiop:temporary-directory))))
+           (hook (merge-pathnames "pre-test.lisp" dir))
+           (cl-repository-client/project:*test-in-subprocess* in-subprocess))
+      (ensure-directories-exist dir)
+      (unwind-protect
+           (progn
+             (with-open-file (o (merge-pathnames (format nil "~a.asd" name) dir) :direction :output)
+               (format o "(defsystem ~S :perform (test-op (o c) ~A))" name check))
+             (when pre-test
+               (with-open-file (o hook :direction :output)
+                 (write-string pre-test o)))
+             (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" dir)))
+               (ensure-directories-exist cl-repository-client/installer::*systems-root*)
+               (handler-case
+                   ;; In process, a test-op that throws to CL-USER::EARLY-EXIT
+                   ;; stands for one that ends the process midway.
+                   (catch 'cl-user::early-exit
+                     (cl-repository-client/project:cmd-test
+                      :directory dir :system name :sync nil :lisp lisp
+                      :pre-test-file (and pre-test hook))
+                     :passed)
+                 (cl-repository-client/project:test-image-exited-early ()
+                   :exited-early)
+                 (cl-repository-client/project:tests-failed (e)
+                   (cl-repository-client/project::tests-failed-exit-code e)))))
+        (asdf:clear-system name)
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest test-setup-keeps-loaded-systems-pinned
   "cmd-test reads the project's .asd in this image after the sync. A
@@ -239,42 +242,40 @@
    the live code (cffi 0.24.1.86 over the client's 0.24.1: EXPORT name
    conflicts in CFFI)."
   #+sbcl
-  (let* ((tag (random 1000000 (make-random-state t)))
-         (dep (format nil "cl-repo-pinned-dep-~D" tag))
-         (name (format nil "cl-repo-pinned-demo-~D" tag))
-         (root (uiop:ensure-directory-pathname
-                (merge-pathnames (format nil "cl-repo-pinned-~D/" tag)
-                                 (uiop:temporary-directory))))
-         (loaded-dir (merge-pathnames "loaded/" root))
-         (project (merge-pathnames "project/" root))
-         (other-dir (merge-pathnames (format nil "systems/~a/9.9/" dep) root))
-         (cl-repository-client/project:*test-in-subprocess* t))
-    (dolist (d (list loaded-dir project other-dir)) (ensure-directories-exist d))
-    (unwind-protect
-         (progn
-           (with-open-file (o (merge-pathnames (format nil "~a.asd" dep) loaded-dir) :direction :output)
-             (format o "(defsystem ~S :version \"1.0\")" dep))
-           (with-open-file (o (merge-pathnames (format nil "~a.asd" dep) other-dir) :direction :output)
-             (format o "(defparameter cl-user::*cl-repo-pinned-other-read* t)~%(defsystem ~S :version \"9.9\")" dep))
-           (with-open-file (o (merge-pathnames (format nil "~a.asd" name) project) :direction :output)
-             (format o "(defsystem ~S :defsystem-depends-on (~S) :perform (test-op (o c) t))" name dep))
-           (asdf:load-asd (merge-pathnames (format nil "~a.asd" dep) loaded-dir))
-           (asdf:load-system dep)
-           (makunbound 'cl-user::*cl-repo-pinned-other-read*)
-           (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" root))
-                 (registry asdf/source-registry:*source-registry-parameter*))
-             (unwind-protect
-                  (cl-repository-client/project:cmd-test :directory project :system name :sync nil)
-               (asdf:initialize-source-registry registry)))
-           (ok (not (boundp 'cl-user::*cl-repo-pinned-other-read*))
-               "the install tree's copy was not read in this image")
-           (ok (uiop:subpathp (truename (asdf:system-source-file (asdf:registered-system dep)))
-                             (truename loaded-dir))
-               "the loaded copy is still the registered one"))
-      (asdf:clear-system name)
-      (asdf:clear-system dep)
-      (makunbound 'cl-user::*cl-repo-pinned-other-read*)
-      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  (with-asdf-state ()
+    (let* ((tag (random 1000000 (make-random-state t)))
+           (dep (format nil "cl-repo-pinned-dep-~D" tag))
+           (name (format nil "cl-repo-pinned-demo-~D" tag))
+           (root (uiop:ensure-directory-pathname
+                  (merge-pathnames (format nil "cl-repo-pinned-~D/" tag)
+                                   (uiop:temporary-directory))))
+           (loaded-dir (merge-pathnames "loaded/" root))
+           (project (merge-pathnames "project/" root))
+           (other-dir (merge-pathnames (format nil "systems/~a/9.9/" dep) root))
+           (cl-repository-client/project:*test-in-subprocess* t))
+      (dolist (d (list loaded-dir project other-dir)) (ensure-directories-exist d))
+      (unwind-protect
+           (progn
+             (with-open-file (o (merge-pathnames (format nil "~a.asd" dep) loaded-dir) :direction :output)
+               (format o "(defsystem ~S :version \"1.0\")" dep))
+             (with-open-file (o (merge-pathnames (format nil "~a.asd" dep) other-dir) :direction :output)
+               (format o "(defparameter cl-user::*cl-repo-pinned-other-read* t)~%(defsystem ~S :version \"9.9\")" dep))
+             (with-open-file (o (merge-pathnames (format nil "~a.asd" name) project) :direction :output)
+               (format o "(defsystem ~S :defsystem-depends-on (~S) :perform (test-op (o c) t))" name dep))
+             (asdf:load-asd (merge-pathnames (format nil "~a.asd" dep) loaded-dir))
+             (asdf:load-system dep)
+             (makunbound 'cl-user::*cl-repo-pinned-other-read*)
+             (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" root)))
+               (cl-repository-client/project:cmd-test :directory project :system name :sync nil))
+             (ok (not (boundp 'cl-user::*cl-repo-pinned-other-read*))
+                 "the install tree's copy was not read in this image")
+             (ok (uiop:subpathp (truename (asdf:system-source-file (asdf:registered-system dep)))
+                                (truename loaded-dir))
+                 "the loaded copy is still the registered one"))
+        (asdf:clear-system name)
+        (asdf:clear-system dep)
+        (makunbound 'cl-user::*cl-repo-pinned-other-read*)
+        (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
   #-sbcl (skip "the test image needs SBCL"))
 
 (deftest suite-runs-in-a-fresh-image
@@ -563,32 +564,31 @@
   "PREPARE-TEST finds the project's systems in the checkout, not in an
    installed copy of the same system in the store (a stale store copy ran its
    own tests/ — or failed to find them — instead of the checkout's)."
-  (let* ((dir (uiop:ensure-directory-pathname
-               (merge-pathnames (format nil "cl-repo-shadow-~D/" (random 1000000 (make-random-state t)))
-                                (uiop:temporary-directory))))
-         (project (merge-pathnames "project/" dir))
-         (store (merge-pathnames "systems/" dir))
-         (installed (merge-pathnames "cl-repo-shadow-demo/1.0/" store))
-         (saved asdf:*source-registry-parameter*))
-    (flet ((asd (where version)
-             (ensure-directories-exist where)
-             (with-open-file (o (merge-pathnames "cl-repo-shadow-demo.asd" where) :direction :output)
-               (format o "(defsystem \"cl-repo-shadow-demo\" :version ~S)" version))))
-      (unwind-protect
-           (progn
-             (asd project "2.0")
-             (asd installed "1.0")
-             (let ((cl-repository-client/installer::*systems-root* store))
-               (cl-repository-client/project::prepare-test
-                :directory project :system "cl-repo-shadow-demo"))
-             (let ((system (asdf:find-system "cl-repo-shadow-demo")))
-               (ok (equal "2.0" (asdf:component-version system)))
-               ;; Truenames: ASDF reports /private/var/... for macOS's /var/... temp dir.
-               (ok (uiop:subpathp (truename (asdf:system-source-file system))
-                                  (truename project)))))
-        (asdf:clear-system "cl-repo-shadow-demo")
-        (asdf:initialize-source-registry saved)
-        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
+  (with-asdf-state ()
+    (let* ((dir (uiop:ensure-directory-pathname
+                 (merge-pathnames (format nil "cl-repo-shadow-~D/" (random 1000000 (make-random-state t)))
+                                  (uiop:temporary-directory))))
+           (project (merge-pathnames "project/" dir))
+           (store (merge-pathnames "systems/" dir))
+           (installed (merge-pathnames "cl-repo-shadow-demo/1.0/" store)))
+      (flet ((asd (where version)
+               (ensure-directories-exist where)
+               (with-open-file (o (merge-pathnames "cl-repo-shadow-demo.asd" where) :direction :output)
+                 (format o "(defsystem \"cl-repo-shadow-demo\" :version ~S)" version))))
+        (unwind-protect
+             (progn
+               (asd project "2.0")
+               (asd installed "1.0")
+               (let ((cl-repository-client/installer::*systems-root* store))
+                 (cl-repository-client/project::prepare-test
+                  :directory project :system "cl-repo-shadow-demo"))
+               (let ((system (asdf:find-system "cl-repo-shadow-demo")))
+                 (ok (equal "2.0" (asdf:component-version system)))
+                 ;; Truenames: ASDF reports /private/var/... for macOS's /var/... temp dir.
+                 (ok (uiop:subpathp (truename (asdf:system-source-file system))
+                                    (truename project)))))
+          (asdf:clear-system "cl-repo-shadow-demo")
+          (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))
 
 (deftest ql-entry-reference-ignores-qlot-dist-dates
   "A qlot qlfile.lock pins `ql yason` to the dist date ql-2025-06-22. That is not
@@ -750,204 +750,201 @@
   "prepare-test re-prepended the install tree after register-project, so
    cl-repo test in http-protocol compiled an installed http-protocol 0.3.0
    instead of the checkout."
-  (let* ((saved asdf:*source-registry-parameter*)
-         (dir (uiop:ensure-directory-pathname
-               (format nil "~a/cl-repo-order-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
-         (root (cl-repository-client/installer:systems-root)))
-    (ensure-directories-exist dir)
-    (ensure-directories-exist root)
-    (unwind-protect
-         (progn
-           (cl-repository-client/project::register-project dir)
-           (let ((before asdf:*source-registry-parameter*))
-             (cl-repository-client/asdf-integration:configure-asdf-source-registry)
-             (ok (equal before asdf:*source-registry-parameter*))
-             (ok (uiop:pathname-equal
-                  dir (uiop:ensure-directory-pathname
-                       (second (find :tree (rest asdf:*source-registry-parameter*)
-                                     :key (lambda (e) (and (consp e) (car e))))))))))
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let* ((dir (uiop:ensure-directory-pathname
+                 (format nil "~a/cl-repo-order-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
+           (root (cl-repository-client/installer:systems-root)))
+      (ensure-directories-exist dir)
+      (ensure-directories-exist root)
+      (unwind-protect
+           (progn
+             (cl-repository-client/project::register-project dir)
+             (let ((before asdf:*source-registry-parameter*))
+               (cl-repository-client/asdf-integration:configure-asdf-source-registry)
+               (ok (equal before asdf:*source-registry-parameter*))
+               (ok (uiop:pathname-equal
+                    dir (uiop:ensure-directory-pathname
+                         (second (find :tree (rest asdf:*source-registry-parameter*)
+                                       :key (lambda (e) (and (consp e) (car e))))))))))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest project-registry-skips-leftover-qlot-trees
   "http-protocol's leftover .qlot/ made vom, cl-ppcre, ... resolve to Quicklisp
    copies, so cl-repo test reported them missing."
-  (let* ((saved asdf:*source-registry-parameter*)
-         (dir (uiop:ensure-directory-pathname
-               (format nil "~a/cl-repo-qlot-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
-         (hidden (merge-pathnames ".qlot/dists/x/" dir)))
-    (ensure-directories-exist hidden)
-    (with-open-file (s (merge-pathnames "cl-repo-qlot-only.asd" hidden) :direction :output)
-      (write-string "(defsystem \"cl-repo-qlot-only\")" s))
-    (unwind-protect
-         (progn
-           (cl-repository-client/project::register-project dir)
-           (ok (null (asdf:find-system "cl-repo-qlot-only" nil))))
-      (asdf:clear-system "cl-repo-qlot-only")
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let* ((dir (uiop:ensure-directory-pathname
+                 (format nil "~a/cl-repo-qlot-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
+           (hidden (merge-pathnames ".qlot/dists/x/" dir)))
+      (ensure-directories-exist hidden)
+      (with-open-file (s (merge-pathnames "cl-repo-qlot-only.asd" hidden) :direction :output)
+        (write-string "(defsystem \"cl-repo-qlot-only\")" s))
+      (unwind-protect
+           (progn
+             (cl-repository-client/project::register-project dir)
+             (ok (null (asdf:find-system "cl-repo-qlot-only" nil))))
+        (asdf:clear-system "cl-repo-qlot-only")
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest configure-registry-rescans-the-install-tree
   "0.27.1: once the install tree was registered, configure-asdf-source-registry
    no longer re-initialized, so a system installed during sync (rove) stayed
    invisible: \"cl-repo: system rove is not in the registry\"."
-  (let* ((saved asdf:*source-registry-parameter*)
-         (dir (uiop:ensure-directory-pathname
-               (format nil "~a/cl-repo-rescan-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
-         (root (cl-repository-client/installer:systems-root))
-         (pkg (merge-pathnames (format nil "cl-repo-rescan-demo/1.0.0-~36r/" (random (expt 36 6))) root)))
-    (ensure-directories-exist dir)
-    (ensure-directories-exist root)
-    (unwind-protect
-         (progn
-           (cl-repository-client/project::register-project dir)
-           ;; An install lands after the registry was scanned.
-           (ensure-directories-exist pkg)
-           (with-open-file (s (merge-pathnames "cl-repo-rescan-demo.asd" pkg) :direction :output)
-             (write-string "(defsystem \"cl-repo-rescan-demo\")" s))
-           (ng (asdf:find-system "cl-repo-rescan-demo" nil))
-           (cl-repository-client/asdf-integration:configure-asdf-source-registry)
-           ;; A fresh ASDF session, as the next cl-repo step has: test-op's own
-           ;; session caches the NG lookup above (ASDF 3.3.7 on CI).
-           (ok (let ((asdf/session:*asdf-session* nil))
-                 (asdf:find-system "cl-repo-rescan-demo" nil))))
-      (asdf:clear-system "cl-repo-rescan-demo")
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
-      (uiop:delete-directory-tree (uiop:pathname-parent-directory-pathname pkg)
-                                  :validate t :if-does-not-exist :ignore)
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let* ((dir (uiop:ensure-directory-pathname
+                 (format nil "~a/cl-repo-rescan-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
+           (root (cl-repository-client/installer:systems-root))
+           (pkg (merge-pathnames (format nil "cl-repo-rescan-demo/1.0.0-~36r/" (random (expt 36 6))) root)))
+      (ensure-directories-exist dir)
+      (ensure-directories-exist root)
+      (unwind-protect
+           (progn
+             (cl-repository-client/project::register-project dir)
+             ;; An install lands after the registry was scanned.
+             (ensure-directories-exist pkg)
+             (with-open-file (s (merge-pathnames "cl-repo-rescan-demo.asd" pkg) :direction :output)
+               (write-string "(defsystem \"cl-repo-rescan-demo\")" s))
+             (ng (asdf:find-system "cl-repo-rescan-demo" nil))
+             (cl-repository-client/asdf-integration:configure-asdf-source-registry)
+             ;; A fresh ASDF session, as the next cl-repo step has: test-op's own
+             ;; session caches the NG lookup above (ASDF 3.3.7 on CI).
+             (ok (let ((asdf/session:*asdf-session* nil))
+                   (asdf:find-system "cl-repo-rescan-demo" nil))))
+        (asdf:clear-system "cl-repo-rescan-demo")
+        (uiop:delete-directory-tree (uiop:pathname-parent-directory-pathname pkg)
+                                    :validate t :if-does-not-exist :ignore)
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest install-tree-prefers-the-newest-or-locked-version
   "ASDF takes the first .asd in a :tree (path order): with serdes-protocol 0.2.0
    and 0.2.2 installed, 0.2.0 won and mime-protocol 0.1.4 failed to read."
-  (let* ((saved asdf:*source-registry-parameter*)
-         (root (uiop:ensure-directory-pathname
-                (format nil "~a/cl-repo-versions-~36r/" (uiop:temporary-directory) (random (expt 36 6))))))
-    (dolist (v '("0.2.0" "0.2.2" "0.10.1"))
-      (let ((dir (merge-pathnames (format nil "cl-repo-multi-demo/~a/" v) root)))
-        (ensure-directories-exist dir)
-        (with-open-file (s (merge-pathnames "cl-repo-multi-demo.asd" dir) :direction :output)
-          (format s "(defsystem \"cl-repo-multi-demo\" :version ~s)" v))))
-    (flet ((resolved (locked)
-             (asdf:initialize-source-registry
-              `(:source-registry
-                ,@(cl-repository-client/asdf-integration:preferred-install-trees root locked)
-                (:tree ,(namestring root))
-                :ignore-inherited-configuration))
-             (asdf:clear-system "cl-repo-multi-demo")
-             (let ((asdf/session:*asdf-session* nil))
-               (asdf:component-version (asdf:find-system "cl-repo-multi-demo")))))
-      (unwind-protect
-           (progn
-             (ok (equal "0.10.1" (resolved nil)) "newest, not the first in path order")
-             (ok (equal "0.2.0" (resolved '(("cl-repo-multi-demo" . "0.2.0")))) "the locked version")
-             (ok (equal "0.10.1" (resolved '(("cl-repo-multi-demo" . "9.9.9")))) "a lock naming no installed version"))
-        (asdf:clear-system "cl-repo-multi-demo")
-        (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
-        (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+  (with-asdf-state ()
+    (let* ((root (uiop:ensure-directory-pathname
+                  (format nil "~a/cl-repo-versions-~36r/" (uiop:temporary-directory) (random (expt 36 6))))))
+      (dolist (v '("0.2.0" "0.2.2" "0.10.1"))
+        (let ((dir (merge-pathnames (format nil "cl-repo-multi-demo/~a/" v) root)))
+          (ensure-directories-exist dir)
+          (with-open-file (s (merge-pathnames "cl-repo-multi-demo.asd" dir) :direction :output)
+            (format s "(defsystem \"cl-repo-multi-demo\" :version ~s)" v))))
+      (flet ((resolved (locked)
+               (asdf:initialize-source-registry
+                `(:source-registry
+                  ,@(cl-repository-client/asdf-integration:preferred-install-trees root locked)
+                  (:tree ,(namestring root))
+                  :ignore-inherited-configuration))
+               (asdf:clear-system "cl-repo-multi-demo")
+               (let ((asdf/session:*asdf-session* nil))
+                 (asdf:component-version (asdf:find-system "cl-repo-multi-demo")))))
+        (unwind-protect
+             (progn
+               (ok (equal "0.10.1" (resolved nil)) "newest, not the first in path order")
+               (ok (equal "0.2.0" (resolved '(("cl-repo-multi-demo" . "0.2.0")))) "the locked version")
+               (ok (equal "0.10.1" (resolved '(("cl-repo-multi-demo" . "9.9.9")))) "a lock naming no installed version"))
+          (asdf:clear-system "cl-repo-multi-demo")
+          (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
 
 (deftest rescan-prefers-a-version-installed-later
   "The lisp-mcp launcher registers (:tree systems) itself; after lisp-source-protocol
    0.2.1 was installed next to 0.2.0, the rescan kept resolving 0.2.0."
-  (let* ((saved asdf:*source-registry-parameter*)
-         (root (uiop:ensure-directory-pathname
-                (format nil "~a/cl-repo-rescan-pref-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
-         (cl-repository-client/installer::*systems-root* root)
-         (cl-repository-client/asdf-integration:*locked-versions* nil))
-    (flet ((install (v)
-             (let ((dir (merge-pathnames (format nil "cl-repo-pref-demo/~a/" v) root)))
-               (ensure-directories-exist dir)
-               (with-open-file (s (merge-pathnames "cl-repo-pref-demo.asd" dir) :direction :output)
-                 (format s "(defsystem \"cl-repo-pref-demo\" :version ~s)" v))))
-           (resolved ()
-             (asdf:clear-system "cl-repo-pref-demo")
-             (let ((asdf/session:*asdf-session* nil))
-               (asdf:component-version (asdf:find-system "cl-repo-pref-demo")))))
-      (unwind-protect
-           (progn
-             (install "0.2.0")
-             (asdf:initialize-source-registry
-              `(:source-registry (:tree ,(namestring root)) :ignore-inherited-configuration))
-             (ok (equal "0.2.0" (resolved)))
-             (install "0.2.1")
-             (cl-repository-client/asdf-integration:configure-asdf-source-registry)
-             (ok (equal "0.2.1" (resolved)) "the newer install wins after the rescan"))
-        (asdf:clear-system "cl-repo-pref-demo")
-        (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
-        (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+  (with-asdf-state ()
+    (let* ((root (uiop:ensure-directory-pathname
+                  (format nil "~a/cl-repo-rescan-pref-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
+           (cl-repository-client/installer::*systems-root* root)
+           (cl-repository-client/asdf-integration:*locked-versions* nil))
+      (flet ((install (v)
+               (let ((dir (merge-pathnames (format nil "cl-repo-pref-demo/~a/" v) root)))
+                 (ensure-directories-exist dir)
+                 (with-open-file (s (merge-pathnames "cl-repo-pref-demo.asd" dir) :direction :output)
+                   (format s "(defsystem \"cl-repo-pref-demo\" :version ~s)" v))))
+             (resolved ()
+               (asdf:clear-system "cl-repo-pref-demo")
+               (let ((asdf/session:*asdf-session* nil))
+                 (asdf:component-version (asdf:find-system "cl-repo-pref-demo")))))
+        (unwind-protect
+             (progn
+               (install "0.2.0")
+               (asdf:initialize-source-registry
+                `(:source-registry (:tree ,(namestring root)) :ignore-inherited-configuration))
+               (ok (equal "0.2.0" (resolved)))
+               (install "0.2.1")
+               (cl-repository-client/asdf-integration:configure-asdf-source-registry)
+               (ok (equal "0.2.1" (resolved)) "the newer install wins after the rescan"))
+          (asdf:clear-system "cl-repo-pref-demo")
+          (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
 
 (deftest sync-roots-cover-every-system-of-the-project
-  (let* ((stamp (format nil "~(~36r~)" (random (expt 36 8))))
-         (main (format nil "cl-repo-roots-~a" stamp))
-         (other (format nil "cl-repo-roots-tools-~a" stamp))
-         (dir (uiop:ensure-directory-pathname
-               (merge-pathnames (format nil "~a/" main) (uiop:temporary-directory)))))
-    (ensure-directories-exist dir)
-    (unwind-protect
-         (progn
-           (with-open-file (out (merge-pathnames (format nil "~a.asd" main) dir)
-                                :direction :output)
-             (format out "(defsystem ~s)~%(defsystem ~s :depends-on (~s))~%(defsystem ~s)~%"
-                     main (format nil "~a/agent" main) main (format nil "~a/tests" main)))
-           (with-open-file (out (merge-pathnames (format nil "~a.asd" other) dir)
-                                :direction :output)
-             (format out "(defsystem ~s)~%" other))
-           (testing "every primary .asd, the directory's own first"
-             (ok (equal (list main other)
-                        (cl-repository-client/project::project-primary-systems dir))))
-           (testing "the secondary systems that .asd defines"
-             (asdf:load-asd (merge-pathnames (format nil "~a.asd" main) dir))
-             (ok (equal (list (format nil "~a/agent" main) (format nil "~a/tests" main))
-                        (cl-repository-client/project::project-secondary-systems main dir)))
-             (ok (null (cl-repository-client/project::project-secondary-systems other dir)))))
-      (dolist (name (list main (format nil "~a/agent" main) (format nil "~a/tests" main) other))
-        (asdf:clear-system name))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let* ((stamp (format nil "~(~36r~)" (random (expt 36 8))))
+           (main (format nil "cl-repo-roots-~a" stamp))
+           (other (format nil "cl-repo-roots-tools-~a" stamp))
+           (dir (uiop:ensure-directory-pathname
+                 (merge-pathnames (format nil "~a/" main) (uiop:temporary-directory)))))
+      (ensure-directories-exist dir)
+      (unwind-protect
+           (progn
+             (with-open-file (out (merge-pathnames (format nil "~a.asd" main) dir)
+                                  :direction :output)
+               (format out "(defsystem ~s)~%(defsystem ~s :depends-on (~s))~%(defsystem ~s)~%"
+                       main (format nil "~a/agent" main) main (format nil "~a/tests" main)))
+             (with-open-file (out (merge-pathnames (format nil "~a.asd" other) dir)
+                                  :direction :output)
+               (format out "(defsystem ~s)~%" other))
+             (testing "every primary .asd, the directory's own first"
+               (ok (equal (list main other)
+                          (cl-repository-client/project::project-primary-systems dir))))
+             (testing "the secondary systems that .asd defines"
+               (asdf:load-asd (merge-pathnames (format nil "~a.asd" main) dir))
+               (ok (equal (list (format nil "~a/agent" main) (format nil "~a/tests" main))
+                          (cl-repository-client/project::project-secondary-systems main dir)))
+               (ok (null (cl-repository-client/project::project-secondary-systems other dir)))))
+        (dolist (name (list main (format nil "~a/agent" main) (format nil "~a/tests" main) other))
+          (asdf:clear-system name))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest issue-398-a-named-system-walks-what-its-test-op-loads
   "cl-repository#398: the CI install names the system (`:system`), a local
    `cl-repo test` does not. The test systems the primary's test-op loads or
    runs only through :in-order-to, and their dependencies, are in both walks."
-  (let* ((stamp (format nil "~(~36r~)" (random (expt 36 8))))
-         (main (format nil "cl-repo-398-~a" stamp))
-         (dep-a (format nil "cl-repo-398-dep-a-~a" stamp))
-         (dep-b (format nil "cl-repo-398-dep-b-~a" stamp))
-         (dir (uiop:ensure-directory-pathname
-               (merge-pathnames (format nil "~a/" main) (uiop:temporary-directory))))
-         (systems (mapcar (lambda (s) (format nil "~a~a" main s))
-                          '("" "/tests" "/async" "/async/tests" "/more" "/final"))))
-    (ensure-directories-exist dir)
-    (with-open-file (out (merge-pathnames (format nil "~a.asd" main) dir) :direction :output)
-      (destructuring-bind (m tests async async-tests more final) systems
-        (format out "(defsystem ~s :in-order-to ((test-op (load-op ~s ~s) (test-op ~s))))~%"
-                m tests async-tests more)
-        (format out "(defsystem ~s :depends-on (~s))~%" tests m)
-        (format out "(defsystem ~s :depends-on (~s))~%" async dep-a)
-        (format out "(defsystem ~s :depends-on (~s))~%" async-tests async)
-        (format out "(defsystem ~s :in-order-to ((test-op (load-op ~s))))~%" more final)
-        (format out "(defsystem ~s :depends-on (~s))~%" final dep-b)))
-    (push dir asdf:*central-registry*)
-    (unwind-protect
-         (multiple-value-bind (closure missing whole-missing)
-             (let ((*standard-output* (make-broadcast-stream)))
-               (multiple-value-bind (closure missing)
-                   (cl-repository-client/project::project-closure dir main nil)
-                 (values closure missing
-                         (nth-value 1 (cl-repository-client/project::project-closure
-                                       dir nil nil)))))
-           (ok (member (fourth systems) closure :test #'string=)
-               "the system the test-op loads is walked")
-           (ok (member (sixth systems) closure :test #'string=)
-               "and the one a delegated test-op loads")
-           (ok (subsetp (list dep-a dep-b) missing :test #'string=)
-               "their dependencies are found missing")
-           (ok (equal (sort (copy-list missing) #'string<)
-                      (sort (copy-list whole-missing) #'string<))
-               "the named system misses what the whole-project walk misses"))
-      (setf asdf:*central-registry* (remove dir asdf:*central-registry*))
-      (dolist (name systems)
-        (asdf:clear-system name))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let* ((stamp (format nil "~(~36r~)" (random (expt 36 8))))
+           (main (format nil "cl-repo-398-~a" stamp))
+           (dep-a (format nil "cl-repo-398-dep-a-~a" stamp))
+           (dep-b (format nil "cl-repo-398-dep-b-~a" stamp))
+           (dir (uiop:ensure-directory-pathname
+                 (merge-pathnames (format nil "~a/" main) (uiop:temporary-directory))))
+           (systems (mapcar (lambda (s) (format nil "~a~a" main s))
+                            '("" "/tests" "/async" "/async/tests" "/more" "/final"))))
+      (ensure-directories-exist dir)
+      (with-open-file (out (merge-pathnames (format nil "~a.asd" main) dir) :direction :output)
+        (destructuring-bind (m tests async async-tests more final) systems
+          (format out "(defsystem ~s :in-order-to ((test-op (load-op ~s ~s) (test-op ~s))))~%"
+                  m tests async-tests more)
+          (format out "(defsystem ~s :depends-on (~s))~%" tests m)
+          (format out "(defsystem ~s :depends-on (~s))~%" async dep-a)
+          (format out "(defsystem ~s :depends-on (~s))~%" async-tests async)
+          (format out "(defsystem ~s :in-order-to ((test-op (load-op ~s))))~%" more final)
+          (format out "(defsystem ~s :depends-on (~s))~%" final dep-b)))
+      (push dir asdf:*central-registry*)
+      (unwind-protect
+           (multiple-value-bind (closure missing whole-missing)
+               (let ((*standard-output* (make-broadcast-stream)))
+                 (multiple-value-bind (closure missing)
+                     (cl-repository-client/project::project-closure dir main nil)
+                   (values closure missing
+                           (nth-value 1 (cl-repository-client/project::project-closure
+                                         dir nil nil)))))
+             (ok (member (fourth systems) closure :test #'string=)
+                 "the system the test-op loads is walked")
+             (ok (member (sixth systems) closure :test #'string=)
+                 "and the one a delegated test-op loads")
+             (ok (subsetp (list dep-a dep-b) missing :test #'string=)
+                 "their dependencies are found missing")
+             (ok (equal (sort (copy-list missing) #'string<)
+                        (sort (copy-list whole-missing) #'string<))
+                 "the named system misses what the whole-project walk misses"))
+        (setf asdf:*central-registry* (remove dir asdf:*central-registry*))
+        (dolist (name systems)
+          (asdf:clear-system name))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest reload-safety-of-loaded-systems
   (ok (not (cl-repository-client/project:reload-safe-system-p "cl+ssl"))
@@ -958,24 +955,25 @@
         "the list is consulted by primary name")))
 
 (deftest required-minimums-walk-the-dependency-closure
-  (let* ((stamp (format nil "~(~36r~)" (random (expt 36 8))))
-         (main (format nil "cl-repo-mins-~a" stamp))
-         (dir (uiop:ensure-directory-pathname
-               (merge-pathnames (format nil "~a/" main) (uiop:temporary-directory))))
-         (asd (merge-pathnames (format nil "~a.asd" main) dir)))
-    (ensure-directories-exist dir)
-    (unwind-protect
-         (progn
-           (with-open-file (out asd :direction :output)
-             (format out "(defsystem ~s :depends-on ((:version \"alexandria\" \"99.0\") ~s))~%(defsystem ~s :depends-on ((:version \"alexandria\" \"98.0\")))~%"
-                     main (format nil "~a/part" main) (format nil "~a/part" main)))
-           (asdf:load-asd asd)
-           (let ((mins (cl-repository-client/project::required-minimums (list main))))
-             (ok (equal "99.0" (cdr (assoc "alexandria" mins :test #'string=)))
-                 "the highest minimum across the closure")))
-      (asdf:clear-system main)
-      (asdf:clear-system (format nil "~a/part" main))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let* ((stamp (format nil "~(~36r~)" (random (expt 36 8))))
+           (main (format nil "cl-repo-mins-~a" stamp))
+           (dir (uiop:ensure-directory-pathname
+                 (merge-pathnames (format nil "~a/" main) (uiop:temporary-directory))))
+           (asd (merge-pathnames (format nil "~a.asd" main) dir)))
+      (ensure-directories-exist dir)
+      (unwind-protect
+           (progn
+             (with-open-file (out asd :direction :output)
+               (format out "(defsystem ~s :depends-on ((:version \"alexandria\" \"99.0\") ~s))~%(defsystem ~s :depends-on ((:version \"alexandria\" \"98.0\")))~%"
+                       main (format nil "~a/part" main) (format nil "~a/part" main)))
+             (asdf:load-asd asd)
+             (let ((mins (cl-repository-client/project::required-minimums (list main))))
+               (ok (equal "99.0" (cdr (assoc "alexandria" mins :test #'string=)))
+                   "the highest minimum across the closure")))
+        (asdf:clear-system main)
+        (asdf:clear-system (format nil "~a/part" main))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest older-native-system-is-reported-not-reloaded
   (let ((cl-repository-client/project:*reload-unsafe-systems* '("alexandria")))
@@ -1015,29 +1013,28 @@
 (deftest sync-and-test-image-share-the-explicit-trees
   "REGISTER-PROJECT (sync, test-setup) carries CL_SOURCE_REGISTRY trees; the
    test image is started with that same parameter."
-  (let* ((dir (uiop:ensure-directory-pathname
-               (merge-pathnames (format nil "cl-repo-99-~D/" (random 1000000 (make-random-state t)))
-                                (uiop:temporary-directory))))
-         (side (merge-pathnames "side/" dir))
-         (project (merge-pathnames "project/" dir))
-         (saved asdf:*source-registry-parameter*))
-    (ensure-directories-exist side)
-    (ensure-directories-exist project)
-    (with-open-file (o (merge-pathnames "cl-repo-99-side.asd" side) :direction :output)
-      (write-string "(defsystem \"cl-repo-99-side\" :version \"9.9.9\")" o))
-    (unwind-protect
-         (call-with-env "CL_SOURCE_REGISTRY"
-                        (format nil "(:source-registry (:tree ~S) :inherit-configuration)"
-                                (namestring side))
-           (lambda ()
-             (cl-repository-client/project:register-project project)
-             (let ((param asdf/source-registry:*source-registry-parameter*))
-               (ok (member (list :tree (namestring side)) param :test #'equal))
-               (ok (not (member :inherit-configuration param))))
-             (ok (system-satisfied-p "cl-repo-99-side" "9.9.9"))))
-      (asdf:clear-system "cl-repo-99-side")
-      (asdf:initialize-source-registry saved)
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let* ((dir (uiop:ensure-directory-pathname
+                 (merge-pathnames (format nil "cl-repo-99-~D/" (random 1000000 (make-random-state t)))
+                                  (uiop:temporary-directory))))
+           (side (merge-pathnames "side/" dir))
+           (project (merge-pathnames "project/" dir)))
+      (ensure-directories-exist side)
+      (ensure-directories-exist project)
+      (with-open-file (o (merge-pathnames "cl-repo-99-side.asd" side) :direction :output)
+        (write-string "(defsystem \"cl-repo-99-side\" :version \"9.9.9\")" o))
+      (unwind-protect
+           (call-with-env "CL_SOURCE_REGISTRY"
+                          (format nil "(:source-registry (:tree ~S) :inherit-configuration)"
+                                  (namestring side))
+                          (lambda ()
+                            (cl-repository-client/project:register-project project)
+                            (let ((param asdf/source-registry:*source-registry-parameter*))
+                              (ok (member (list :tree (namestring side)) param :test #'equal))
+                              (ok (not (member :inherit-configuration param))))
+                            (ok (system-satisfied-p "cl-repo-99-side" "9.9.9"))))
+        (asdf:clear-system "cl-repo-99-side")
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest sbcl-startup-eval-follows-the-runtime-options
   "#130: the startup --eval goes after SBCL's runtime options; --script keeps

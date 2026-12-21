@@ -11,6 +11,7 @@
 (defsystem "cl-repository-packager/tests"
   :pathname "tests/packager"
   :depends-on ("cl-repository-packager" "rove"
+               "cl-repository-test-support"
                ;; round trip: the client extracts what the packager packs (#392)
                "cl-repository-client")
   :serial t
@@ -27,8 +28,10 @@
                (:file "ci-lib-test")
                (:file "all"))
   :perform (test-op (o c)
-            (unless (symbol-call :rove :run c)
-              (error "Tests failed: ~A" (component-name c)))))
+                    (symbol-call :cl-repository-test-support :call-with-suite-asdf-state
+                                 (lambda ()
+                                   (unless (symbol-call :rove :run c)
+                                     (error "Tests failed: ~A" (component-name c)))))))
 
 (register-system-packages "babel" '(:babel))
 (register-system-packages "salza2" '(:salza2))

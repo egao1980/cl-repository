@@ -1,5 +1,6 @@
 (defpackage :cl-repository/tests/integration
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-oci-client/registry #:make-registry #:ping)
   (:import-from :cl-oci-client/push #:push-blob-monolithic #:push-manifest)
   (:import-from :cl-oci-client/pull #:pull-manifest #:pull-blob #:manifest-exists-p #:blob-exists-p)
@@ -32,6 +33,10 @@
   (:import-from :cl-oci/config #:+role-source+)
   (:import-from :babel #:string-to-octets))
 (in-package :cl-repository/tests/integration)
+
+(each-around (run)
+             (with-asdf-state ()
+               (funcall run)))
 
 (defparameter *registry-url* "http://localhost:5050")
 (defparameter *test-namespace* "cl-repo-test")

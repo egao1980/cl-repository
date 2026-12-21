@@ -1,5 +1,6 @@
 (defpackage :cl-oci-client/tests/registry-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-oci-client/registry #:make-registry #:registry-url #:parse-reference))
 (in-package :cl-oci-client/tests/registry-test)
 
@@ -44,35 +45,37 @@
       (setf (uiop:getenv "CL_REPO_HTTP_BACKEND") (or old "")))))
 
 (deftest http-backend-selection
-  ;; explicit dexador
-  (%with-backend-env "dexador"
-    (lambda ()
-      (ok (cl-oci-client/http:ensure-http-backend))
-      (ok (eq :dexador (cl-oci-client/http:http-backend-kind)))))
-  ;; auto: the async stack when it loads here, else dexador
-  (%with-backend-env "auto"
-    (lambda ()
-      (ok (cl-oci-client/http:ensure-http-backend))
-      (ok (member (cl-oci-client/http:http-backend-kind) '(:async :dexador)))))
-  ;; unset: the same as auto, except on ABCL (no socket fd for libuv)
-  (ok (eq #+abcl :dexador #-abcl :auto (cl-oci-client/http::%default-backend-choice)))
-  (%with-backend-env "bogus"
-    (lambda ()
-      (ok (signals (cl-oci-client/http:ensure-http-backend) 'error)))))
+  (with-asdf-state ()
+    ;; explicit dexador
+    (%with-backend-env "dexador"
+                       (lambda ()
+                         (ok (cl-oci-client/http:ensure-http-backend))
+                         (ok (eq :dexador (cl-oci-client/http:http-backend-kind)))))
+    ;; auto: the async stack when it loads here, else dexador
+    (%with-backend-env "auto"
+                       (lambda ()
+                         (ok (cl-oci-client/http:ensure-http-backend))
+                         (ok (member (cl-oci-client/http:http-backend-kind) '(:async :dexador)))))
+    ;; unset: the same as auto, except on ABCL (no socket fd for libuv)
+    (ok (eq #+abcl :dexador #-abcl :auto (cl-oci-client/http::%default-backend-choice)))
+    (%with-backend-env "bogus"
+                       (lambda ()
+                         (ok (signals (cl-oci-client/http:ensure-http-backend) 'error))))))
 
 (deftest http-exchange-reuses-its-client
   ;; One client per (backend verify http-version): a run of pulls shares one
   ;; client and its connection pool, not a client per request.
-  (%with-backend-env "dexador"
-    (lambda ()
-      (let ((cl-oci-client/http::*http-clients* '()))
-        (cl-oci-client/http:ensure-http-backend)
-        (let ((a (cl-oci-client/http::%http-client t))
-              (b (cl-oci-client/http::%http-client t))
-              (c (cl-oci-client/http::%http-client nil)))
-          (ok (eq a b))
-          (ok (not (eq a c)))
-          (ok (= 2 (length cl-oci-client/http::*http-clients*))))))))
+  (with-asdf-state ()
+    (%with-backend-env "dexador"
+                       (lambda ()
+                         (let ((cl-oci-client/http::*http-clients* '()))
+                           (cl-oci-client/http:ensure-http-backend)
+                           (let ((a (cl-oci-client/http::%http-client t))
+                                 (b (cl-oci-client/http::%http-client t))
+                                 (c (cl-oci-client/http::%http-client nil)))
+                             (ok (eq a b))
+                             (ok (not (eq a c)))
+                             (ok (= 2 (length cl-oci-client/http::*http-clients*)))))))))
 
 (deftest blob-timeout-reads-the-environment
   (let ((old (uiop:getenv "CL_REPO_BLOB_TIMEOUT")))

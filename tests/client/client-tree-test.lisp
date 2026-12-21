@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/tests/client-tree-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-repository-client/client-tree
                 #:release-directory-name
                 #:client-tree-copies
@@ -69,20 +70,17 @@
 (defmacro with-client-tree ((dest &rest vars) &body body)
   "BODY with DEST a fresh client tree and the registry, the own-copies state
    and ASDF's search functions restored afterwards."
-  `(let* ((,dest (%tmp))
-          (saved asdf/source-registry:*source-registry-parameter*)
-          (cl-repository-client/installer::*systems-root* (merge-pathnames "no-systems/" ,dest))
-          (*locked-versions* '())
-          (*own-copies* '())
-          (*client-tree-copies* '())
-          (asdf:*system-definition-search-functions*
-            (copy-list asdf:*system-definition-search-functions*))
-          ,@vars)
-     (unwind-protect (progn ,@body)
-       (dolist (name '("cl-repo-207-a" "cl-repo-207-c" "cl-repo-207-cli"))
-         (asdf:clear-system name))
-       (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry))
-       (uiop:delete-directory-tree ,dest :validate t :if-does-not-exist :ignore))))
+  `(with-asdf-state ()
+     (let* ((,dest (%tmp))
+            (cl-repository-client/installer::*systems-root* (merge-pathnames "no-systems/" ,dest))
+            (*locked-versions* '())
+            (*own-copies* '())
+            (*client-tree-copies* '())
+            (asdf:*system-definition-search-functions*
+              (copy-list asdf:*system-definition-search-functions*))
+            ,@vars)
+       (unwind-protect (progn ,@body)
+         (uiop:delete-directory-tree ,dest :validate t :if-does-not-exist :ignore)))))
 
 (deftest issue-207-the-newest-release-in-the-client-tree-wins
   (with-client-tree (dest)

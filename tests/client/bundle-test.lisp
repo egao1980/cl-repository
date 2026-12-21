@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/tests/bundle-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-repository-client/bundle
                 #:cmd-bundle #:bundle-settings #:bundle-executable-name #:bundle-source
                 #:bundle-error #:bundle-no-entry-point))
@@ -7,22 +8,22 @@
 
 (defmacro with-project ((dir asd-text &optional (name "bundle-demo")) &body body)
   "A project directory DIR holding NAME.asd (ASD-TEXT) and src/main.lisp."
-  `(let ((,dir (uiop:ensure-directory-pathname
-                (merge-pathnames (format nil "cl-repo-bundle-~a/" (random 100000000))
-                                 (uiop:temporary-directory)))))
-     (ensure-directories-exist (merge-pathnames "src/" ,dir))
-     (unwind-protect
-          (progn
-            (with-open-file (s (merge-pathnames (format nil "~a.asd" ,name) ,dir)
-                               :direction :output :if-exists :supersede)
-              (write-string ,asd-text s))
-            (with-open-file (s (merge-pathnames "src/main.lisp" ,dir)
-                               :direction :output :if-exists :supersede)
-              (write-string *main* s))
-            (asdf:load-asd (merge-pathnames (format nil "~a.asd" ,name) ,dir))
-            ,@body)
-       (asdf:clear-system ,name)
-       (uiop:delete-directory-tree ,dir :validate t :if-does-not-exist :ignore))))
+  `(with-asdf-state ()
+     (let ((,dir (uiop:ensure-directory-pathname
+                  (merge-pathnames (format nil "cl-repo-bundle-~a/" (random 100000000))
+                                   (uiop:temporary-directory)))))
+       (ensure-directories-exist (merge-pathnames "src/" ,dir))
+       (unwind-protect
+            (progn
+              (with-open-file (s (merge-pathnames (format nil "~a.asd" ,name) ,dir)
+                                 :direction :output :if-exists :supersede)
+                (write-string ,asd-text s))
+              (with-open-file (s (merge-pathnames "src/main.lisp" ,dir)
+                                 :direction :output :if-exists :supersede)
+                (write-string *main* s))
+              (asdf:load-asd (merge-pathnames (format nil "~a.asd" ,name) ,dir))
+              ,@body)
+         (uiop:delete-directory-tree ,dir :validate t :if-does-not-exist :ignore)))))
 
 (defparameter *main*
   "(defpackage #:bundle-demo (:use #:cl) (:export #:main))

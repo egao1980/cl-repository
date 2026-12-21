@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/tests/coverage-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-repository-client/coverage
                 #:read-lcov #:coverage-total #:coverage-percent
                 #:file-coverage-file #:file-coverage-lines-hit #:file-coverage-lines
@@ -131,27 +132,28 @@ end_of_record
     (write-string text o)))
 
 (defun call-with-covdemo (fail thunk &optional gc)
-  (let* ((name (format nil "cl-repo-covdemo-~36r" (random (expt 36 6) (make-random-state t))))
-         (dir (uiop:ensure-directory-pathname
-               (merge-pathnames name (uiop:temporary-directory))))
-         (cl-repository-client/project:*test-in-subprocess* t))
-    (write-file (merge-pathnames (format nil "~a.asd" name) dir)
-                (format nil "(defsystem ~s :components ((:file \"main\"))
+  (with-asdf-state ()
+    (let* ((name (format nil "cl-repo-covdemo-~36r" (random (expt 36 6) (make-random-state t))))
+           (dir (uiop:ensure-directory-pathname
+                 (merge-pathnames name (uiop:temporary-directory))))
+           (cl-repository-client/project:*test-in-subprocess* t))
+      (write-file (merge-pathnames (format nil "~a.asd" name) dir)
+                  (format nil "(defsystem ~s :components ((:file \"main\"))
                                :in-order-to ((test-op (test-op ~s))))
                              (defsystem ~s :depends-on (~s) :components ((:file \"extra\")))
                              (defsystem ~s :depends-on (~s ~s) :pathname \"tests\"
                                :components ((:file \"main-test\"))
                                :perform (test-op (o c) (uiop:symbol-call :covdemo-test :run)))"
-                        name (format nil "~a/tests" name)
-                        (format nil "~a/extra" name) name
-                        (format nil "~a/tests" name) name (format nil "~a/extra" name)))
-    (write-file (merge-pathnames "extra.lisp" dir)
-                "(defpackage :covdemo-extra (:use :cl) (:export #:twice))
+                          name (format nil "~a/tests" name)
+                          (format nil "~a/extra" name) name
+                          (format nil "~a/tests" name) name (format nil "~a/extra" name)))
+      (write-file (merge-pathnames "extra.lisp" dir)
+                  "(defpackage :covdemo-extra (:use :cl) (:export #:twice))
 (in-package :covdemo-extra)
 (defun twice (n) (* 2 n))
 ")
-    (write-file (merge-pathnames "main.lisp" dir)
-                "(defpackage :covdemo (:use :cl) (:export #:classify))
+      (write-file (merge-pathnames "main.lisp" dir)
+                  "(defpackage :covdemo (:use :cl) (:export #:classify))
 (in-package :covdemo)
 (defun classify (n)
   (if (plusp n)
@@ -160,8 +162,8 @@ end_of_record
 (defun unused (n)
   (format nil \"~a\" n))
 ")
-    (write-file (merge-pathnames "tests/main-test.lisp" dir)
-                (format nil "(defpackage :covdemo-test (:use :cl) (:export #:run))
+      (write-file (merge-pathnames "tests/main-test.lisp" dir)
+                  (format nil "(defpackage :covdemo-test (:use :cl) (:export #:run))
 (in-package :covdemo-test)
 (defun run ()
   ~:[~;(sb-ext:gc :full t)~]
@@ -169,14 +171,14 @@ end_of_record
   (assert (= 4 (covdemo-extra:twice 2)))
   ~:[~;(error \"failing on purpose\")~])
 " gc fail))
-    (unwind-protect
-         (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" dir)))
-           (ensure-directories-exist cl-repository-client/installer::*systems-root*)
-           (funcall thunk name dir))
-      (asdf:clear-system name)
-      (asdf:clear-system (format nil "~a/tests" name))
-      (asdf:clear-system (format nil "~a/extra" name))
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+      (unwind-protect
+           (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" dir)))
+             (ensure-directories-exist cl-repository-client/installer::*systems-root*)
+             (funcall thunk name dir))
+        (asdf:clear-system name)
+        (asdf:clear-system (format nil "~a/tests" name))
+        (asdf:clear-system (format nil "~a/extra" name))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (defmacro with-covdemo ((name dir &key fail gc) &body body)
   `(call-with-covdemo ,fail (lambda (,name ,dir) (declare (ignorable ,name ,dir)) ,@body) ,gc))

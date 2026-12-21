@@ -1,5 +1,6 @@
 (defpackage :cl-repository-packager/tests/source-adapter-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-oci/annotations #:+ann-source+ #:+ann-revision+ #:+ann-version+)
   (:import-from :cl-oci/descriptor #:descriptor-annotations)
   (:import-from :cl-repository-packager/source-adapter
@@ -61,32 +62,34 @@
       (uiop:delete-directory-tree source-dir :validate t :if-does-not-exist :ignore))))
 
 (deftest build-package-from-source-requires-system-when-ambiguous
-  (let ((source-dir (make-temp-source-dir)))
-    (unwind-protect
-         (progn
-           (write-test-system source-dir "app-main")
-           (write-test-system source-dir "app-extra")
-           (ok (signals (build-package-from-source source-dir) 'error))
-           (multiple-value-bind (spec result)
-               (build-package-from-source source-dir :system-name "app-main")
-             (declare (ignore result))
-             (ok (string= (package-spec-name spec) "app-main"))))
-      (uiop:delete-directory-tree source-dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let ((source-dir (make-temp-source-dir)))
+      (unwind-protect
+           (progn
+             (write-test-system source-dir "app-main")
+             (write-test-system source-dir "app-extra")
+             (ok (signals (build-package-from-source source-dir) 'error))
+             (multiple-value-bind (spec result)
+                 (build-package-from-source source-dir :system-name "app-main")
+               (declare (ignore result))
+               (ok (string= (package-spec-name spec) "app-main"))))
+        (uiop:delete-directory-tree source-dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest build-package-from-source-version-override
   "`:version` must land on the spec before build-package so annotations
    (and thus the tarball prefix) match the forced OCI tag — cl-stack#174."
-  (let ((source-dir (make-temp-source-dir)))
-    (unwind-protect
-         (progn
-           (write-test-system source-dir "ver-lag" :version "0.1.6")
-           (multiple-value-bind (spec result)
-               (build-package-from-source source-dir
-                                          :system-name "ver-lag"
-                                          :version "0.1.7")
-             (ok (string= (package-spec-version spec) "0.1.7"))
-             (let* ((manifest (first (build-result-manifests result)))
-                    (ann (descriptor-annotations
-                          (built-manifest-descriptor manifest))))
-               (ok (string= (gethash +ann-version+ ann) "0.1.7")))))
-      (uiop:delete-directory-tree source-dir :validate t :if-does-not-exist :ignore))))
+  (with-asdf-state ()
+    (let ((source-dir (make-temp-source-dir)))
+      (unwind-protect
+           (progn
+             (write-test-system source-dir "ver-lag" :version "0.1.6")
+             (multiple-value-bind (spec result)
+                 (build-package-from-source source-dir
+                                            :system-name "ver-lag"
+                                            :version "0.1.7")
+               (ok (string= (package-spec-version spec) "0.1.7"))
+               (let* ((manifest (first (build-result-manifests result)))
+                      (ann (descriptor-annotations
+                            (built-manifest-descriptor manifest))))
+                 (ok (string= (gethash +ann-version+ ann) "0.1.7")))))
+        (uiop:delete-directory-tree source-dir :validate t :if-does-not-exist :ignore)))))

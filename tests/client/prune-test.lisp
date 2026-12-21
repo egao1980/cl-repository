@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/tests/prune-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-repository-client/prune
                 #:keep-reason #:locked-versions-in #:prune-plan #:prune-plan-versions
                 #:prune-plan-links #:prune-plan-fasls #:prune-plan-kept
@@ -152,33 +153,31 @@
 
 (deftest fasls-and-digest-entries-of-gone-versions-go
   (with-store (root)
-    (let* ((old (%install root "foo" "0.1.0"))
-           (new (%install root "foo" "0.2.0"))
-           (var (find-symbol "*OUTPUT-TRANSLATIONS*" "ASDF/OUTPUT-TRANSLATIONS"))
-           (impl (merge-pathnames (format nil "fasl/~a/" (cl-repository-client/asdf-integration:fasl-key)) root))
-           (other (merge-pathnames "fasl/other-lisp/" root)))
-      ;; This image's own translations come back when the binding ends.
-      (progv (list var) (list (symbol-value var))
-             (asdf:initialize-output-translations
-              `(:output-translations (t (,impl :**/ :*.*.*)) :ignore-inherited-configuration))
-             (let* ((true-old (uiop:truename* old))
-                    (below (uiop:subpathp (asdf:apply-output-translations true-old) impl))
-                    (fasl (merge-pathnames below impl))
-                    (other-fasl (merge-pathnames below other)))
-               (ensure-directories-exist fasl)
-               (ensure-directories-exist other-fasl)
-               (setf (gethash "sha256:old" *installed-digests*) (namestring old)
-                     (gethash "sha256:new" *installed-digests*) (namestring new))
-               (save-digest-cache)
-               (let ((plan (prune-plan :root root :client nil)))
-                 (ok (= 2 (length (prune-plan-fasls plan))) "every implementation's")
-                 (apply-prune-plan plan :root root)
-                 (ok (not (uiop:directory-exists-p fasl)))
-                 (ok (not (uiop:directory-exists-p other-fasl)))
-                 (clrhash *installed-digests*)
-                 (load-digest-cache)
-                 (ok (null (gethash "sha256:old" *installed-digests*)))
-                 (ok (gethash "sha256:new" *installed-digests*))))))))
+    (with-asdf-state ()
+      (let* ((old (%install root "foo" "0.1.0"))
+             (new (%install root "foo" "0.2.0"))
+             (impl (merge-pathnames (format nil "fasl/~a/" (cl-repository-client/asdf-integration:fasl-key)) root))
+             (other (merge-pathnames "fasl/other-lisp/" root)))
+        (asdf:initialize-output-translations
+         `(:output-translations (t (,impl :**/ :*.*.*)) :ignore-inherited-configuration))
+        (let* ((true-old (uiop:truename* old))
+               (below (uiop:subpathp (asdf:apply-output-translations true-old) impl))
+               (fasl (merge-pathnames below impl))
+               (other-fasl (merge-pathnames below other)))
+          (ensure-directories-exist fasl)
+          (ensure-directories-exist other-fasl)
+          (setf (gethash "sha256:old" *installed-digests*) (namestring old)
+                (gethash "sha256:new" *installed-digests*) (namestring new))
+          (save-digest-cache)
+          (let ((plan (prune-plan :root root :client nil)))
+            (ok (= 2 (length (prune-plan-fasls plan))) "every implementation's")
+            (apply-prune-plan plan :root root)
+            (ok (not (uiop:directory-exists-p fasl)))
+            (ok (not (uiop:directory-exists-p other-fasl)))
+            (clrhash *installed-digests*)
+            (load-digest-cache)
+            (ok (null (gethash "sha256:old" *installed-digests*)))
+            (ok (gethash "sha256:new" *installed-digests*))))))))
 
 ;;; #283: trees a repair swapped out wait in replaced/ for prune
 

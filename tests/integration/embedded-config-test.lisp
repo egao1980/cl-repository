@@ -24,32 +24,32 @@
 
 (deftest auto-package-spec-integration
   (testing "auto-package-spec reads :properties :cl-repo and builds+publishes successfully"
-    (let ((dir (make-embedded-config-source-dir)))
-      (unwind-protect
-           (progn
-             (asdf:initialize-source-registry
-              `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
-             (asdf:clear-system "embed-test")
-             ;; Introspect
-             (let ((spec (auto-package-spec "embed-test")))
-               (ok (string= (package-spec-name spec) "embed-test"))
-               (ok (string= (package-spec-version spec) "3.0.0"))
-               (ok (equal (cl-repository-packager/build-matrix::package-spec-provides spec)
-                          '("embed-test" "embed-test/core")))
-               (ok (null (package-spec-overlays spec)))
-               ;; Build
-               (let ((result (build-package spec)))
-                 (ok (typep result 'build-result))
-                 (ok (plusp (length (build-result-blobs result))))
-                 ;; Publish
-                (let* ((reg (make-registry *registry-url*))
-                       (repo (format nil "~a/embed-test" *test-namespace*))
-                       (digest (publish-package reg *test-namespace* "3.0.0" result spec)))
-                   (ok (stringp digest))
-                   (ok (search "sha256:" digest))
-                   ;; Verify image index round-trip
-                   (let ((idx (pull-manifest reg repo "3.0.0")))
-                     (ok (typep idx 'image-index))
-                     (ok (= (length (image-index-manifests idx)) 1)))))))
-        (asdf:clear-system "embed-test")
-        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
+    (with-asdf-state ()
+      (let ((dir (make-embedded-config-source-dir)))
+        (unwind-protect
+             (progn
+               (asdf:initialize-source-registry
+                `(:source-registry (:tree ,(namestring dir)) :inherit-configuration))
+               (asdf:clear-system "embed-test")
+               ;; Introspect
+               (let ((spec (auto-package-spec "embed-test")))
+                 (ok (string= (package-spec-name spec) "embed-test"))
+                 (ok (string= (package-spec-version spec) "3.0.0"))
+                 (ok (equal (cl-repository-packager/build-matrix::package-spec-provides spec)
+                            '("embed-test" "embed-test/core")))
+                 (ok (null (package-spec-overlays spec)))
+                 ;; Build
+                 (let ((result (build-package spec)))
+                   (ok (typep result 'build-result))
+                   (ok (plusp (length (build-result-blobs result))))
+                   ;; Publish
+                   (let* ((reg (make-registry *registry-url*))
+                          (repo (format nil "~a/embed-test" *test-namespace*))
+                          (digest (publish-package reg *test-namespace* "3.0.0" result spec)))
+                     (ok (stringp digest))
+                     (ok (search "sha256:" digest))
+                     ;; Verify image index round-trip
+                     (let ((idx (pull-manifest reg repo "3.0.0")))
+                       (ok (typep idx 'image-index))
+                       (ok (= (length (image-index-manifests idx)) 1)))))))
+          (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))

@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/tests/resolution-test
   (:use :cl :rove)
+  (:import-from :cl-repository-test-support #:call-with-asdf-state)
   (:import-from :cl-repository-client/constraint-builder
                 #:build-install-plan #:dependency-resolution-error
                 #:system-lookup-error #:with-resolution-cache #:list-tags/retry)
@@ -221,30 +222,28 @@
   "Lay out the store in FAKE's install tree, put it on the source registry and
    call THUNK with the log of OUTDATED-INSTALLS of avro333 and its value."
   (declare (ignore fake))
-  (let* ((root (cl-repository-client/installer:systems-root))
-         (tree (merge-pathnames "schema-avro333/0.1.2/" root))
-         (saved asdf:*source-registry-parameter*))
-    (ensure-directories-exist tree)
-    (dolist (name '("avro333" "schema-avro333"))
-      (with-open-file (o (merge-pathnames (format nil "~a.asd" name) tree)
-                         :direction :output :if-exists :supersede)
-        (format o "(defsystem ~s :version \"0.1.2\")~%" name)))
-    (cl-repository-client/installer::make-directory-link
-     (merge-pathnames "avro333" root) (merge-pathnames "schema-avro333/" root))
-    (unwind-protect
-         (let ((cl-repository-client/quickload:*registries* *registries*)
-               (cl-repository-client/asdf-integration:*locked-versions* nil)
-               (cl-repository-client/asdf-integration:*own-copies* nil))
-           (asdf:initialize-source-registry
-            `(:source-registry (:tree ,(namestring root)) :ignore-inherited-configuration))
-           (let* ((result nil)
-                  (log (with-output-to-string (*standard-output*)
-                         (let ((cl-oci/runtime:*quiet* nil))
-                           (setf result (cl-repository-client/quickload:outdated-installs
-                                         '("avro333")))))))
-             (funcall thunk result log)))
-      (asdf:clear-system "avro333")
-      (if saved (asdf:initialize-source-registry saved) (asdf:clear-source-registry)))))
+  (call-with-asdf-state
+   (lambda ()
+     (let* ((root (cl-repository-client/installer:systems-root))
+            (tree (merge-pathnames "schema-avro333/0.1.2/" root)))
+       (ensure-directories-exist tree)
+       (dolist (name '("avro333" "schema-avro333"))
+         (with-open-file (o (merge-pathnames (format nil "~a.asd" name) tree)
+                            :direction :output :if-exists :supersede)
+           (format o "(defsystem ~s :version \"0.1.2\")~%" name)))
+       (cl-repository-client/installer::make-directory-link
+        (merge-pathnames "avro333" root) (merge-pathnames "schema-avro333/" root))
+       (let ((cl-repository-client/quickload:*registries* *registries*)
+             (cl-repository-client/asdf-integration:*locked-versions* nil)
+             (cl-repository-client/asdf-integration:*own-copies* nil))
+         (asdf:initialize-source-registry
+          `(:source-registry (:tree ,(namestring root)) :ignore-inherited-configuration))
+         (let* ((result nil)
+                (log (with-output-to-string (*standard-output*)
+                       (let ((cl-oci/runtime:*quiet* nil))
+                         (setf result (cl-repository-client/quickload:outdated-installs
+                                       '("avro333")))))))
+           (funcall thunk result log)))))))
 
 (deftest installed-provides-link-to-an-alias-mount-is-resolved-again
   (with-fake (fake '(("avro333" ("0.1.1" (:image . "schema-avro333"))
