@@ -372,6 +372,68 @@
     (unless (or deleting (and (null versions) (null (prune-plan-replaced plan))))
       (format stream "~&Run cl-repo prune --delete to remove them.~%"))))
 
+(defun %orphan-source-p (parts)
+  "Only trust an absolute mirror below an available filesystem root."
+  (let* ((top (first parts))
+         (depth (cond ((member top '("Volumes" "mnt" "media" "net") :test #'string-equal) 2)
+                      ((and (equal top "run") (equal (second parts) "media")) 4)
+                      (t 1))))
+    (and (> (length parts) depth)
+         (every #'stringp parts)
+         (handler-case
+             (and (probe-file (make-pathname :directory (cons :absolute (subseq parts 0 depth))))
+                  (not (probe-file (make-pathname :directory (cons :absolute parts)))))
+           (file-error () nil)))))
+
+(defun %cache-children (dir)
+  "Do not walk a link out of this cache. Some Lisps return resolved paths."
+  (loop for child in (ignore-errors (uiop:subdirectories dir))
+        when (and (uiop:pathname-equal dir (uiop:pathname-parent-directory-pathname child))
+                  (uiop:pathname-equal child (uiop:truename* child)))
+          collect child))
+
+(defun %orphan-files (dir)
+  "Keep unrecognized files, including links that resolve outside DIR."
+  (loop for file in (ignore-errors (uiop:directory-files dir))
+        for type = (pathname-type file)
+        when (and type (or (member type '("fasl" "fas" "abcl" "fasc" "fsl") :test #'string-equal)
+                           (uiop:string-suffix-p type "fsl"))
+                  (uiop:pathname-equal dir (uiop:pathname-directory-pathname file))
+                  (uiop:pathname-equal file (uiop:truename* file)))
+          collect file))
+
+(defun %prune-orphan-fasls (deleting stream)
+  "Walk the cl-repo and plain ASDF mirrors separately, deepest first.
+   Delete individual compiled files only, never recursively delete a mirror."
+  (let* ((root (uiop:truename* (%fasl-root)))
+         (parent (uiop:truename* (uiop:pathname-parent-directory-pathname (%fasl-root))))
+         (count 0))
+    (labels ((walk (dir parts label)
+               (dolist (child (%cache-children dir))
+                 (walk child (append parts (list (%leaf child))) label))
+               (when (%orphan-source-p parts)
+                 (let ((files (%orphan-files dir)))
+                   (when files
+                     (let ((bytes (loop for f in files
+                                        sum (with-open-file (in f :element-type '(unsigned-byte 8)
+                                                                  :if-does-not-exist nil)
+                                              (if in (file-length in) 0)))))
+                       (when (and deleting (%orphan-source-p parts))
+                         (dolist (f files) (delete-file f))
+                         (ignore-errors (uiop:delete-empty-directory dir)))
+                       (incf count)
+                       (format stream "~&  ~a orphan fasls ~a (~a)~%" label dir (%size bytes))))))))
+      (when (and root parent (uiop:pathname-equal root (merge-pathnames
+                                                        (format nil "~a/" (%leaf (%fasl-root))) parent)))
+        (dolist (impl (%cache-children root)) (walk impl nil "cl-repo")))
+      (when (and parent (equal "cl-repo" (%leaf (%fasl-root))))
+        (dolist (impl (%cache-children parent))
+          (when (some (lambda (prefix) (uiop:string-prefix-p prefix (%leaf impl)))
+                      '("sbcl-" "ccl-" "ecl-" "abcl-" "clisp-" "cmucl-" "lispworks-" "allegro-"))
+            (walk impl nil "ASDF")))))
+    (when (and (plusp count) (not deleting))
+      (format stream "~&Run cl-repo prune --delete to remove orphan fasls.~%"))))
+
 (defun cmd-prune (&key delete locks (directory (uiop:getcwd)) (stream *standard-output*))
   "cl-repo prune: report the store's superseded versions, delete them with
    DELETE (never under --dry-run). Kept: each system's newest version, the
@@ -390,4 +452,5 @@
     (when deleting
       (apply-prune-plan plan))
     (report-prune-plan plan deleting stream)
+    (%prune-orphan-fasls deleting stream)
     plan))

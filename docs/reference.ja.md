@@ -384,6 +384,8 @@ cl-repo publish --overlay
 
 `cl-repo install` と `sync` はストアからバージョンを削除しません。`cl-repo prune` はもう使われていないバージョンとその容量を表示し、`cl-repo prune --delete` で削除します。
 
+`prune` はソースディレクトリが消えたコンパイル済みファイルも一覧にし、cl-repo と通常の ASDF のキャッシュを容量とともに別々に表示します。`--delete` はこれらのファイルと空になったディレクトリを削除します。最上位のディレクトリがない場合や `/Volumes`、`/mnt`、`/media` のボリュームが見つからない場合はスキップします。`--dry-run` を指定すると削除しません。
+
 ```sh
 cl-repo prune                         # 表示のみ
 cl-repo prune --lock ../other-project # そのプロジェクトの lock にあるものも残す
