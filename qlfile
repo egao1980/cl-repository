@@ -43,6 +43,11 @@ github egao1980/process-protocol
 github egao1980/process-backend-uiop
 github egao1980/ip-protocol
 github egao1980/http-encoding-chipz
+# http-backend-async loads both encoding adapters at system load (#447).
+github egao1980/cl-stack-brotli
+github egao1980/http-encoding-brotli
+github egao1980/cl-stack-zstd
+github egao1980/http-encoding-zstd
 # 0.2.11: qlot cannot read 0.3.0's (:feature … (:version …)) dependency, so it
 # installs none of dexador's dependencies (fast-http, …; #467)
 github egao1980/http-backend-dexador :ref 15582a64080a9ee23f20bcf5f8aeca2782d24184
