@@ -22,7 +22,7 @@
                 #:install-result-overlay-digest #:install-result-overlay-digests
                 #:install-result-registry-url
                 #:systems-root #:system-install-path #:installed-package
-                #:client-tree-package #:provides-link-target)
+                #:client-tree-package #:provides-link-target #:install-truename)
   (:import-from :cl-repository-client/digest-cache
                 #:digest-already-installed-p #:record-installed-digest #:load-digest-cache)
   (:import-from :cl-repository-client/constraint-builder
@@ -30,7 +30,7 @@
                 #:list-tags/retry #:system-lookup-error #:report-lookup-failure-p
                 #:fetch-available-versions #:fetch-versions-batch #:with-resolution-cache
                 #:*resolution-cache* #:make-resolution-cache #:choosable-tags
-                #:fetch-configs-batch #:own-image-p)
+                #:fetch-configs-batch #:own-image-p #:build-image-plan)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version #:version<)
   (:import-from :cl-repository-client/dep-satisfy
                 #:asdf-dep-spec #:system-direct-dep-specs #:system-satisfied-p #:note-minimum
@@ -177,15 +177,16 @@
    `cl-repo install`). CMD-SYNC binds it to collect the results: a sync writes
    the project's whole dependency closure to its lock, or nothing (--no-lock).")
 
-(defun record-lockfile-entry (result)
-  "Note a system ENSURE-SYSTEMS installed: the registry prefers its version
+(defun record-lockfile-entry (result &key (prefer t))
+  "Note a system ENSURE-SYSTEMS installed: by default the registry prefers its version
    from now on, and *INSTALL-RECORDER* gets RESULT."
   (when (and (install-result-name result)
              (install-result-version result))
     ;; The registry prefers locked versions; the lock read when the
     ;; project was registered still named the old ones, so a version
     ;; installed now must replace them or the rescan keeps the old copy.
-    (prefer-installed-version (install-result-name result) (install-result-version result))
+    (when prefer
+      (prefer-installed-version (install-result-name result) (install-result-version result)))
     (handler-case (funcall *install-recorder* result)
       (error (e)
         (msg "~&; cl-repo: warning: could not update lockfile: ~a~%" e)))))
@@ -349,13 +350,17 @@
 
 (defun ensure-systems (systems &key silent version force minimum
                                  with sources deny allow default-source
-                                 config-path)
+                                 config-path (for-image :current))
   "Resolve and install SYSTEMS from OCI registries, then Quicklisp for leftovers.
    Does **not** ASDF-load — use for CI install before overlays are wired.
    Same keyword args as LOAD-SYSTEM (SOURCES/DENY/ALLOW/DEFAULT-SOURCE, WITH, …).
 
    Resolution order per system: configured registries (e.g. ghcr.io packages
-   published from GitHub via cl-stack-systems) → QL fallback when policy allows."
+   published from GitHub via cl-stack-systems) → QL fallback when policy allows.
+   FOR-IMAGE :CURRENT uses this image. :FRESH requires a complete private OCI
+   closure, reuses installed versions and returns the requested names and an
+   ASDF source registry for a fresh image. It never loads the installed systems."
+  (ecase for-image ((:current :fresh)))
   (ensure-config-loaded config-path)
   (call-with-policy-overrides
    sources deny allow default-source
@@ -366,6 +371,9 @@
             (*pull-cache* (or *pull-cache* (make-hash-table :test 'equal)))
             (system-list (mapcar (lambda (s) (string-downcase (string s)))
                                  (if (listp systems) systems (list systems)))))
+       (when (eq for-image :fresh)
+         (return-from ensure-systems
+           (values system-list (fresh-image-registry system-list version minimum with))))
        (ensure-snapshot)
        (load-digest-cache)
        (let ((plan (compute-install-plan system-list :version version :force force
@@ -709,24 +717,74 @@
                   (loaded-copy-satisfied-p name minimum))
               nil))))
 
-(defun installed-asd-file (name)
-  "The .asd defining NAME in the newest installed copy of its primary system,
+(defun installed-asd-file (name &optional directory)
+  "The .asd defining NAME in DIRECTORY or the newest installed copy of its primary system,
    or NIL."
   (let* ((primary (asdf:primary-system-name (string-downcase (string name))))
-         (version (installed-system-version primary))
-         (dir (and version
-                   (merge-pathnames (format nil "~a/~a/" primary version) (systems-root))))
+         (dir (or directory
+                  (let ((version (installed-system-version primary)))
+                    (when version
+                      (merge-pathnames (format nil "~a/~a/" primary version) (systems-root))))))
          (file (format nil "~a.asd" primary)))
     (when dir
       (or (probe-file (merge-pathnames file dir))
           (ignore-errors
-           (block found
-             (uiop:collect-sub*directories
-              dir (constantly t) (constantly t)
-              (lambda (sub)
-                (let ((asd (probe-file (merge-pathnames file sub))))
-                  (when asd (return-from found asd)))))
-             nil))))))
+            (block found
+              (uiop:collect-sub*directories
+               dir (constantly t) (constantly t)
+               (lambda (sub)
+                 (let ((asd (probe-file (merge-pathnames file sub))))
+                   (when asd (return-from found asd)))))
+              nil))))))
+
+(defun image-requirements (names version minimum with)
+  "Requested systems to solve together. Keep every constraint on a shared root."
+  (let ((requirements nil))
+    (flet ((request (name version minimum)
+             (let ((primary (asdf-primary-system-name name)))
+               (unless (or (implementation-system-p name) (implementation-system-p primary))
+                 (push (list name (unless (latest-version-p version) version) minimum)
+                       requirements)))))
+      (dolist (name names)
+        (request name version minimum))
+      (dolist (extra with)
+        (if (consp extra)
+            (request (string-downcase (string (first extra))) (getf (rest extra) :version) nil)
+            (request (string-downcase (string extra)) nil nil))))
+    (nreverse requirements)))
+
+(defun image-install-directory (name version registries)
+  "Return the real version directory containing NAME's definition.
+   A copy in the launcher's registry cannot satisfy this check."
+  (let* ((path (system-install-path name version))
+         (result (unless (uiop:directory-exists-p path)
+                   (let ((*registries* registries))
+                     (ensure-system-installed name :version version))))
+         (dir (install-truename (if result (install-result-path result) path))))
+    (unless (and dir
+                 (equal version (nth-value 1 (installed-package dir)))
+                 (let ((asd (installed-asd-file name dir)))
+                   (and asd (uiop:subpathp (install-truename asd) dir))))
+      (error 'dependency-resolution-error
+             :message (format nil "No private installation of ~a ~a under ~a"
+                              name version (systems-root))))
+    (when result
+      (record-lockfile-entry result :prefer nil)
+      (when (install-result-index-digest result)
+        (record-installed-digest (install-result-index-digest result) dir)))
+    (namestring dir)))
+
+(defun fresh-image-registry (names version minimum with)
+  "Resolve every requirement, including those of already installed packages."
+  (let* ((roots (image-requirements names version minimum with))
+         (selection (build-image-plan roots *registries*))
+         (directories nil))
+    (load-digest-cache)
+    (loop for (name tag registries) in selection
+          do (pushnew (image-install-directory name tag registries) directories :test #'string=))
+    (append (list :source-registry)
+            (loop for dir in (sort directories #'string<) collect (list :tree dir))
+            (list :ignore-inherited-configuration))))
 
 (defun literal-dep-specs (file name)
   "(name . minimum) specs of system NAME's literal :DEPENDS-ON and

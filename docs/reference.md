@@ -97,6 +97,25 @@ sh $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo sync
 
 For a project, `(cl-repo:cmd-sync :directory #p"/path/to/project/")` does what `cl-repo sync` does there: it installs the dependencies, writes `cl-repo.lock` and puts the project and its dependencies on the source registry, so `(asdf:load-system "my-project")` follows. Packages go to the store (`$XDG_DATA_HOME/cl-repository/systems/`), the same as with `install.sh`.
 
+**Install for a fresh image.** In the client, capture both values in one call. Pass the second value to the child as data, for example by printing it with `write` and reading it in the child.
+
+```lisp
+(multiple-value-bind (names registry)
+    (cl-repo:ensure-systems '("alexandria") :for-image :fresh)
+  (format *error-output* "Prepared ~S~%" names)
+  (write registry :readably t))
+```
+
+In the fresh image, initialize ASDF with the received form before looking up any systems.
+
+```lisp
+(require :asdf)
+(asdf:initialize-source-registry registry)
+(asdf:load-system "alexandria")
+```
+
+The registry includes only the selected version directories in the current store and ignores inherited configuration. The child needs access to those paths. The client reuses suitable installs and checks their transitive OCI dependencies without loading them. Systems supplied by the Lisp remain available. Resolution fails if a required package can only come from outside the store. The default `:for-image :current` can use systems already visible to the caller.
+
 ## Other Lisps: CCL
 
 Besides SBCL, cl-repo's CI tests CCL, ECL and ABCL ([ci.md](ci.md#other-implementations)). These steps use Clozure CL (CCL) from Roswell (`ros install ccl-bin`); for ECL or ABCL use their Roswell names (`ecl`, `abcl-bin`).

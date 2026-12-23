@@ -97,6 +97,25 @@ sh $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo sync
 
 プロジェクトでは `(cl-repo:cmd-sync :directory #p"/path/to/project/")` がそこでの `cl-repo sync` と同じことをする。依存を入れ、`cl-repo.lock` を書き、プロジェクトと依存をソースレジストリに入れるので、続けて `(asdf:load-system "my-project")` できる。パッケージは `install.sh` のときと同じストア（`$XDG_DATA_HOME/cl-repository/systems/`）に入る。
 
+**新しいイメージ用にインストールする。** クライアントで一度の呼び出しから二つの値を受け取る。第 2 の値はデータとして子プロセスに渡す。たとえば `write` で書き出し、子プロセスで読み込む。
+
+```lisp
+(multiple-value-bind (names registry)
+    (cl-repo:ensure-systems '("alexandria") :for-image :fresh)
+  (format *error-output* "準備したシステム ~S~%" names)
+  (write registry :readably t))
+```
+
+新しいイメージでは、システムを検索する前に受け取ったフォームで ASDF を初期化する。
+
+```lisp
+(require :asdf)
+(asdf:initialize-source-registry registry)
+(asdf:load-system "alexandria")
+```
+
+レジストリには現在のストアで選んだバージョンのディレクトリだけが入り、継承した設定は無視される。子プロセスからもこれらのパスにアクセスできる必要がある。クライアントは条件を満たすインストール済みのバージョンを再利用し、システムをロードせずに OCI の推移的依存関係を確認する。Lisp 処理系に付属するシステムは引き続き使える。必須パッケージがストアの外でしか見つからない場合、依存関係の解決はエラーになる。既定の `:for-image :current` では、呼び出し元から見えるシステムも使える。
+
 ## 他の Lisp: CCL
 
 cl-repo の CI は SBCL のほかに CCL、ECL、ABCL もテストしている（[ci.ja.md](ci.ja.md#他の処理系)）。ここでは Roswell の Clozure CL（CCL、`ros install ccl-bin`）を使う。ECL や ABCL では Roswell での名前（`ecl`、`abcl-bin`）に置き換える。

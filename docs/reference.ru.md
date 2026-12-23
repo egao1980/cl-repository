@@ -97,6 +97,25 @@ sh $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo sync
 
 Для проекта `(cl-repo:cmd-sync :directory #p"/path/to/project/")` делает то же, что `cl-repo sync` в его каталоге: ставит зависимости, пишет `cl-repo.lock` и добавляет проект и зависимости в source registry, так что дальше работает `(asdf:load-system "my-project")`. Пакеты попадают в хранилище (`$XDG_DATA_HOME/cl-repository/systems/`), как и при `install.sh`.
 
+**Установка для нового образа.** В клиенте получите оба значения за один вызов. Передайте второе значение дочернему процессу как данные, например запишите его через `write` и прочитайте в дочернем процессе.
+
+```lisp
+(multiple-value-bind (names registry)
+    (cl-repo:ensure-systems '("alexandria") :for-image :fresh)
+  (format *error-output* "Подготовлены системы ~S~%" names)
+  (write registry :readably t))
+```
+
+В новом образе инициализируйте ASDF полученной формой до первого поиска систем.
+
+```lisp
+(require :asdf)
+(asdf:initialize-source-registry registry)
+(asdf:load-system "alexandria")
+```
+
+Реестр содержит только каталоги выбранных версий в текущем хранилище и игнорирует унаследованную конфигурацию. Дочернему процессу нужен доступ к этим путям. Клиент использует уже установленные подходящие версии и проверяет их транзитивные зависимости OCI без загрузки систем. Системы из поставки Lisp остаются доступны. Если обязательный пакет доступен только вне хранилища, разрешение зависимостей завершается ошибкой. Режим по умолчанию `:for-image :current` учитывает системы, видимые в текущем образе.
+
 ## Другие Lisp: CCL
 
 Кроме SBCL, CI cl-repo проверяет CCL, ECL и ABCL ([ci.ru.md](ci.ru.md#другие-реализации)). Здесь используется Clozure CL (CCL) из Roswell (`ros install ccl-bin`); для ECL или ABCL подставьте их имена в Roswell (`ecl`, `abcl-bin`).
