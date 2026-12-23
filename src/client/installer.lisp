@@ -119,8 +119,8 @@
         (and (plusp (length text)) text)))))
 
 (defun record-installed-index-digest (dir digest)
-  (with-open-file (out (merge-pathnames +installed-digest-file+ (uiop:ensure-directory-pathname dir))
-                       :direction :output :if-exists :supersede :external-format :utf-8)
+  (with-atomic-output-file
+      (out (merge-pathnames +installed-digest-file+ (uiop:ensure-directory-pathname dir)))
     (write-string digest out)))
 
 ;;; #283: a tree that is not the image of its tag any more is installed
@@ -207,35 +207,39 @@
     aside))
 
 (defun call-with-install-directory (name version index-digest fn)
-  "Call FN with the directory to extract NAME VERSION (from INDEX-DIGEST)
-   into; when FN returns, the tree is the install directory of NAME VERSION.
-   That is the install directory itself, unless REPLACE-INSTALL-P: then a
-   fresh directory under staging/, which gets INDEX-DIGEST recorded and is
-   swapped in (SWAP-INSTALL-DIRECTORY). A staging tree that is not swapped
-   in is deleted. → FN's values."
-  (let ((dir (system-install-path name version)))
-    (if (not (replace-install-p dir index-digest))
-        (progn (ensure-directories-exist (merge-pathnames "x" dir))
-               (funcall fn dir))
-        (let ((staging (merge-pathnames (format nil "~a-~a-~a/" name version (install-stamp))
-                                        (staging-root)))
-              (done nil))
-          (msg "~&; cl-repo: ~a holds ~:[no recorded digest~;~:*~a~]; installing ~@[~a ~]beside it~%"
-               (uiop:native-namestring dir) (installed-index-digest dir) index-digest)
-          (unwind-protect
-               (progn
-                 (ensure-directories-exist (merge-pathnames "x" staging))
-                 (multiple-value-prog1 (funcall fn staging)
-                   (when index-digest
-                     (record-installed-index-digest staging index-digest))
-                   (let ((aside (swap-install-directory staging dir name version)))
-                     (setf done t)
-                     (msg "~&; cl-repo: replaced ~a; the old tree is in ~a until cl-repo prune~%"
-                          (uiop:native-namestring dir) (uiop:native-namestring aside)))))
-            (unless done
-              (uiop:delete-directory-tree staging
-                                          :validate (lambda (p) (uiop:subpathp p (staging-root)))
-                                          :if-does-not-exist :ignore)))))))
+  "Extract new and replacement versions outside the scanned systems tree.
+   Publish a complete version with its digest in one rename. Existing
+   compatible installations still accept overlays and repairs in place."
+  (let* ((dir (system-install-path name version))
+         (existing (uiop:directory-exists-p dir)))
+    (when (and existing (not (replace-install-p dir index-digest)))
+      (return-from call-with-install-directory (funcall fn dir)))
+    (let ((staging (merge-pathnames (format nil "~a-~a-~a/" name version (install-stamp))
+                                    (staging-root))))
+      (unwind-protect
+           (progn
+             (ensure-directories-exist staging)
+             (multiple-value-prog1 (funcall fn staging)
+               (when index-digest
+                 (record-installed-index-digest staging index-digest))
+               (cond
+                 (existing
+                  (let ((aside (swap-install-directory staging dir name version)))
+                    (msg "~&; cl-repo: replaced ~a; the old tree is in ~a until cl-repo prune~%"
+                         (uiop:native-namestring dir) (uiop:native-namestring aside))))
+                 (t
+                  (ensure-directories-exist (uiop:pathname-parent-directory-pathname dir))
+                  (handler-case (rename-directory staging dir)
+                    (file-error (e)
+                      ;; A concurrent sync can win the rename. Only its
+                      ;; complete, matching image satisfies this install.
+                      (unless (and index-digest
+                                   (equal index-digest (installed-index-digest dir)))
+                        (error e))))))))
+        (when (probe-file staging)
+          (uiop:delete-directory-tree staging
+                                      :validate (lambda (p) (uiop:subpathp p (staging-root)))
+                                      :if-does-not-exist :ignore))))))
 
 (defun installed-package (file)
   "(values package version) of the install directory systems/PACKAGE/VERSION/

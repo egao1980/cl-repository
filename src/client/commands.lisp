@@ -463,7 +463,8 @@ SOURCE-HANDLER is an optional function called for non-:ql entries."
   "Verify installed systems against their file manifests.
    Reports modified, added, and removed files.  When SYSTEM-NAME is given,
    checks only that system; otherwise checks all installed systems."
-  (let ((results (verify-all-systems (systems-root) :system-name system-name))
+  (let ((results (verify-all-systems (systems-root) :system-name system-name
+                                                    :link-target #'cl-repository-client/installer:provides-link-target))
         (problems 0))
     (if (null results)
         (msg "~&No installed systems found.~%")
@@ -475,12 +476,17 @@ SOURCE-HANDLER is an optional function called for non-:ql entries."
               (case status
                 (:ok
                  (msg "~&~a ~a  OK~%" name ver))
+                (:stale-link
+                 (incf problems)
+                 (msg "~&~a  STALE PROVIDES LINK (no version defines ~a.asd)~%" name name))
                 (:no-manifest
                  (incf problems)
                  (msg "~&~a ~a  NO MANIFEST (reinstall to generate)~%" name ver))
-                (:modified
+                ((:modified :missing-asd)
                  (incf problems)
-                 (msg "~&~a ~a  MODIFIED~%" name ver)
+                 (if (eq status :missing-asd)
+                     (msg "~&~a ~a  MISSING DEFINITION (expected ~a.asd)~%" name ver name)
+                     (msg "~&~a ~a  MODIFIED~%" name ver))
                  (dolist (f (verification-result-modified-files r))
                    (msg "~&  changed: ~a~%" f))
                  (dolist (f (verification-result-added-files r))

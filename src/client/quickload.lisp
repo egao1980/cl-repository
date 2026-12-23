@@ -347,8 +347,8 @@
              (and version (string= have (princ-to-string version)))))))
 
 (defun ensure-systems (systems &key silent version force minimum
-                                    with sources deny allow default-source
-                                    config-path)
+                                 with sources deny allow default-source
+                                 config-path)
   "Resolve and install SYSTEMS from OCI registries, then Quicklisp for leftovers.
    Does **not** ASDF-load — use for CI install before overlays are wired.
    Same keyword args as LOAD-SYSTEM (SOURCES/DENY/ALLOW/DEFAULT-SOURCE, WITH, …).
@@ -392,7 +392,9 @@
                      (installed-new-enough-p name (or ver version) minimum))
                 ;; installed, maybe by another process since this image
                 ;; scanned the store: then only a full scan finds it
-                (unless (registry-search (asdf-primary-system-name name))
+                ;; A client copy is findable too, but it can be older
+                ;; than the version the other process just installed (#434).
+                (unless (installed-package (registry-search (asdf-primary-system-name name)))
                   (mark-source-registry-stale)))
                (t
                 (let ((result (ensure-system-installed name :version (or ver version)
@@ -810,14 +812,18 @@
                    (cond
                      ((local-p n)
                       (let ((sys (asdf:find-system n nil)))
-                        (when sys (walk-specs sys))))
+                        ;; A qlfile entry is a walk root too. Its definition
+                        ;; can differ from the one pinned in the client (#464).
+                        (when sys
+                          (walk-specs (if (pinned-system-p (asdf:primary-system-name n))
+                                          n sys)))))
                      (t
                       (multiple-value-bind (satisfied definer) (satisfied-or-definer n minimum)
                         (cond (definer
-                               ;; N's .asd needs DEFINER to be read at all (a
-                               ;; :defsystem-depends-on published metadata omits).
-                               ;; Install it; the next pass reads N again.
-                               (pushnew definer missing :test #'string=))
+                                  ;; N's .asd needs DEFINER to be read at all (a
+                                  ;; :defsystem-depends-on published metadata omits).
+                                  ;; Install it; the next pass reads N again.
+                                  (pushnew definer missing :test #'string=))
                               (satisfied (walk-specs n))
                               (t (pushnew n missing :test #'string=))))))))))
       (dolist (r local) (walk r nil))

@@ -789,6 +789,32 @@
           (format nil "lk-b stays locked at 1.0: ~s" (assoc "cl-repo-lk-b" (lock-of dir)
                                                            :test #'string=))))))
 
+(deftest issue-428-two-projects-keep-both-locked-versions
+  "A second project can sync a newer version in the same store while
+   the first project is still reading its older install."
+  (with-fake-registry (first)
+    (let ((second (merge-pathnames "second/" (uiop:pathname-parent-directory-pathname first)))
+          (name "cl-repo-lk-b"))
+      (ensure-directories-exist second)
+      (flet ((pin (dir version)
+               (write-asd dir (list name))
+               (write-lockfile (list (lock-entry-for name version (fake-digest name version)
+                                                     "https://fake.test"))
+                               (merge-pathnames "cl-repo.lock" dir)))
+             (present (version)
+               (probe-file (merge-pathnames "cl-repo-lk-b.asd" (system-install-path name version)))))
+        (pin first "1.0")
+        (pin second "2.0")
+        (sync first)
+        (ok (present "1.0"))
+        (sync second)
+        (ok (present "1.0") "The earlier project still has its files before any re-sync")
+        (ok (present "2.0"))
+        (dolist (dir (list first second))
+          (ok (null (calls-installs (sync dir :locked t))) "Neither lock needs a reinstall")
+          (ok (equal (if (eq dir first) "1.0" "2.0")
+                     (cdr (assoc name (closure-packages (list name)) :test #'equal)))))))))
+
 (deftest an-unreachable-registry-keeps-the-installed-version
   "cl-repository#167: when no registry can be asked for lk-b's versions, the
    installed 1.0 stays, as before, and the sync succeeds."
@@ -1781,6 +1807,39 @@
   `(call-with-client-tree ,dir (quote ,packages)
                           (lambda (,dest) (declare (ignorable ,dest)) ,@body)))
 
+(deftest issue-475-lock-keeps-keyword-dependencies-of-a-pinned-system
+  (with-fake-registry (dir)
+    (write-asd dir '("cl-repo-lk-b"))
+    (with-client-tree (dir dest ("cl-repo-lk-b" "1.0") ("cl-repo-lk-c" "1.0"))
+      (forget-systems)
+      (cl-repository-client/project:register-project dir)
+      (asdf:load-system "cl-repo-lk-b")
+      (preinstall "cl-repo-lk-c" "1.0")
+      (let ((*spec* (acons "cl-repo-lk-b" '(("1.0") ("2.0" :cl-repo-lk-c)) *spec*)))
+        (preinstall "cl-repo-lk-b" "2.0")
+        (cmd-sync :directory dir)
+        (ok (equal '("cl-repo-lk-b" "cl-repo-lk-c") (mapcar #'first (lock-of dir)))
+            "A fresh image needs the keyword dependency even when the client already has it")))))
+
+(deftest issue-464-qlfile-walks-the-installed-root-not-the-pinned-client
+  (with-fake-registry (dir)
+    (delete-file (merge-pathnames (format nil "~a.asd" *project*) dir))
+    (with-open-file (out (merge-pathnames "qlfile" dir) :direction :output)
+      (write-line "ql cl-repo-lk-b 2.0" out))
+    (with-client-tree (dir dest ("cl-repo-lk-b" "1.0"))
+      (forget-systems)
+      (cl-repository-client/project:register-project dir)
+      (asdf:load-system "cl-repo-lk-b")
+      (let ((*spec* (acons "cl-repo-lk-b"
+                           '(("1.0") ("2.0" "cl-repo-lk-c" (:feature :common-lisp "cl-repo-lk-a")))
+                           (acons "cl-repo-lk-a" '(("1.0")) *spec*))))
+        (cmd-sync :directory dir)
+        (ok (assoc "cl-repo-lk-c" (calls-installs *calls*) :test #'string=))
+        (ok (assoc "cl-repo-lk-a" (calls-installs *calls*) :test #'string=))
+        (ok (equal '("cl-repo-lk-a" "cl-repo-lk-b" "cl-repo-lk-c")
+                   (mapcar #'first (lock-of dir))))
+        (ok (equal "1.0" (asdf:component-version (asdf:registered-system "cl-repo-lk-b"))))))))
+
 (defun replace-client-package (dest name old new)
   "The client tree DEST now holds NAME NEW in place of NAME OLD, as after a
    client upgrade."
@@ -1819,6 +1878,23 @@
             "written as :client-tree t")
         (ok (equal '(("cl-repo-lk-b" . "2.0")) (closure-client-packages '("cl-repo-lk-b")))
             "the closure loads it from the client's tree")))))
+
+(deftest issue-434-another-sync-installs-after-the-scan
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "1.0"))
+      (cl-repository-client/project:register-project dir)
+      (cl-repository-client/asdf-integration:configure-asdf-source-registry)
+      (ok (equal '(("cl-repo-lk-b" . "1.0")) (closure-client-packages '("cl-repo-lk-b"))))
+      ;; The other process publishes its install after our registry scan,
+      ;; just before we check which entries of the plan are on disk.
+      (with-stubs ((cl-repository-client/constraint-builder:build-install-plan
+                    (lambda (&rest args)
+                      (declare (ignore args))
+                      (fake-install "https://fake.test" "ns/cl-repo-lk-b" "2.0")
+                      '(("cl-repo-lk-b" . "2.0")))))
+        (cl-repository-client/quickload:ensure-systems "cl-repo-lk-b" :minimum "2.0"))
+      (ok (equal '(("cl-repo-lk-b" . "2.0")) (closure-packages '("cl-repo-lk-b"))))
+      (ok (= 1 (length (calls-installs *calls*))) "The second sync does not pull again"))))
 
 (deftest issue-172-a-lock-with-a-client-tree-entry-is-current
   (with-fake-registry (dir)

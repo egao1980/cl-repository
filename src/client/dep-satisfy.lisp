@@ -23,7 +23,9 @@
    Feature deps that are off, and :require deps, return NIL."
   (cond
     ((stringp dep) (values (string-downcase dep) nil))
-    ((and (symbolp dep) (not (keywordp dep)))
+    ;; A literal ASD can use :alexandria as a system name. ASDF
+    ;; normalizes it to a string only when it loads the definition.
+    ((and dep (symbolp dep))
      (values (string-downcase (symbol-name dep)) nil))
     ((and (consp dep) (eq (first dep) :version) (>= (length dep) 3))
      (values (asdf-dep-spec (second dep)) (princ-to-string (third dep))))
