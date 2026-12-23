@@ -437,7 +437,12 @@
          (other-files (load-manifest other-dir)))
     (and files other-files
          (not (probe-file (merge-pathnames "native/" other-dir)))
-         (every (lambda (entry) (member entry files :test #'equal)) other-files))))
+         ;; The generated registry index describes the whole package.
+         ;; Its digest differs when the bundle retains sibling definitions.
+         (every (lambda (entry)
+                  (or (equal (car entry) ".cl-source-registry.cache")
+                      (member entry files :test #'equal)))
+                other-files))))
 
 (defun closure-line-conflicts (names &key locked)
   "Where the dependency closure NAMES mixes package lines, plists that say so:

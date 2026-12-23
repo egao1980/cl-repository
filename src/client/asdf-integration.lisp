@@ -573,7 +573,7 @@
    scan gives the right answer: no current REGISTRY-SCAN, an install over an
    existing tree or one that removed a provides link (INSTALL-RESULT-FRESH
    false), a package with several installed versions (its preference tree
-   may change), a directory a :tree scan excludes or reads from a cache."
+   may change), a directory a :tree scan excludes."
   (let ((scan (and (incremental-registry-p) (current-registry-scan)))
         (prefer (%source-registry-function "PREFERRED-SOURCE-PATH-P"))
         (collect (%source-registry-function "COLLECT-SUB*DIRECTORIES-ASD-FILES"))
@@ -590,8 +590,9 @@
           (let* ((directory (merge-pathnames relative (scan-root scan)))
                  (versions (uiop:subdirectories (uiop:pathname-parent-directory-pathname directory))))
             (when (and (= 1 (length versions))
-                       (uiop:pathname-equal (first versions) directory)
-                       (not (probe-file (merge-pathnames ".cl-source-registry.cache" directory))))
+                       (uiop:pathname-equal (first versions) directory))
+              ;; COLLECT reads the version's own ASDF cache just like a
+              ;; full scan. A cache on the entire root still disables this.
               (let ((table (scan-table scan))
                     (asds '())
                     (names '()))
