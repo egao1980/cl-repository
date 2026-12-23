@@ -4,7 +4,8 @@
 # Docs: https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/run-jobs-in-a-container
 #
 # Linux / Ubuntu runners only. macOS / Windows stay on the VM (job containers are Linux-only).
-FROM ubuntu:24.04
+FROM node:22-bookworm-slim AS node
+FROM ubuntu:24.04 AS runtimes
 
 ARG SBCL_VERSION=2.6.7
 ARG ROSWELL_VERSION=26.02.116
@@ -25,6 +26,8 @@ RUN apt-get update \
       ca-certificates \
       curl \
       libcurl4t64 \
+      libicu74 \
+      libstdc++6 \
       libzstd1 \
       make \
       python3 \
@@ -32,6 +35,17 @@ RUN apt-get update \
       unzip \
       zstd \
  && rm -rf /var/lib/apt/lists/*
+
+# The CDP and PowerShell session tests otherwise skip on the Linux leg (#338).
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY .github/actions/setup-roswell/fetch.sh /tmp/fetch.sh
+COPY docker/ci-base/install-pwsh.sh /tmp/install-pwsh.sh
+RUN --mount=type=secret,id=github_token \
+    GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)" \
+    bash /tmp/install-pwsh.sh \
+ && rm -f /tmp/install-pwsh.sh
+
+FROM runtimes
 
 # Current git from the git-core PPA: noble ships 2.43, the VM runners 2.56
 # (cl-repository#101; revision-backend-git needs >= 2.44 for git replay).
@@ -50,7 +64,6 @@ RUN install -d -m 0755 /etc/apt/keyrings \
 
 COPY docker/ci-base/install.sh /tmp/install.sh
 COPY .github/actions/setup-client/setup-client.sh /tmp/setup-client.sh
-COPY .github/actions/setup-roswell/fetch.sh /tmp/fetch.sh
 # github_token: optional build secret (publish-ci-base.yml passes the job token).
 # A secret mount never lands in a layer; GitHub throttles unauthenticated
 # release downloads and GHCR pulls first.

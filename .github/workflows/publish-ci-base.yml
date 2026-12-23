@@ -93,6 +93,8 @@ jobs:
             . /opt/cl-ci/image.env
             command -v ros
             command -v oras
+            node -e "if (typeof WebSocket !== \"function\") process.exit(1); console.log(process.version)"
+            pwsh -NoLogo -NoProfile -NonInteractive -Command "if ((6 * 7) -ne 42) { exit 1 }; \$PSVersionTable.PSVersion.ToString()"
             # cl-repository#101: the PPA git, not the noble 2.43.
             gv=$(git --version | awk "{print \$3}")
             [ "$(printf "%s\n%s\n" 2.50 "$gv" | sort -V | head -1)" = 2.50 ] || { echo "git $gv < 2.50"; exit 1; }

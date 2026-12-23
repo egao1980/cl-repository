@@ -63,8 +63,14 @@ jobs:
 
       - name: Install dependencies
         run: |
-          command -v qlot >/dev/null || ros install qlot
+          source .github/actions/setup-roswell/qlot.sh
           qlot install
+
+      - name: Load the versioned Dexador backend from Qlot (#473)
+        if: matrix.system == 'cl-oci-client'
+        run: |
+          qlot exec ros -e '(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (format *error-output* "~&UNHANDLED: ~A~%" c) (uiop:quit 1)))' \
+            -e '(asdf:load-system "http-backend-dexador" :version "0.3.0")' -q
 
       # A normal request silently falls back to Dexador on a missing
       # dependency. Check the default backend in the same Qlot tree (#447).
@@ -109,7 +115,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          command -v qlot >/dev/null || ros install qlot
+          source .github/actions/setup-roswell/qlot.sh
           qlot install
 
       - name: Run integration tests
@@ -133,7 +139,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          command -v qlot >/dev/null || ros install qlot
+          source .github/actions/setup-roswell/qlot.sh
           qlot install
 
       - name: Install OCICL
@@ -501,7 +507,7 @@ jobs:
             -keyout "$work/certs/key.pem" -out "$work/certs/cert.pem" 2>/dev/null
           cd "$work/tls-tool"
           cat > tls-tool.asd <<'ASD'
-          (defsystem "tls-tool" :depends-on ("cl-stack-ssl" "usocket" "bordeaux-threads")
+          (defsystem "tls-tool" :depends-on ((:version "cl-stack-ssl" "3.5.9.22") "usocket" "bordeaux-threads")
             :pathname "src" :components ((:file "main")) :entry-point "tls-tool:main")
           ASD
           cat > src/main.lisp <<'LISP'
@@ -518,7 +524,7 @@ jobs:
             (when (equal (uiop:command-line-arguments) '("boom")) (error "boom from main"))
             (destructuring-bind (cert key) (uiop:command-line-arguments)
               (format t "OpenSSL: ~a~%libssl: ~a~%" (cffi:foreign-funcall "OpenSSL_version" :int 0 :string)
-                      (cffi:foreign-library-pathname 'cl+ssl::libssl))
+                      (cl-stack-ssl:openssl-library-pathname :ssl))
               (finish-output)
               (let* ((listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t :element-type '(unsigned-byte 8)))
                      (port (usocket:get-local-port listener))
