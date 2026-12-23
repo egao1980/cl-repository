@@ -1,9 +1,9 @@
 ---
 system: cl-repository-client
 test-system: cl-repository-client/tests
-brief: test-heap-brief.md
+brief: fresh-image-brief.md
 ---
 
-# Project-declared test heap for cl-repository issue 202
+# Install a private dependency closure for another Lisp image, issue 339
 
-Implement the declared SBCL test heap in the existing client. Follow the capability brief and keep the public command and process-protocol interface unchanged. Keep the existing runtime discovery work in this branch. Include concise usage and precedence in docs/reference.md and both localized editions. Do not change dependency locks or release versions.
+Implement the opt-in mode and returned ASDF registry specified in the brief. Use public interfaces and preserve existing callers. Add the supported idiom to docs/reference.md and its two translations. Leave release versions and dependency locks unchanged.
