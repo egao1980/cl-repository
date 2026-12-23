@@ -1807,6 +1807,20 @@
   `(call-with-client-tree ,dir (quote ,packages)
                           (lambda (,dest) (declare (ignorable ,dest)) ,@body)))
 
+(deftest issue-475-lock-keeps-keyword-dependencies-of-a-pinned-system
+  (with-fake-registry (dir)
+    (write-asd dir '("cl-repo-lk-b"))
+    (with-client-tree (dir dest ("cl-repo-lk-b" "1.0") ("cl-repo-lk-c" "1.0"))
+      (forget-systems)
+      (cl-repository-client/project:register-project dir)
+      (asdf:load-system "cl-repo-lk-b")
+      (preinstall "cl-repo-lk-c" "1.0")
+      (let ((*spec* (acons "cl-repo-lk-b" '(("1.0") ("2.0" :cl-repo-lk-c)) *spec*)))
+        (preinstall "cl-repo-lk-b" "2.0")
+        (cmd-sync :directory dir)
+        (ok (equal '("cl-repo-lk-b" "cl-repo-lk-c") (mapcar #'first (lock-of dir)))
+            "A fresh image needs the keyword dependency even when the client already has it")))))
+
 (defun replace-client-package (dest name old new)
   "The client tree DEST now holds NAME NEW in place of NAME OLD, as after a
    client upgrade."
