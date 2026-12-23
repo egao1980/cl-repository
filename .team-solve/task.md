@@ -1,9 +1,9 @@
 ---
-system: cl-repository-client
-test-system: cl-repository-client/tests
-brief: fresh-image-brief.md
+system: cl-repository-packager
+test-system: cl-repository-packager/tests
+brief: launcher-brief.md
 ---
 
-# Install a private dependency closure for another Lisp image, issue 339
+# Check first-party source launchers for Windows twins (#479)
 
-Implement the opt-in mode and returned ASDF registry specified in the brief. Use public interfaces and preserve existing callers. Add the supported idiom to docs/reference.md and its two translations. Leave release versions and dependency locks unchanged.
+Implement the packager check and CLI behavior in the brief. Include the CLI help and documentation. Leave release versions and dependency pins unchanged.
