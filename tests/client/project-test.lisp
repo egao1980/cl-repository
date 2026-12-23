@@ -1540,28 +1540,54 @@
   "Start `ros -L IMPL` as cl-repo starts a child (ASDF, cl-repo's fasl root
    under the XDG cache CACHE, the fasl lock), with a registry of the install
    directories DEP and USER, load the system LOAD and print USER-VALUE when
-   c431-user is loaded. → the CLREPO-431 line, or the output's tail."
-  (let* ((forms (list "(require \"asdf\")"
-                      (with-standard-io-syntax
-                          (let ((*print-readably* nil))
-                            (prin1-to-string
-                             `(progn
-                                ,(cl-repository-client/asdf-integration:output-translations-form)
-                                ,(cl-repository-client/asdf-integration:fasl-lock-form)))))
-                      (format nil "(asdf:initialize-source-registry '(:source-registry (:directory ~s) (:directory ~s) :ignore-inherited-configuration))"
-                              (namestring dep) (namestring user))
-                      (format nil "(progn (asdf:load-system ~s) (format t \"~~&CLREPO-431 ~~a~~%\" (let ((s (and (find-package \"C431-USER\") (find-symbol \"USER-VALUE\" \"C431-USER\")))) (and s (funcall s)))) (finish-output) (uiop:quit 0))"
-                              load)))
-         (out (uiop:run-program
-               (append (list "env" (format nil "XDG_CACHE_HOME=~a" (uiop:native-namestring cache))
-                             "ros" "-L" impl "+Q")
-                       (loop for f in forms append (list "-e" f))
-                       (list "-q"))
-               :output :string :error-output :output :input nil :ignore-error-status t))
-         (at (search "CLREPO-431" out)))
-    (if at
-        (subseq out at (position #\Newline out :start at))
-        (subseq out (max 0 (- (length out) 600))))))
+   c431-user is loaded. Return the CLREPO-431 line or fail with the child's output."
+  (let ((forms (list "(require \"asdf\")"
+                     ;; :INPUT NIL does not prevent a debugger reading /dev/tty.
+                     "(setf *debugger-hook* (lambda (c h) (declare (ignore h))
+                         (ignore-errors (format *error-output* \"~&Unhandled: ~A~%\" c)
+                                        (finish-output *error-output*))
+                         (uiop:quit 1)))"
+                     (with-standard-io-syntax
+                         (let ((*print-readably* nil))
+                           (prin1-to-string
+                            `(progn
+                               ,(cl-repository-client/asdf-integration:output-translations-form)
+                               ,(cl-repository-client/asdf-integration:fasl-lock-form)))))
+                     (format nil "(asdf:initialize-source-registry '(:source-registry (:directory ~s) (:directory ~s) :ignore-inherited-configuration))"
+                             (namestring dep) (namestring user))
+                     (format nil "(progn (asdf:load-system ~s) (format t \"~~&CLREPO-431 ~~a~~%\" (let ((s (and (find-package \"C431-USER\") (find-symbol \"USER-VALUE\" \"C431-USER\")))) (and s (funcall s)))) (finish-output) (uiop:quit 0))"
+                             load))))
+    (multiple-value-bind (out err code)
+        (uiop:run-program
+         (append (list "env" (format nil "XDG_CACHE_HOME=~a" (uiop:native-namestring cache))
+                       "ros" "-L" impl "+Q")
+                 (loop for f in forms append (list "-e" f))
+                 (list "-q"))
+         :output :string :error-output :output :input nil :ignore-error-status t)
+      (declare (ignore err))
+      (let ((at (search "CLREPO-431" out)))
+        (unless (and (eql code 0) at)
+          (error "ros -L ~a loading ~a (exit ~a)~%~a" impl load code out))
+        (subseq out at (position #\Newline out :start at))))))
+
+#-windows
+(deftest issue-471-switch-child-reports-load-errors
+  "The child must exit on an unhandled error, even with a controlling terminal."
+  (if (not (%ros-has-impl-p "sbcl-bin"))
+      (skip "ros -L sbcl-bin: not installed")
+      (let ((dir (%scratch-dir "471")))
+        (unwind-protect
+             (progn
+               ;; Do not enter an interactive debugger even on a regression.
+               (%write-file (merge-pathnames "c471.asd" dir)
+                            "(unless *debugger-hook* (uiop:quit 2)) (error \"c471 failed load\")")
+               (let ((message (handler-case
+                                  (%switch-run "sbcl-bin" (merge-pathnames "cache/" dir)
+                                               dir dir "c471")
+                                (error (e) (princ-to-string e)))))
+                 (ok (search "c471 failed load" message) message)
+                 (ok (search "exit 1" message) message)))
+          (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 #-windows
 (deftest issue-431-a-dependency-switch-recompiles-its-dependents
