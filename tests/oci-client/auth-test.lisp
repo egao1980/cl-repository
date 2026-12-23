@@ -1,5 +1,6 @@
 (defpackage :cl-oci-client/tests/auth-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture #:deffixture #:yield)
   (:import-from :cl-oci-client/http #:*transport-retry*)
   (:import-from :cl-oci-client/auth
                 #:make-auth-config #:token-request #:obtain-token #:redact-secret
@@ -73,15 +74,20 @@
       (t (let ((repo (subseq url (+ 4 (search "/v2/" url)) (search "/tags/" url))))
            (respond 401 "{}" `(("www-authenticate" . ,(challenge repo)))))))))
 
+(deffixture empty-token-cache ()
+  (clear-token-cache)
+  (yield)
+  (clear-token-cache))
+
 (defun call-with-scripted-backend (handler fn)
   (let* ((backend (make-instance 'scripted-backend :handler handler))
          (http-protocol:*http-backend* backend)
          (cl-oci-client/http::*http-clients* '())
          (cl-oci-client/http:*host-outcomes* (make-hash-table :test 'equal))
          (*transport-retry* nil))
-    (clear-token-cache)
-    (unwind-protect (funcall fn backend)
-      (clear-token-cache))))
+    (with-fixture (cache empty-token-cache)
+      (declare (ignore cache))
+      (funcall fn backend))))
 
 (defun token-requests (backend)
   (remove-if-not (lambda (r) (search "/token" (second r))) (scripted-requests backend)))

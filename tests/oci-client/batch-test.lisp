@@ -1,5 +1,7 @@
 (defpackage :cl-oci-client/tests/batch-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture #:deffixture #:yield)
+  (:import-from :cl-repository-test-support/fixtures #:environment #:function-stubs)
   (:import-from :cl-oci-client/http #:http-exchange)
   (:import-from :cl-oci-client/registry
                 #:make-registry #:registry-request #:registry-request-batch #:clear-token-cache)
@@ -46,27 +48,28 @@
               (error (e) e)))
           requests))
 
+(deffixture empty-token-cache ()
+  (clear-token-cache)
+  (yield)
+  (clear-token-cache))
+
 (defun call-with-batch-registry (handler fn)
-  (let* ((backend (make-instance 'scripted-backend :handler handler))
-         (sym 'cl-oci-client/http:http-exchange-batch)
-         (orig (fdefinition sym))
-         (old-jobs (uiop:getenv "CL_REPO_FETCH_JOBS")))
-    (unwind-protect
-        (let ((http-protocol:*http-backend* backend)
-              (cl-oci-client/http::*http-backend-kind* :async)
-              (cl-oci-client/http::*http-clients* '())
-              (cl-oci-client/http:*host-outcomes* (make-hash-table :test 'equal))
-              (cl-oci-client/http:*transport-retry*
-               (make-instance 'cl-oci-client/http::transport-retry
-                              :total 2 :backoff-factor 0 :status nil
-                              :allowed-methods '(:get :head))))
-          (setf (uiop:getenv "CL_REPO_FETCH_JOBS") "8")
-          (setf (fdefinition sym) #'one-shot-batch)
-          (clear-token-cache)
-          (funcall fn backend))
-      (setf (fdefinition sym) orig)
-      (setf (uiop:getenv "CL_REPO_FETCH_JOBS") (or old-jobs ""))
-      (clear-token-cache))))
+  (with-fixture (put environment)
+    (with-fixture (stub function-stubs)
+      (with-fixture (cache empty-token-cache)
+        (declare (ignore cache))
+        (let* ((backend (make-instance 'scripted-backend :handler handler))
+               (http-protocol:*http-backend* backend)
+               (cl-oci-client/http::*http-backend-kind* :async)
+               (cl-oci-client/http::*http-clients* '())
+               (cl-oci-client/http:*host-outcomes* (make-hash-table :test 'equal))
+               (cl-oci-client/http:*transport-retry*
+                 (make-instance 'cl-oci-client/http::transport-retry
+                                :total 2 :backoff-factor 0 :status nil
+                                :allowed-methods '(:get :head))))
+          (funcall put "CL_REPO_FETCH_JOBS" "8")
+          (funcall stub 'cl-oci-client/http:http-exchange-batch #'one-shot-batch)
+          (funcall fn backend))))))
 
 (defun ghcr-like (request)
   "401 without a bearer token, a token per scope, 404 for repo missing,

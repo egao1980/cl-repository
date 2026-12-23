@@ -1,5 +1,7 @@
 (defpackage :cl-repository-client/tests/scaffold-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-directory)
   (:import-from :cl-repository-client/scaffold
                 #:cmd-init #:scaffold-files #:init-error #:project-name-error
                 #:project-file-exists #:project-file-exists-paths
@@ -7,12 +9,7 @@
 (in-package :cl-repository-client/tests/scaffold-test)
 
 (defmacro with-temp-dir ((dir) &body body)
-  `(let ((,dir (uiop:ensure-directory-pathname
-                (merge-pathnames (format nil "cl-repo-init-~a/" (random 100000000))
-                                 (uiop:temporary-directory)))))
-     (ensure-directories-exist ,dir)
-     (unwind-protect (progn ,@body)
-       (uiop:delete-directory-tree ,dir :validate t :if-does-not-exist :ignore))))
+  `(with-fixture (,dir scratch-directory) ,@body))
 
 (defun file-text (path)
   (uiop:read-file-string path))

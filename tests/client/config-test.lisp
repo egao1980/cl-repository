@@ -1,5 +1,7 @@
 (defpackage :cl-repository-client/tests/config-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-directory)
   (:import-from :cl-repository-client/config
                 #:read-config #:write-config #:merge-configs
                 #:config-value #:generate-default-config
@@ -7,12 +9,8 @@
 (in-package :cl-repository-client/tests/config-test)
 
 (defun with-temp-dir (fn)
-  "Create a temp dir, call FN with its path, then clean up."
-  (let ((dir (merge-pathnames (format nil "cl-repo-test-~a/" (get-universal-time))
-                              (uiop:temporary-directory))))
-    (ensure-directories-exist (merge-pathnames "x" dir))
-    (unwind-protect (funcall fn dir)
-      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+  (with-fixture (dir scratch-directory)
+    (funcall fn dir)))
 
 ;;; read-config / write-config round-trip
 

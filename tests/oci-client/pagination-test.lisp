@@ -1,5 +1,7 @@
 (defpackage :cl-oci-client/tests/pagination-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:function-stubs)
   (:import-from :cl-oci-client/registry #:make-registry)
   (:import-from :cl-oci-client/content-discovery
                 #:list-tags-paginated #:list-referrers #:next-link-path)
@@ -18,22 +20,18 @@
 (defun call-with-pages (pages thunk)
   "PAGES: (path body link) lists. REGISTRY-REQUEST answers PATH with BODY and
    a link header LINK (none when NIL). THUNK gets the list of paths asked."
-  (let* ((sym 'cl-oci-client/registry:registry-request)
-         (orig (fdefinition sym))
-         (asked '()))
-    (unwind-protect
-         (progn
-           (setf (fdefinition sym)
-                 (lambda (registry method path &rest keys)
-                   (declare (ignore registry method keys))
-                   (push path asked)
-                   (let ((page (assoc path pages :test #'string=)))
-                     (unless page (error "unexpected request ~a" path))
-                     (values (babel:string-to-octets (second page) :encoding :utf-8)
-                             200
-                             (if (third page) (headers "link" (third page)) (headers))))))
-           (funcall thunk (lambda () (reverse asked))))
-      (setf (fdefinition sym) orig))))
+  (let ((asked '()))
+    (with-fixture (stub function-stubs)
+      (funcall stub 'cl-oci-client/registry:registry-request
+               (lambda (registry method path &rest keys)
+                 (declare (ignore registry method keys))
+                 (push path asked)
+                 (let ((page (assoc path pages :test #'string=)))
+                   (unless page (error "unexpected request ~a" path))
+                   (values (babel:string-to-octets (second page) :encoding :utf-8)
+                           200
+                           (if (third page) (headers "link" (third page)) (headers))))))
+      (funcall thunk (lambda () (reverse asked))))))
 
 (defmacro with-pages ((asked) pages &body body)
   `(call-with-pages ,pages (lambda (,asked) (declare (ignorable ,asked)) ,@body)))

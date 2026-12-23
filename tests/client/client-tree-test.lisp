@@ -1,5 +1,7 @@
 (defpackage :cl-repository-client/tests/client-tree-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-directory)
   (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-repository-client/client-tree
                 #:release-directory-name
@@ -71,16 +73,15 @@
   "BODY with DEST a fresh client tree and the registry, the own-copies state
    and ASDF's search functions restored afterwards."
   `(with-asdf-state ()
-     (let* ((,dest (%tmp))
-            (cl-repository-client/installer::*systems-root* (merge-pathnames "no-systems/" ,dest))
-            (*locked-versions* '())
-            (*own-copies* '())
-            (*client-tree-copies* '())
-            (asdf:*system-definition-search-functions*
-              (copy-list asdf:*system-definition-search-functions*))
-            ,@vars)
-       (unwind-protect (progn ,@body)
-         (uiop:delete-directory-tree ,dest :validate t :if-does-not-exist :ignore)))))
+     (with-fixture (,dest scratch-directory)
+       (let* ((cl-repository-client/installer::*systems-root* (merge-pathnames "no-systems/" ,dest))
+              (*locked-versions* '())
+              (*own-copies* '())
+              (*client-tree-copies* '())
+              (asdf:*system-definition-search-functions*
+                (copy-list asdf:*system-definition-search-functions*))
+              ,@vars)
+         ,@body))))
 
 (deftest issue-207-the-newest-release-in-the-client-tree-wins
   (with-client-tree (dest)

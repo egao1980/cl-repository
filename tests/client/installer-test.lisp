@@ -1,5 +1,7 @@
 (defpackage :cl-repository-client/tests/installer-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture #:deffixture #:yield)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-directory #:scratch-store)
   (:import-from :cl-repository-client/installer #:system-install-path #:role-subdirectory
                 #:drop-sibling-asds #:provides-link-target #:claim-system-directory
                 #:drop-stale-provides-links #:parse-directory-links #:directory-link-failed)
@@ -58,13 +60,7 @@
                     out)))
 
 (defmacro with-temp-extract-dir ((dir) &body body)
-  `(let ((,dir (uiop:ensure-directory-pathname
-                (merge-pathnames (format nil "cl-repo-tar-test-~a-~a/"
-                                         (get-universal-time) (random 1000000))
-                                 (uiop:temporary-directory)))))
-     (ensure-directories-exist ,dir)
-     (unwind-protect (progn ,@body)
-       (uiop:delete-directory-tree ,dir :validate t :if-does-not-exist :ignore))))
+  `(with-fixture (,dir scratch-directory) ,@body))
 
 (defun extract-tar-bytes (bytes dir)
   (flexi-streams:with-input-from-sequence (in bytes)
@@ -200,22 +196,20 @@
 
 ;;; --- stale provides links (#124, #128) ---
 
+(deffixture linked-store (scratch-store)
+  (yield scratch-store)
+  ;; Remove links before the scratch store cleans up its directory.
+  (let ((cl-repository-client/installer::*systems-root* scratch-store))
+    (dolist (dir (uiop:subdirectories scratch-store))
+      (let ((name (car (last (pathname-directory dir)))))
+        (when (provides-link-target name)
+          (cl-repository-client/installer::remove-directory-link name))))))
+
 (defmacro with-temp-systems-root ((root) &body body)
-  ;; ROOT is systems/ in a fresh directory: replaced/ and staging/ (#283)
-  ;; are its siblings, and go with it.
-  `(let* ((,root (uiop:ensure-directory-pathname
-                  (format nil "~a/cl-repo-links-~36r/systems/" (uiop:temporary-directory)
-                          (random (expt 36 6)))))
-          (cl-repository-client/installer::*systems-root* ,root))
-     (ensure-directories-exist ,root)
-     (unwind-protect (progn ,@body)
-       ;; Links first: a tree walk must not follow them into their target.
-       (dolist (d (uiop:subdirectories ,root))
-         (let ((name (car (last (pathname-directory d)))))
-           (when (provides-link-target name)
-             (cl-repository-client/installer::remove-directory-link name))))
-       (uiop:delete-directory-tree (uiop:pathname-parent-directory-pathname ,root)
-                                   :validate t :if-does-not-exist :ignore))))
+  ;; A fixture's setup bindings do not extend into the test body.
+  `(with-fixture (,root linked-store)
+     (let ((cl-repository-client/installer::*systems-root* ,root))
+       ,@body)))
 
 (defun link (root name target)
   (cl-repository-client/installer::make-directory-link

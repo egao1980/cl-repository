@@ -1,5 +1,7 @@
 (defpackage :cl-repository-ql-exporter/tests/exporter-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:function-stubs)
   (:import-from :cl-repository-ql-exporter/exporter #:export-summary))
 (in-package :cl-repository-ql-exporter/tests/exporter-test)
 
@@ -13,16 +15,13 @@
 (defun call-with-archive-server (body fn)
   "Call FN with HTTP-EXCHANGE answering every GET with BODY (a string, as
    octets), as the Quicklisp archive server would."
-  (let ((old (fdefinition 'cl-oci-client/http:http-exchange)))
-    (unwind-protect
-         (progn
-           (setf (fdefinition 'cl-oci-client/http:http-exchange)
-                 (lambda (method url &rest keys)
-                   (declare (ignore method url keys))
-                   (values (babel:string-to-octets body :encoding :utf-8) 200
-                           (make-hash-table :test 'equal))))
-           (funcall fn))
-      (setf (fdefinition 'cl-oci-client/http:http-exchange) old))))
+  (with-fixture (stub function-stubs)
+    (funcall stub 'cl-oci-client/http:http-exchange
+             (lambda (method url &rest keys)
+               (declare (ignore method url keys))
+               (values (babel:string-to-octets body :encoding :utf-8) 200
+                       (make-hash-table :test 'equal))))
+    (funcall fn)))
 
 (deftest download-archive-checks-the-md5
   "#258: the archive's MD5 from releases.txt is checked. MD5 comes from

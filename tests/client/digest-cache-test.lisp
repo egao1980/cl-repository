@@ -1,5 +1,7 @@
 (defpackage :cl-repository-client/tests/digest-cache-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-store)
   (:import-from :cl-repository-client/digest-cache
                 #:*installed-digests* #:digest-already-installed-p
                 #:record-installed-digest #:load-digest-cache))
@@ -13,14 +15,10 @@
    the registry for cl+ssl's tag latest and recorded the system-name anchor
    (#216)."
   (let ((root (gensym "ROOT")))
-    `(let* ((,root (uiop:ensure-directory-pathname
-                    (format nil "~a/cl-repo-digests-~36r/" (uiop:temporary-directory)
-                            (random (expt 36 6) (make-random-state t)))))
-            (cl-repository-client/installer::*systems-root* ,root)
-            (*installed-digests* (make-hash-table :test 'equal)))
-       (ensure-directories-exist ,root)
-       (unwind-protect (progn ,@body)
-         (uiop:delete-directory-tree ,root :validate t :if-does-not-exist :ignore)))))
+    `(with-fixture (,root scratch-store)
+       (let ((cl-repository-client/installer::*systems-root* ,root)
+             (*installed-digests* (make-hash-table :test 'equal)))
+         ,@body))))
 
 (deftest test-digest-cache-basic
   (with-scratch-cache ()

@@ -10,7 +10,7 @@
 
 (defsystem "cl-repository-ql-exporter/tests"
   :pathname "tests/ql-exporter"
-  :depends-on ("cl-repository-ql-exporter" "rove" "cl-repository-test-support")
+  :depends-on ("cl-repository-ql-exporter" "rove" "rove-fixtures" "cl-repository-test-support/fixtures")
   :serial t
   :components ((:file "dist-parser-test")
                (:file "repackager-test")

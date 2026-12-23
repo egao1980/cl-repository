@@ -1,5 +1,7 @@
 (defpackage :cl-repository-client/tests/sync-lock-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-directory #:environment #:function-stubs)
   (:import-from :cl-repository-test-support #:call-with-asdf-state)
   (:import-from :cl-repository-client/project #:cmd-sync #:cmd-test #:cmd-lock-project
                 #:not-a-project)
@@ -94,15 +96,31 @@
 
 (defmacro with-stubs ((&rest pairs) &body body)
   "Run BODY with each (SYMBOL FUNCTION) of PAIRS as SYMBOL's definition."
-  (let ((saved (gensym)))
-    `(let ((,saved (list ,@(loop for pair in pairs collect `(fdefinition ',(first pair))))))
-       (unwind-protect
-           (progn ,@(loop for pair in pairs
-                          collect `(setf (fdefinition ',(first pair)) ,(second pair)))
-             ,@body)
-         ,@(loop for pair in pairs
-                 for i from 0
-                 collect `(setf (fdefinition ',(first pair)) (nth ,i ,saved)))))))
+  (let ((stub (gensym "STUB")))
+    `(with-fixture (,stub function-stubs)
+       ,@(loop for (name replacement) in pairs
+               collect `(funcall ,stub ',name ,replacement))
+       ,@body)))
+
+(deftest issue-478-fixtures-clean-up-on-nonlocal-exit
+  (let* ((name "CL_REPO_FIXTURE_478")
+         (before (uiop:getenv name))
+         (original (fdefinition 'spec-versions))
+         (temp nil))
+    (ok (eq :done
+            (catch 'leave
+              (with-fixture (dir scratch-directory)
+                (setf temp dir)
+                (with-fixture (put environment)
+                  (funcall put name "one")
+                  (funcall put name "two")
+                  (with-stubs ((spec-versions (constantly :stub)))
+                    (ok (eq :stub (funcall (fdefinition 'spec-versions) "ignored")))
+                    (ok (equal "two" (uiop:getenv name)))
+                    (throw 'leave :done)))))))
+    (ok (and temp (not (probe-file temp))))
+    (ok (equal before (uiop:getenv name)))
+    (ok (eq original (fdefinition 'spec-versions)))))
 
 (defun write-project (dir &key description (newline (string #\Newline)))
   "The project's .asd. DESCRIPTION is an edit that keeps the dependencies;
@@ -133,61 +151,56 @@
 (defun call-with-fake-registry (thunk)
   (call-with-asdf-state
    (lambda ()
-     (let* ((root (uiop:ensure-directory-pathname
-                   (format nil "~a/cl-repo-lk-~36r/" (uiop:temporary-directory)
-                           (random (expt 36 8) (make-random-state t)))))
-            (dir (merge-pathnames "proj/" root))
-            (old-store (uiop:getenv "CL_REPO_CONFIG_CACHE"))
-            (*calls* (make-calls)))
-       (ensure-directories-exist dir)
-       (ensure-directories-exist (merge-pathnames "systems/" root))
-       (write-project dir)
-       (unwind-protect
-            (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" root))
-                  (cl-repository-client/quickload:*registries* '(("https://fake.test" :namespace "ns")))
-                  (cl-repository-client/commands:*default-registry* "https://fake.test")
-                  (cl-repository-client/commands:*default-namespace* "ns")
-                  (cl-repository-client/protected-systems::*loaded-systems-snapshot*
-                    (make-hash-table :test 'equal))
-                  (cl-repository-client/quickload::*config-loaded* t)
-                  (cl-repository-client/project:*sync-with* nil)
-                  (cl-repository-client/project:*use-lockfile* t)
-                  (cl-repository-client/asdf-integration:*locked-versions* nil)
-                  (cl-repository-client/digest-cache:*installed-digests* (make-hash-table :test 'equal))
-                  (cl-repository-client/constraint-builder:*resolution-cache* nil)
-                  (cl-oci-client/pull:*pull-cache* nil)
-                  (cl-repository-client/constraint-builder::*version-lister*
-                    (lambda (name registries)
-                      (declare (ignore registries))
-                      (incf (calls-listings *calls*))
-                      (mapcar #'car (spec-versions name))))
-                  (cl-repository-client/constraint-builder::*config-fetcher*
-                    (lambda (name version registries)
-                      (declare (ignore registries))
-                      (incf (calls-fetches *calls*))
-                      (and (assoc version (spec-versions name) :test #'string=)
-                           (make-instance 'cl-system-config :system-name name :version version
-                                                            :depends-on (spec-deps name version)))))
-                  (cl-oci/runtime:*quiet* t))
-              (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") "off")
-              (with-stubs ((cl-repository-client/installer:install-system #'fake-install)
-                           (cl-oci-client/pull:pull-manifest-raw #'fake-manifest)
-                           (cl-oci-client/content-discovery:list-tags
-                            (lambda (registry repository &rest keys)
-                              (declare (ignore registry keys))
-                              (incf (calls-tag-lists *calls*))
-                              (mapcar #'car (spec-versions (repository-name repository)))))
-                           (cl-oci-client/registry:registry-request
-                            (lambda (&rest args)
-                              (incf (calls-network *calls*))
-                              (error "network request in a test: ~s" args)))
-                           (cl-oci-client/registry:registry-request-batch
-                            (lambda (&rest args)
-                              (incf (calls-network *calls*))
-                              (error "network request in a test: ~s" args))))
-                (funcall thunk dir)))
-         (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (or old-store ""))
-         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
+     (with-fixture (root scratch-directory)
+       (with-fixture (put environment)
+         (let ((dir (merge-pathnames "proj/" root))
+               (*calls* (make-calls)))
+           (ensure-directories-exist dir)
+           (ensure-directories-exist (merge-pathnames "systems/" root))
+           (write-project dir)
+           (let ((cl-repository-client/installer::*systems-root* (merge-pathnames "systems/" root))
+                 (cl-repository-client/quickload:*registries* '(("https://fake.test" :namespace "ns")))
+                 (cl-repository-client/commands:*default-registry* "https://fake.test")
+                 (cl-repository-client/commands:*default-namespace* "ns")
+                 (cl-repository-client/protected-systems::*loaded-systems-snapshot*
+                   (make-hash-table :test 'equal))
+                 (cl-repository-client/quickload::*config-loaded* t)
+                 (cl-repository-client/project:*sync-with* nil)
+                 (cl-repository-client/project:*use-lockfile* t)
+                 (cl-repository-client/asdf-integration:*locked-versions* nil)
+                 (cl-repository-client/digest-cache:*installed-digests* (make-hash-table :test 'equal))
+                 (cl-repository-client/constraint-builder:*resolution-cache* nil)
+                 (cl-oci-client/pull:*pull-cache* nil)
+                 (cl-repository-client/constraint-builder::*version-lister*
+                   (lambda (name registries)
+                     (declare (ignore registries))
+                     (incf (calls-listings *calls*))
+                     (mapcar #'car (spec-versions name))))
+                 (cl-repository-client/constraint-builder::*config-fetcher*
+                   (lambda (name version registries)
+                     (declare (ignore registries))
+                     (incf (calls-fetches *calls*))
+                     (and (assoc version (spec-versions name) :test #'string=)
+                          (make-instance 'cl-system-config :system-name name :version version
+                                                           :depends-on (spec-deps name version)))))
+                 (cl-oci/runtime:*quiet* t))
+             (funcall put "CL_REPO_CONFIG_CACHE" "off")
+             (with-stubs ((cl-repository-client/installer:install-system #'fake-install)
+                          (cl-oci-client/pull:pull-manifest-raw #'fake-manifest)
+                          (cl-oci-client/content-discovery:list-tags
+                           (lambda (registry repository &rest keys)
+                             (declare (ignore registry keys))
+                             (incf (calls-tag-lists *calls*))
+                             (mapcar #'car (spec-versions (repository-name repository)))))
+                          (cl-oci-client/registry:registry-request
+                           (lambda (&rest args)
+                             (incf (calls-network *calls*))
+                             (error "network request in a test: ~s" args)))
+                          (cl-oci-client/registry:registry-request-batch
+                           (lambda (&rest args)
+                             (incf (calls-network *calls*))
+                             (error "network request in a test: ~s" args))))
+               (funcall thunk dir)))))))))
 
 (defmacro with-fake-registry ((dir) &body body)
   `(call-with-fake-registry (lambda (,dir) ,@body)))
@@ -1809,17 +1822,15 @@
   "Run THUNK (with the client tree DEST) while CL_REPOSITORY_DEST names a
    client tree beside the project DIR that holds PACKAGES, each (name
    version depends-on). The registry answers HEADs."
-  (let ((dest (merge-pathnames "client-dest/" (uiop:pathname-parent-directory-pathname dir)))
-        (old-dest (uiop:getenv "CL_REPOSITORY_DEST")))
+  (let ((dest (merge-pathnames "client-dest/" (uiop:pathname-parent-directory-pathname dir))))
     (ensure-directories-exist dest)
     (loop for (name version depends-on) in packages
-          do (write-client-package dest name version depends-on))
-    (setf (process-protocol:environment-variable "CL_REPOSITORY_DEST") (namestring dest))
-    (unwind-protect
-         (with-stubs ((cl-oci-client/pull:head-manifest #'fake-head)
-                      (cl-oci-client/registry:registry-request-batch #'fake-batch))
-           (funcall thunk dest))
-      (setf (process-protocol:environment-variable "CL_REPOSITORY_DEST") (or old-dest "")))))
+       do (write-client-package dest name version depends-on))
+    (with-fixture (put environment)
+      (funcall put "CL_REPOSITORY_DEST" (namestring dest))
+      (with-stubs ((cl-oci-client/pull:head-manifest #'fake-head)
+                   (cl-oci-client/registry:registry-request-batch #'fake-batch))
+        (funcall thunk dest)))))
 
 (defmacro with-client-tree ((dir dest &rest packages) &body body)
   `(call-with-client-tree ,dir (quote ,packages)

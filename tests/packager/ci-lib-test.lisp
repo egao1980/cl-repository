@@ -1,5 +1,7 @@
 (defpackage :cl-repository-packager/tests/ci-lib-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-directory)
   (:import-from :cl-repository-test-support
                 #:with-asdf-state #:call-with-asdf-state))
 (in-package :cl-repository-packager/tests/ci-lib-test)
@@ -440,25 +442,22 @@
    a TOP that needs it on the registry, and call FN with TOP's name and DEP's."
   (call-with-asdf-state
    (lambda ()
-     (let* ((root (make-temp-dir))
-            (tag (format nil "~36r" (random (expt 36 6))))
-            (dep (format nil "r370-dep-~a" tag))
-            (top (format nil "r370-top-~a" tag))
-            (old (merge-pathnames "old/" root))
-            (new (merge-pathnames "new/" root)))
-       (unwind-protect
-            (progn
-              (write-struct-tree old dep nil "0.3.0" '("a"))
-              (write-struct-tree new dep top "0.3.1" '("a" "b" "c"))
-              ;; Each step in a session of its own, as the top-level loads of the
-              ;; CI script: the test-op session caches the first answer for DEP.
-              (asdf/session:with-asdf-session (:override t :override-cache t)
-                (asdf:load-asd (merge-pathnames (format nil "~a.asd" dep) old))
-                (asdf:load-system dep))
-              (push new asdf:*central-registry*)
-              (asdf/session:with-asdf-session (:override t :override-cache t)
-                (funcall fn top dep old)))
-         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))
+     (with-fixture (root scratch-directory)
+       (let* ((tag (format nil "~36r" (random (expt 36 6))))
+              (dep (format nil "r370-dep-~a" tag))
+              (top (format nil "r370-top-~a" tag))
+              (old (merge-pathnames "old/" root))
+              (new (merge-pathnames "new/" root)))
+         (write-struct-tree old dep nil "0.3.0" '("a"))
+         (write-struct-tree new dep top "0.3.1" '("a" "b" "c"))
+         ;; Each step in a session of its own, as the top-level loads of the
+         ;; CI script: the test-op session caches the first answer for DEP.
+         (asdf/session:with-asdf-session (:override t :override-cache t)
+           (asdf:load-asd (merge-pathnames (format nil "~a.asd" dep) old))
+           (asdf:load-system dep))
+         (push new asdf:*central-registry*)
+         (asdf/session:with-asdf-session (:override t :override-cache t)
+           (funcall fn top dep old)))))))
 
 (deftest plain-load-recompiles-a-loaded-system-incompatibly
   "The failure itself: the newer copy on the registry is loaded over the live one."
