@@ -1,9 +1,9 @@
 ---
-system: cl-repository-packager
-test-system: cl-repository-packager/tests
-brief: launcher-brief.md
+system: cl-repository-client
+test-system: cl-repository-client/tests
+brief: completion-brief.md
 ---
 
-# Check first-party source launchers for Windows twins (#479)
+# Shell completion for cl-repo (#383)
 
-Implement the packager check and CLI behavior in the brief. Include the CLI help and documentation. Leave release versions and dependency pins unchanged.
+Implement the completion API and CLI in the brief. Include the required published dependency, corresponding Qlot inputs and lock, CLI help, and documentation. Leave release versions alone.
