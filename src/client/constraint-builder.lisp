@@ -54,7 +54,8 @@
            #:*resolution-cache*
            #:make-resolution-cache
            #:call-with-resolution-cache
-           #:report-lookup-failure-p))
+           #:report-lookup-failure-p
+           #:build-image-plan))
 (in-package :cl-repository-client/constraint-builder)
 
 (define-condition dependency-resolution-error (error)
@@ -354,11 +355,24 @@
   "Function (name version registries) → the CL-SYSTEM-CONFIG of NAME at
    VERSION, or NIL. Tests stub it.")
 
+(defvar *image-secondaries* nil
+  "During a private solve, primary package names to required secondary names.")
+
+(defun request-primary (name)
+  "Keep source restrictions on secondaries when resolving their shared package."
+  (let ((primary (asdf-primary-system-name name)))
+    (when (and *image-secondaries* (string/= name primary))
+      (pushnew name (gethash primary *image-secondaries*) :test #'string=))
+    primary))
+
 (defun allowed-registries (name registries)
-  "REGISTRIES source policy lets NAME be looked up in."
-  (when (oci-allowed-p name)
-    (remove-if-not (lambda (entry) (registry-allowed-p name (first entry)))
-                   registries)))
+  "REGISTRIES source policy lets NAME and its requested secondaries use."
+  (flet ((filter-for (registries system)
+           (when (oci-allowed-p system)
+             (remove-if-not (lambda (entry) (registry-allowed-p system (first entry)))
+                            registries))))
+    (reduce #'filter-for (and *image-secondaries* (gethash name *image-secondaries*))
+            :initial-value (filter-for registries name))))
 
 ;;; Batched registry queries
 ;;;
@@ -672,7 +686,7 @@
                   (setf (config-job-config j) config)))))
     (mapcar #'config-job-config jobs)))
 
-(defun fetch-configs-batch (pairs registries)
+(defun fetch-config-group (pairs registries)
   "Ensure the configs of PAIRS ((name . version) ...) are cached."
   (let* ((todo (remove-duplicates
                 (remove-if (lambda (pair)
@@ -692,6 +706,27 @@
                         (or config
                             (funcall *config-fetcher* name version registries)
                             :none)))))
+
+(defvar *image-roots* nil
+  "The (primary exact-version minimum) requirements of a private solve.")
+
+(defun fetch-configs-batch (pairs registries)
+  "Batch configs only across packages with the same permitted registries."
+  (if *image-roots*
+      (let ((groups nil))
+        (dolist (pair pairs)
+          (let* ((name (car pair))
+                 (allowed (allowed-registries name registries)))
+            (unless allowed
+              (error 'dependency-resolution-error
+                     :message (format nil "No permitted OCI registry for ~a" name)))
+            (let ((group (assoc allowed groups :test #'equal)))
+              (if group
+                  (push pair (cdr group))
+                  (push (list allowed pair) groups)))))
+        (loop for (allowed . group) in groups
+              do (fetch-config-group (nreverse group) allowed)))
+      (fetch-config-group pairs registries)))
 
 (defun fetch-config (name version registries)
   "Fetch config blob for NAME at VERSION. Cached."
@@ -809,14 +844,17 @@
   (let ((requests nil))
     (dolist (entry entries (nreverse requests))
       (dolist (dep (entry-deps entry))
-        (let ((dn (dep-name dep)))
-          (when (system-denied-p dn)
+        (let* ((dn (dep-name dep))
+               (primary (request-primary dn))
+               (builtin (or (implementation-system-p dn) (implementation-system-p primary))))
+          (when (if *image-roots*
+                    (and (not builtin) (not (and (oci-allowed-p dn) (oci-allowed-p primary))))
+                    (system-denied-p dn))
             (error 'dependency-resolution-error
                    :message (format nil "~a depends on ~a which is denied by source policy"
                                     name dn)))
-          (unless (or (implementation-system-p dn)
-                      (implementation-system-p (asdf-primary-system-name dn)))
-            (push (cons (asdf-primary-system-name dn) (dep-version dep)) requests)))))))
+          (unless builtin
+            (push (cons primary (dep-version dep)) requests)))))))
 
 (defun pin-meets-p (pin minimum)
   (or (null minimum) (version-satisfies-p pin minimum)))
@@ -1001,7 +1039,7 @@
    of the plan."
   (let ((chosen (make-hash-table :test 'equal))
         (reached (make-hash-table :test 'equal))
-        (queue (list root-name)))
+        (queue (if *image-roots* (mapcar #'first *image-roots*) (list root-name))))
     (dolist (binding solution)
       (when (cdr binding)
         (let ((parsed (parse-pkg-var (car binding))))
@@ -1074,7 +1112,16 @@
    whether a constraint can be met at all; default its universe versions."
   (let ((terms nil))
     ;; Root must be true
-    (push (sat-var (pkg-var root-name root-version)) terms)
+    (if *image-roots*
+        (loop for (name exact minimum) in *image-roots*
+              for entries = (gethash name universe)
+              for matching = (if exact
+                                 (remove-if-not (lambda (entry) (string= exact (car entry))) entries)
+                                 entries)
+              do (push (sat-or (mapcar #'sat-var
+                                       (matching-versions matching name minimum)))
+                       terms))
+        (push (sat-var (pkg-var root-name root-version)) terms))
     ;; Pin installed systems (INSTALLED: the pins that hold)
     (unless force
       (dolist (pair installed)
@@ -1096,21 +1143,27 @@
            (let* ((ver (car entry))
                   (config (cdr entry))
                   (entry-var (pkg-var name ver)))
+             ;; An unreadable config is not evidence that a package has no dependencies.
+             (when (and *image-roots* (not config))
+               (push (sat-not (sat-var entry-var)) terms))
              (when config
                (dolist (dep (config-deps config))
                  (let* ((dn (asdf-primary-system-name (dep-name dep)))
                         (dv (dep-version dep))
                         (dep-entries (gethash dn universe)))
-                   (when (and dep-entries
-                              (or (satisfying (if known
-                                                  (funcall known dn)
-                                                  (mapcar #'car dep-entries))
-                                              dv)
-                                  (and (not (locally-met-p dn dv))
-                                       ;; No version meets DV anywhere: the
-                                       ;; OR is empty and forbids ENTRY-VAR.
-                                       (pushnew (list name ver dn dv) *unmet-minimums*
-                                                :test #'equal))))
+                   (when (if *image-roots*
+                             (not (or (implementation-system-p (dep-name dep))
+                                      (implementation-system-p dn)))
+                             (and dep-entries
+                                  (or (satisfying (if known
+                                                      (funcall known dn)
+                                                      (mapcar #'car dep-entries))
+                                                  dv)
+                                      (and (not (locally-met-p dn dv))
+                                           ;; No version meets DV anywhere: the
+                                           ;; OR is empty and forbids ENTRY-VAR.
+                                           (pushnew (list name ver dn dv) *unmet-minimums*
+                                                    :test #'equal)))))
                      (push (sat-imply (sat-var entry-var)
                                       (sat-or (mapcar #'sat-var
                                                       (matching-versions dep-entries dn dv))))
@@ -1165,6 +1218,21 @@
                  (and state (equal version (pkg-state-pin state))))
           collect pair))
 
+(defun seed-image-roots (states registries installed)
+  "Load exact requests as single candidates. Let other roots participate
+   in normal pinning and upgrades, including requirements between roots."
+  (let ((fixed nil)
+        (requests nil))
+    (loop for (name exact minimum) in *image-roots*
+          do (push (cons name minimum) requests)
+             (when (and exact (not (gethash name states)))
+               (let ((state (make-pkg-state name (list exact) (list exact))))
+                 (setf (gethash name states) state)
+                 (push (list state exact) fixed))))
+    (dolist (group (group-by-state (load-versions fixed registries) states))
+      (setf requests (nconc requests (entry-dependency-requests (car group) (cdr group)))))
+    (expand-universe states requests registries installed nil)))
+
 (defun solve-lazily (root-name root-version registries installed force)
   "Solve newest first, widening around conflicts. Returns
    (values solution universe), SOLUTION NIL when unsatisfiable."
@@ -1173,26 +1241,29 @@
          ;; An installed root is kept only at the version asked for: a
          ;; caller re-resolves an installed root because it is too old.
          (pinned (and installed-root (string= installed-root root-version) installed-root)))
-    ;; The root is wanted at ROOT-VERSION exactly; its other versions only
-    ;; tell a dependent asking for more that it can exist, which forbids that
-    ;; dependent's version.
-    (let* ((known (newest-first
-                   (if pinned
-                       (list pinned)
-                       (adjoin root-version (fetch-available-versions root-name registries)
-                               :test #'string=))))
-           (state (make-pkg-state root-name known (list (or pinned root-version)))))
-      (setf (gethash root-name states) state)
-      (expand-universe states
-                       (entry-dependency-requests
-                        root-name (load-versions (list (list state (or pinned root-version)))
-                                                 registries))
-                       registries installed force))
+    (if *image-roots*
+        (seed-image-roots states registries installed)
+        ;; The root is wanted at ROOT-VERSION exactly; its other versions only
+        ;; tell a dependent asking for more that it can exist, which forbids that
+        ;; dependent's version.
+        (let* ((known (newest-first
+                       (if pinned
+                           (list pinned)
+                           (adjoin root-version (fetch-available-versions root-name registries)
+                                   :test #'string=))))
+               (state (make-pkg-state root-name known (list (or pinned root-version)))))
+          (setf (gethash root-name states) state)
+          (expand-universe states
+                           (entry-dependency-requests
+                            root-name (load-versions (list (list state (or pinned root-version)))
+                                                     registries))
+                           registries installed force)))
     (loop
       (let* ((universe (universe-table states))
              (solution (sat-solve
                         (build-formula root-name root-version universe
-                                       (held-pins root-name pinned installed states)
+                                       (unless *image-roots*
+                                         (held-pins root-name pinned installed states))
                                        :force force
                                        :known (lambda (name)
                                                 (let ((s (gethash name states)))
@@ -1207,6 +1278,35 @@
                              (loop for (name . entries) in (group-by-state added states)
                                    nconc (entry-dependency-requests name entries))
                              registries installed force)))))))
+
+(defun selected-packages (solution reached)
+  "True version bindings on paths from the requested roots."
+  (loop for (var . true) in solution
+        for pair = (and true (parse-pkg-var var))
+        when (and pair (gethash (car pair) reached))
+          collect pair))
+
+(defun build-image-plan (requirements registries)
+  "Resolve (name exact-version minimum) REQUIREMENTS together. Return each
+   reached package, its version and its permitted registries, even on a warm store."
+  (when requirements
+    (ensure-http-backend)
+    (let* ((*image-secondaries* (make-hash-table :test 'equal))
+           (*image-roots* (loop for (name . constraint) in requirements
+                                collect (cons (request-primary name) constraint)))
+           (*resolution-cache* (make-resolution-cache)))
+      (multiple-value-bind (solution universe)
+          (solve-lazily nil nil registries (scan-installed-systems) nil)
+        (unless solution
+          (error 'dependency-resolution-error
+                 :message (format nil "No complete private OCI solution for ~s" requirements)))
+        (let ((reached (reachable-solution nil solution universe)))
+          (loop for (name . tag) in (selected-packages solution reached)
+                for allowed = (allowed-registries name registries)
+                unless allowed
+                  do (error 'dependency-resolution-error
+                            :message (format nil "No permitted OCI registry for ~a" name))
+                collect (list name tag allowed)))))))
 
 (defun build-install-plan (root-name root-version registries &key force)
   "Build a complete install plan for ROOT-NAME.
@@ -1238,20 +1338,9 @@
                  :message (format nil "Cannot satisfy dependencies for ~a ~a~:[~; (conflicts with installed systems; try :force t)~]~:{; ~a ~a needs ~a ~a, which no registry has~}"
                                   root-name root-version (and (not force) installed t)
                                   (reverse *unmet-minimums*))))
-        (let ((reached (reachable-solution root-name solution universe))
-              (plan nil))
-          ;; Extract install plan: true bindings, except versions installed
-          ;; (an installed package a dependent outgrew is planned at its
-          ;; new version)
-          (dolist (binding solution)
-            (when (cdr binding)
-              (let ((parsed (parse-pkg-var (car binding))))
-                (when parsed
-                  (let ((name (car parsed))
-                        (version (cdr parsed)))
-                    (unless (or (not (gethash name reached))
-                                (and (not force)
-                                     (member version (installed-versions name)
-                                             :test #'string=)))
-                      (push (cons name version) plan)))))))
-          (values (nreverse plan) (find-missing-deps universe reached)))))))
+        (let ((reached (reachable-solution root-name solution universe)))
+          (values (loop for (name . version) in (selected-packages solution reached)
+                        unless (and (not force)
+                                    (member version (installed-versions name) :test #'string=))
+                          collect (cons name version))
+                  (find-missing-deps universe reached)))))))

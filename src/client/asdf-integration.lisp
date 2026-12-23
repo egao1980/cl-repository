@@ -275,12 +275,12 @@
   (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST"))
 
 (defun refresh-own-copies (&optional (root (systems-root)) (locked *locked-versions*)
-                                     (client-tree (default-client-tree)))
+                             (client-tree (default-client-tree)))
   "Recompute *OWN-COPIES* for the current source registry and put
    OWN-COPY-SEARCH first among ASDF's search functions (after the pin, #233). Call after every
    INITIALIZE-SOURCE-REGISTRY. *OWN-COPIES* maps the install tree under ROOT
    (OWN-INSTALL-COPIES) and the client tree CLIENT-TREE (CLIENT-TREE-COPIES,
-   newest release; cl-repository#207). The launcher's own client tree
+   published preference or newest release, #214). The launcher's own client tree
    mapping (INSTALL-CLIENT-TREE-SEARCH) is dropped: it was computed for the
    launcher's registry, not this one."
   (uninstall-client-tree-search)
@@ -297,7 +297,7 @@
                              (remove nil (mapcar (lambda (dir)
                                                    (uiop:truename* (uiop:ensure-directory-pathname dir)))
                                                  keep))
-                             (newest-release-directories tree-true))))))
+                             (newest-release-directories tree-true :keep keep))))))
          (client-part (and client-context
                            (client-tree-copies client-tree :keep keep
                                                            :releases (third client-context)))))

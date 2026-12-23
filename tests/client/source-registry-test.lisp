@@ -200,3 +200,55 @@
                      (make-install-result :path dir :name "cl-repo-ir-z" :version "1.0"
                                           :fresh nil))))
       (ok (registry-search "cl-repo-ir-z")))))
+
+(defun call-with-client-copy (fn)
+  (let* ((*root-package* "demo-launcher-339")
+         (*packages* (list "demo-dependency-339"))
+         (dep (first *packages*)))
+    (call-with-scripted-store
+     (lambda ()
+       (with-fixture (client cl-repository-test-support/fixtures:scratch-directory)
+         (let ((asd (merge-pathnames (format nil "~a.asd" dep) client)))
+           (with-open-file (out asd :direction :output)
+             (write-string (asd-text dep "0.9") out))
+           (unwind-protect
+                (progn
+                  (asdf:initialize-source-registry
+                   (list :source-registry (list :tree client) :ignore-inherited-configuration))
+                  (asdf:load-asd asd)
+                  (setf (gethash dep cl-repo:*loaded-systems-snapshot*) t)
+                  (funcall fn *root-package* dep))
+             (asdf:clear-system dep)
+             (asdf:clear-system *root-package*))))))))
+
+(deftest install-closure-for-fresh-image
+  (call-with-client-copy
+   (lambda (root dep)
+     (declare (ignore root))
+     (let ((dir (cl-repo:system-install-path dep "1.0")))
+       (ok (equal "0.9" (asdf:component-version (asdf:find-system dep))))
+       (ensure-systems (list dep))
+       (ng (probe-file dir) "normal installs respect the host copy")
+       (ok (equal (list dep) (apply #'ensure-systems (list (list dep) :for-image :fresh))))
+       (ok (probe-file (merge-pathnames "demo-dependency-339.asd" dir))))))
+  (call-with-client-copy
+   (lambda (root dep)
+     (let* ((dir (write-tree root "1.0" (package-files root)))
+            (dep-dir (cl-repo:system-install-path dep "1.0"))
+            (options (list (list root) :for-image :fresh)))
+       (multiple-value-bind (names form) (apply #'ensure-systems options)
+         (ok (equal names (list root)))
+         (ok (probe-file dep-dir) "complete the already installed root")
+         (ok (eq :source-registry (first form)))
+         (ok (member :ignore-inherited-configuration form))
+         (with-stubs ((cl-repo:install-system
+                       (lambda (&rest args) (error "Warm request fetched ~S" args))))
+           (ok (equal form (nth-value 1 (apply #'ensure-systems options)))))
+         (write-tree dep "2.0" (list (cons (format nil "~a.asd" dep) (asd-text dep "2.0"))))
+         (asdf:clear-system dep)
+         (asdf:clear-system root)
+         (asdf:initialize-source-registry form)
+         (ok (uiop:subpathp (asdf:system-source-file (asdf:find-system root)) (truename dir)))
+         (ok (uiop:subpathp (asdf:system-source-file (asdf:find-system dep)) (truename dep-dir))
+             "ignore other versions, even when added after resolution")
+         (ok (equal "1.0" (asdf:component-version (asdf:find-system dep)))))))))

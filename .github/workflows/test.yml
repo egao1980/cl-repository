@@ -66,6 +66,14 @@ jobs:
           source .github/actions/setup-roswell/qlot.sh
           qlot install
 
+      - name: Check the release dependency list (#214)
+        if: matrix.system == 'cl-repository-client'
+        run: |
+          export CL_REPO_RELEASE_SNAPSHOT="$RUNNER_TEMP/client-dependencies.txt"
+          qlot exec ros -l scripts/ci/record-client-dependencies.lisp -q
+          grep -E '^process-protocol [0-9]' "$CL_REPO_RELEASE_SNAPSHOT"
+          grep -E '^alexandria [0-9]' "$CL_REPO_RELEASE_SNAPSHOT"
+
       - name: Load the versioned Dexador backend from Qlot (#473)
         if: matrix.system == 'cl-oci-client'
         run: |

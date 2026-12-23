@@ -49,6 +49,8 @@ Quicklisp отлично подходит для старта с библиот�
 
 **Образ.** `ghcr.io/egao1980/cl-repository/cl-repository-client` — публичный пакет, для pull вход не нужен. У каждого релиза есть тег с номером версии. `latest` — маленький якорь без файлов; его аннотация `org.opencontainers.image.version` называет новейший релиз. Релиз — это image index с одним манифестом для всех платформ и одним слоем, `cl-oci-<version>.tar.gz`. Слой распаковывается в `cl-oci-<version>/`: там `.asd` и исходники `cl-oci`, `cl-oci-client`, `cl-repository-client`, `cl-repository-packager` и `cl-repository-ql-exporter`, лаунчер в `roswell/` и `qlfile` со списком зависимостей клиента. Самих зависимостей (около 50 пакетов) в образе нет. Это отдельные пакеты в `ghcr.io/egao1980/cl-systems`.
 
+В `client-dependencies.txt` записываются версии зависимостей ASDF на момент публикации. Если рядом установлено несколько версий, лаунчер и клиент выбирают указанную версию, а при её отсутствии — самую новую из доступных. Это правило действует только в дереве клиента.
+
 ```sh
 IMAGE=ghcr.io/egao1980/cl-repository/cl-repository-client
 oras repo tags $IMAGE                                                  # все релизы и latest
@@ -96,6 +98,25 @@ sh $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo sync
 ```
 
 Для проекта `(cl-repo:cmd-sync :directory #p"/path/to/project/")` делает то же, что `cl-repo sync` в его каталоге: ставит зависимости, пишет `cl-repo.lock` и добавляет проект и зависимости в source registry, так что дальше работает `(asdf:load-system "my-project")`. Пакеты попадают в хранилище (`$XDG_DATA_HOME/cl-repository/systems/`), как и при `install.sh`.
+
+**Установка для нового образа.** В клиенте получите оба значения за один вызов. Передайте второе значение дочернему процессу как данные, например запишите его через `write` и прочитайте в дочернем процессе.
+
+```lisp
+(multiple-value-bind (names registry)
+    (cl-repo:ensure-systems '("alexandria") :for-image :fresh)
+  (format *error-output* "Подготовлены системы ~S~%" names)
+  (write registry :readably t))
+```
+
+В новом образе инициализируйте ASDF полученной формой до первого поиска систем.
+
+```lisp
+(require :asdf)
+(asdf:initialize-source-registry registry)
+(asdf:load-system "alexandria")
+```
+
+Реестр содержит только каталоги выбранных версий в текущем хранилище и игнорирует унаследованную конфигурацию. Дочернему процессу нужен доступ к этим путям. Клиент использует уже установленные подходящие версии и проверяет их транзитивные зависимости OCI без загрузки систем. Системы из поставки Lisp остаются доступны. Если обязательный пакет доступен только вне хранилища, разрешение зависимостей завершается ошибкой. Режим по умолчанию `:for-image :current` учитывает системы, видимые в текущем образе.
 
 ## Другие Lisp: CCL
 

@@ -1,0 +1,18 @@
+;;;; Record the dependency versions ASDF sees under the release's qlfile.lock.
+;;;; The launcher reads this data before any system from the image is loaded.
+(let ((versions (make-hash-table :test #'equal)))
+  (dolist (root '("cl-repository-client" "http-backend-dexador" "http-backend-async"))
+    (dolist (component (asdf:required-components (asdf:find-system root)
+                                                  :other-systems t :keep-component 'asdf:system))
+      (let* ((name (asdf:primary-system-name (asdf:component-name component)))
+             (system (asdf:find-system name nil))
+             (version (and system (asdf:component-version system))))
+        (when (and version (plusp (length version))
+                   (not (uiop:pathname-equal (asdf:system-source-directory system) (uiop:getcwd))))
+          (setf (gethash name versions) version)))))
+  (unless (gethash "process-protocol" versions)
+    (error "The client release has no process-protocol version"))
+  (with-open-file (out (or (uiop:getenv "CL_REPO_RELEASE_SNAPSHOT") "client-dependencies.txt")
+                       :direction :output :if-exists :supersede)
+    (dolist (name (sort (loop for name being the hash-keys of versions collect name) #'string<))
+      (format out "~A ~A~%" name (gethash name versions)))))

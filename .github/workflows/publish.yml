@@ -62,6 +62,7 @@ jobs:
           # it before the first upload and fail here on an unhandled error.
           qlot exec ros -e '(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (format *error-output* "~&UNHANDLED: ~A~%" c) (uiop:quit 1)))' \
             -e '(asdf:load-system "http-backend-dexador" :version "0.3.0")' \
+            -l scripts/ci/record-client-dependencies.lisp \
             -l /tmp/publish.lisp -q
 
       # setup-oras downloads from GitHub releases on every call (no cache

@@ -49,6 +49,8 @@ qlot を使っている場合、`cl-repo` も「プロジェクト単位で依�
 
 **イメージ。** `ghcr.io/egao1980/cl-repository/cl-repository-client` は公開パッケージで、pull にログインは要らない。リリースごとにバージョン名のタグがある。`latest` はファイルを持たない小さなアンカーで、`org.opencontainers.image.version` アノテーションが最新のリリースを指す。リリースは image index で、全プラットフォーム共通のマニフェストが 1 つ、レイヤーが 1 つ（`cl-oci-<version>.tar.gz`）。レイヤーを展開すると `cl-oci-<version>/` になり、`cl-oci`、`cl-oci-client`、`cl-repository-client`、`cl-repository-packager`、`cl-repository-ql-exporter` の `.asd` とソース、`roswell/` のランチャー、クライアントの依存を並べた `qlfile` が入っている。依存（約 50 パッケージ）はイメージに入っていない。`ghcr.io/egao1980/cl-systems` の別パッケージである。
 
+`client-dependencies.txt` には公開時の ASDF 依存パッケージのバージョンを記録します。複数のリリースが共存する場合、ランチャーとクライアントは記録されたバージョンを優先し、見つからなければ利用可能な最新版を選びます。この規則はクライアントツリー内だけで適用されます。
+
 ```sh
 IMAGE=ghcr.io/egao1980/cl-repository/cl-repository-client
 oras repo tags $IMAGE                                                  # すべてのリリースと latest
@@ -96,6 +98,25 @@ sh $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo sync
 ```
 
 プロジェクトでは `(cl-repo:cmd-sync :directory #p"/path/to/project/")` がそこでの `cl-repo sync` と同じことをする。依存を入れ、`cl-repo.lock` を書き、プロジェクトと依存をソースレジストリに入れるので、続けて `(asdf:load-system "my-project")` できる。パッケージは `install.sh` のときと同じストア（`$XDG_DATA_HOME/cl-repository/systems/`）に入る。
+
+**新しいイメージ用にインストールする。** クライアントで一度の呼び出しから二つの値を受け取る。第 2 の値はデータとして子プロセスに渡す。たとえば `write` で書き出し、子プロセスで読み込む。
+
+```lisp
+(multiple-value-bind (names registry)
+    (cl-repo:ensure-systems '("alexandria") :for-image :fresh)
+  (format *error-output* "準備したシステム ~S~%" names)
+  (write registry :readably t))
+```
+
+新しいイメージでは、システムを検索する前に受け取ったフォームで ASDF を初期化する。
+
+```lisp
+(require :asdf)
+(asdf:initialize-source-registry registry)
+(asdf:load-system "alexandria")
+```
+
+レジストリには現在のストアで選んだバージョンのディレクトリだけが入り、継承した設定は無視される。子プロセスからもこれらのパスにアクセスできる必要がある。クライアントは条件を満たすインストール済みのバージョンを再利用し、システムをロードせずに OCI の推移的依存関係を確認する。Lisp 処理系に付属するシステムは引き続き使える。必須パッケージがストアの外でしか見つからない場合、依存関係の解決はエラーになる。既定の `:for-image :current` では、呼び出し元から見えるシステムも使える。
 
 ## 他の Lisp: CCL
 

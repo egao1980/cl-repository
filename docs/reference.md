@@ -49,6 +49,8 @@ The client is an ordinary OCI image, so `oras` can fetch it without `install.sh`
 
 **The image.** `ghcr.io/egao1980/cl-repository/cl-repository-client` is public: pulls need no login. Each release is a tag named after its version. `latest` is a small anchor that holds no files; its `org.opencontainers.image.version` annotation names the newest release. A release is an image index with one manifest, for every platform, and one layer, `cl-oci-<version>.tar.gz`. The layer unpacks to `cl-oci-<version>/`: the `.asd` files of `cl-oci`, `cl-oci-client`, `cl-repository-client`, `cl-repository-packager` and `cl-repository-ql-exporter`, their source, the `roswell/` launcher and a `qlfile` that lists the client's dependencies. The dependencies (about 50 packages) are not in the image. They are separate packages in `ghcr.io/egao1980/cl-systems`.
 
+`client-dependencies.txt` records the ASDF dependency versions used at publication. If several releases are installed side by side, the launcher and the client prefer the recorded version when present. Otherwise they use the newest available release. This preference applies only within the client tree.
+
 ```sh
 IMAGE=ghcr.io/egao1980/cl-repository/cl-repository-client
 oras repo tags $IMAGE                                                  # every release, and latest
@@ -96,6 +98,25 @@ sh $CL_REPOSITORY_DEST/cl-oci-$V/roswell/cl-repo sync
 ```
 
 For a project, `(cl-repo:cmd-sync :directory #p"/path/to/project/")` does what `cl-repo sync` does there: it installs the dependencies, writes `cl-repo.lock` and puts the project and its dependencies on the source registry, so `(asdf:load-system "my-project")` follows. Packages go to the store (`$XDG_DATA_HOME/cl-repository/systems/`), the same as with `install.sh`.
+
+**Install for a fresh image.** In the client, capture both values in one call. Pass the second value to the child as data, for example by printing it with `write` and reading it in the child.
+
+```lisp
+(multiple-value-bind (names registry)
+    (cl-repo:ensure-systems '("alexandria") :for-image :fresh)
+  (format *error-output* "Prepared ~S~%" names)
+  (write registry :readably t))
+```
+
+In the fresh image, initialize ASDF with the received form before looking up any systems.
+
+```lisp
+(require :asdf)
+(asdf:initialize-source-registry registry)
+(asdf:load-system "alexandria")
+```
+
+The registry includes only the selected version directories in the current store and ignores inherited configuration. The child needs access to those paths. The client reuses suitable installs and checks their transitive OCI dependencies without loading them. Systems supplied by the Lisp remain available. Resolution fails if a required package can only come from outside the store. The default `:for-image :current` can use systems already visible to the caller.
 
 ## Other Lisps: CCL
 

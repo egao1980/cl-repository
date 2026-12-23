@@ -59,16 +59,37 @@
                      (first splits))))
       (and split (values (car split) (cdr split))))))
 
-(defun newest-release-directories (tree)
-  "Hash table NAME → (directory . version): the newest NAME-VERSION directory
-   of TREE for each NAME (VERSION< order, so 0.2.100 is newer than 0.2.32)."
+(defun release-preferences (keep)
+  "Read the running client's dependency versions before loading the client.
+   Lines are NAME VERSION. Never interpret data from a release as paths or Lisp."
   (let ((table (make-hash-table :test #'equal)))
+    (dolist (client keep table)
+      (when client
+        (let ((file (merge-pathnames "client-dependencies.txt"
+                                     (uiop:ensure-directory-pathname client))))
+          (with-open-file (in file :if-does-not-exist nil)
+            (when in
+              (loop for line = (read-line in nil) while line
+                    for space = (position #\Space line)
+                    when (and space (plusp space) (< (1+ space) (length line)))
+                      do (setf (gethash (subseq line 0 space) table)
+                               (subseq line (1+ space))))
+              (return table))))))))
+
+(defun newest-release-directories (tree &key keep)
+  "Hash table NAME → (directory . version): the newest NAME-VERSION directory
+   of TREE for each NAME, preferring a present version recorded by KEEP."
+  (let ((table (make-hash-table :test #'equal))
+        (preferred (release-preferences keep)))
     (dolist (dir (ignore-errors (uiop:subdirectories tree)) table)
       (let ((leaf (car (last (pathname-directory dir)))))
         (multiple-value-bind (name version) (and (stringp leaf) (release-directory-name leaf dir))
           (when name
-            (let ((best (gethash name table)))
-              (when (or (null best) (version< (cdr best) version))
+            (let ((best (gethash name table))
+                  (pin (gethash name preferred)))
+              (when (or (null best)
+                        (equal pin version)
+                        (and (not (equal pin (cdr best))) (version< (cdr best) version)))
                 (setf (gethash name table) (cons dir version))))))))))
 
 (defun %truename-directory (dir)
@@ -89,7 +110,7 @@
       (cons name (namestring own)))))
 
 (defun client-tree-copies (tree &key keep releases)
-  "Alist primary system name → namestring of NAME.asd in NAME's newest
+  "Alist primary system name → namestring of NAME.asd in NAME's preferred
    NAME-VERSION directory of TREE, sorted by name, for each NAME the current
    source registry resolves to another .asd inside TREE: an older release or
    a bundled copy in another package. A system resolved outside TREE (a
@@ -101,7 +122,7 @@
         (keep-true (remove nil (mapcar #'%truename-directory keep))))
     (when tree-true
       (sort
-       (loop for name being the hash-keys of (or releases (newest-release-directories tree-true))
+       (loop for name being the hash-keys of (or releases (newest-release-directories tree-true :keep keep))
                using (hash-value entry)
              for copy = (client-tree-copy name entry tree-true keep-true)
              when copy collect copy)
