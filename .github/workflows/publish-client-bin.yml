@@ -110,6 +110,8 @@ jobs:
       - uses: ./.github/actions/setup-roswell
         with:
           sbcl-version: ${{ env.SBCL_VERSION }}
+          # Select a native CCL-capable Roswell on hosted Apple Silicon (#505).
+          lisp: ${{ matrix.platform == 'darwin/arm64' && 'ccl-bin/1.14' || '' }}
 
       # The source path: this is the build the prebuilt tree replaces.
       - name: Client source tree from OCI
