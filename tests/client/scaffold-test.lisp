@@ -169,3 +169,21 @@
                                   :stream (make-broadcast-stream))
                  'init-error))
     (ok (typep (make-condition 'project-name-error :name "X") 'init-error))))
+
+(deftest completion-scripts-for-supported-shells
+  (multiple-value-bind (emit status) (find-symbol "COMPLETION-SCRIPT" :cl-repo)
+    (ok (and (eq status :external) (fboundp emit)) "public completion script generator")
+    (when (and (eq status :external) (fboundp emit))
+      (loop for (shell marker) in '((:bash "complete -F")
+                                    (:zsh "#compdef cl-repo")
+                                    (:fish "complete -c")
+                                    (:powershell "Register-ArgumentCompleter"))
+            for script = (funcall emit shell :systems '("fixture-widget" "fixture-clock"))
+            do (ok (search marker script) (symbol-name shell))
+               (ok (every (lambda (token) (search token script))
+                          '("cl-repo" "cli-protocol" "install" "info" "load" "lint"
+                            "publish" "completion" "version" "prune" "--bump"
+                            "major" "minor" "patch" "revision" "--lock"
+                            "fixture-widget" "fixture-clock"))
+                   (symbol-name shell)))
+      (ok (signals (funcall emit :unsupported :systems nil) 'error)))))

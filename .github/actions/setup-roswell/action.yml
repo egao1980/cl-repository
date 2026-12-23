@@ -67,6 +67,8 @@ runs:
     - name: Install Roswell (macOS)
       if: runner.os == 'macOS'
       shell: bash
+      env:
+        EXTRA_LISP: ${{ inputs.lisp }}
       run: bash "${GITHUB_ACTION_PATH}/macos-install.sh"
 
     - name: Install Roswell (Linux)
@@ -128,7 +130,8 @@ runs:
         RUNNER_ENVIRONMENT: ${{ runner.environment }}
       run: |
         set -euo pipefail
-        eval "$(brew shellenv)"
+        # The prior step put brew and, when needed, the CCL build on PATH.
+        # Reapplying brew shellenv can shadow that build with a bottle.
         command -v sbcl
         sbcl --version
         if [[ "${RUNNER_ENVIRONMENT}" != github-hosted ]]; then

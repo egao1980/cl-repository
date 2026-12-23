@@ -116,6 +116,49 @@
              (ok (eql #o644 (cdr (assoc "p-1.0/native/libx.dylib" modes :test #'string=))) "other: 0644")))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
+(deftest source-launchers-need-windows-twins
+  #+windows (skip "no POSIX modes on Windows")
+  #-windows
+  (let* ((root (merge-pathnames (format nil "cl-repo-launchers-~d/" (random 1000000000))
+                                (uiop:temporary-directory)))
+         (files '("bin/tool" "bin/a" "bin/a.cmd" "bin/b" "bin/b.BAT"
+                  "bin/c" "bin/c.ps1" "bin/d" "bin/d.exe" "bin/e" "bin/e.ros"
+                  "bin/script.sh" "bin/readme" "tool.cmd" ".git/hooks/commit"
+                  "imports/foo/configure" "bin/zulu"))
+         (expected '("bin/tool" "bin/zulu")))
+    (unwind-protect
+         (progn
+           (dolist (rel files)
+             (let ((file (merge-pathnames rel root)))
+               (ensure-directories-exist file)
+               (with-open-file (s file :direction :output :if-exists :error)
+                 (write-line "echo test" s))
+               (uiop:run-program (list "chmod" (if (equal rel "bin/readme") "644" "755")
+                                       (uiop:native-namestring file)))))
+           (multiple-value-bind (check status)
+               (find-symbol "CHECK-SOURCE-LAUNCHERS" :cl-repository-packager/layer-builder)
+             (ok (and (eq :external status) (fboundp check)) "public launcher check")
+             (when (and (eq :external status) (fboundp check))
+               (let ((warnings nil))
+                 (handler-bind ((warning (lambda (w)
+                                           (push (princ-to-string w) warnings)
+                                           (muffle-warning w))))
+                   (ok (equal expected (funcall check root)))
+                   (ok (every (lambda (rel) (some (lambda (w) (search rel w)) warnings))
+                              expected))
+                   (setf warnings nil)
+                   (ok (null (funcall check root :third-party t :strict t)))
+                   (ok (null warnings))
+                   (ok (signals (funcall check root :strict t) 'error))
+                   (dolist (rel expected)
+                     (with-open-file (s (merge-pathnames (concatenate 'string rel ".cmd") root)
+                                        :direction :output :if-exists :error)
+                       (write-line "@echo test" s)))
+                   (setf warnings nil)
+                   (ok (null (funcall check root :strict t)))
+                   (ok (null warnings)))))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
 (deftest split-tar-name-long-entries
   (testing "names <= 100 chars stay in the name field"
     (let ((result (cl-repository-packager/layer-builder::split-tar-name "short/name.lisp")))

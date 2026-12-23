@@ -280,6 +280,8 @@ jobs:
 
       - name: Client dependencies from OCI (for the Lisp's platform)
         uses: ./.github/actions/setup-client
+        env:
+          CL_REPOSITORY_CHECKOUT_QLFILE: qlfile
         with:
           prebuilt: "false"
 
@@ -367,6 +369,8 @@ jobs:
       # The source tree: this job compiles the checkout's client.
       - name: Client dependencies from OCI
         uses: ./.github/actions/setup-client
+        env:
+          CL_REPOSITORY_CHECKOUT_QLFILE: qlfile
         with:
           prebuilt: "false"
 
@@ -1047,6 +1051,8 @@ jobs:
       # can already require newer versions (process-protocol 0.14.0, #382).
       - name: Fetch current dependencies for the ABCL checkout launcher
         uses: ./.github/actions/setup-client
+        env:
+          CL_REPOSITORY_CHECKOUT_QLFILE: qlfile
         with:
           prebuilt: "false"
 
@@ -1125,6 +1131,8 @@ jobs:
 
       - name: Client dependencies from OCI
         uses: ./.github/actions/setup-client
+        env:
+          CL_REPOSITORY_CHECKOUT_QLFILE: qlfile
         with:
           prebuilt: "false"
 

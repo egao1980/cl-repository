@@ -21,6 +21,7 @@ ql cl-cookie
 ql trivial-gray-streams
 github egao1980/rove
 github egao1980/rove-fixtures
+github egao1980/cli-protocol
 # cl-stack HTTP (wire protocol + dexador backend; replaces direct dexador in oci-client)
 github egao1980/encoding-protocol
 # encoding-protocol HEAD depends on concurrency-protocol (#467)

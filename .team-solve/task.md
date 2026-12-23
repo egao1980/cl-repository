@@ -1,9 +1,9 @@
 ---
 system: cl-repository-client
 test-system: cl-repository-client/tests
-brief: fresh-image-brief.md
+brief: completion-brief.md
 ---
 
-# Install a private dependency closure for another Lisp image, issue 339
+# Shell completion for cl-repo (#383)
 
-Implement the opt-in mode and returned ASDF registry specified in the brief. Use public interfaces and preserve existing callers. Add the supported idiom to docs/reference.md and its two translations. Leave release versions and dependency locks unchanged.
+Implement the completion API and CLI in the brief. Include the required published dependency, corresponding Qlot inputs and lock, CLI help, and documentation. Leave release versions alone.

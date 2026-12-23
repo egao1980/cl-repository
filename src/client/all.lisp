@@ -24,4 +24,5 @@
    :cl-repository-client/sync-lock
    :cl-repository-client/prune
    :cl-repository-client/scaffold
-   :cl-repository-client/bundle))
+   :cl-repository-client/bundle
+   :cl-repository-client/completion))

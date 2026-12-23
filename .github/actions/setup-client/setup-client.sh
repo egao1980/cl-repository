@@ -539,6 +539,14 @@ main() {
       # Not a process substitution: its failure would not stop the script
       # (a Windows dest read as relative went on to a broken tree).
       seeds_text="$(qlfile_seeds "${QLFILE}")" || die "cannot read ${QLFILE}"
+      # Checkout tests also load a newer client against this release's tree.
+      # Collect both sets of roots before pull_system_tree deduplicates them.
+      if [[ -n "${CL_REPOSITORY_CHECKOUT_QLFILE:-}" ]]; then
+        [[ -f "${CL_REPOSITORY_CHECKOUT_QLFILE}" ]] || die "missing ${CL_REPOSITORY_CHECKOUT_QLFILE}"
+        checkout_seeds="$(qlfile_seeds "${CL_REPOSITORY_CHECKOUT_QLFILE}")" \
+          || die "cannot read ${CL_REPOSITORY_CHECKOUT_QLFILE}"
+        seeds_text+=$'\n'"${checkout_seeds}"
+      fi
       seeds=()
       while IFS= read -r s; do
         s="$(nocr "${s}")"

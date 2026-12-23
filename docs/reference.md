@@ -9,6 +9,7 @@ The [README](../README.md) gives the short version. This page has the details of
 - [The client with oras](#the-client-with-oras)
 - [Other Lisps: CCL](#other-lisps-ccl)
 - [Commands](#commands)
+- [Shell completion](#shell-completion)
 - [Projects](#projects)
 - [Sync and the store](#sync-and-the-store)
 - [The lock file](#the-lock-file)
@@ -197,6 +198,7 @@ cl-repo version --bump patch
 cl-repo install alexandria
 cl-repo info cffi:latest
 cl-repo prune
+cl-repo completion bash
 ```
 
 `cl-repo --help` lists every command and option. The ones not shown above: `load <names…>` (install if needed, then load), `update` (all installed systems), `list` (`--remote` asks the registries), `search <query>`, `lock` (in a project: sync, then write `cl-repo.lock` from its dependency closure; elsewhere a lock of every installed system), `restore` (install every `cl-repo.lock` entry, current or not), `verify [name]` (check installed systems against their file manifests), `config init` and `config show` (`cl-repo.conf`). `--registry <url>` and `--namespace <ns>` choose another registry (default `https://ghcr.io` / `egao1980/cl-systems`). `cl-repo --help` also shows `--quiet`, `--dry-run` and the source-policy options of `load` (`--with`, `--deny`, `--source`, …).
@@ -204,6 +206,34 @@ cl-repo prune
 `sync`, `test` and `grovel` take the system as a positional name or as `--system NAME`. In a directory with several `.asd` files, `cl-repo test cl-oci-client` syncs and tests that system only.
 
 `install` takes a name, `name:version` or a full reference. `name:latest` (and `latest` in any case, or `:latest` from Lisp) follows the system-name anchor to the release it names, the same as a bare name. `info` prints the image index of a release. For a system-name anchor (`cl-repo info cffi-toolchain:latest`) it prints the anchor's system name, `alias-for` and version, then that release. `install` also installs the dependency closure of what it installed (its `:depends-on`, not its tests) and loads nothing; `--no-deps` installs the named packages only (before 0.33.0 that was the default, #413). `load` does the same installs, then loads the systems into the client's own process.
+
+## Shell completion
+
+Generate a script for your shell. For Bash or Zsh, save it and add the `source` line to `~/.bashrc` or `~/.zshrc` respectively. In Zsh, run `autoload -Uz compinit && compinit` before sourcing the file. Fish loads its file automatically. In PowerShell, add the dot-sourcing line to `$PROFILE`.
+
+```bash
+cl-repo completion bash > ~/.cl-repo.bash
+source ~/.cl-repo.bash
+```
+
+```zsh
+cl-repo completion zsh > ~/.cl-repo.zsh
+source ~/.cl-repo.zsh
+```
+
+```fish
+mkdir -p "$__fish_config_dir/completions"
+cl-repo completion fish > "$__fish_config_dir/completions/cl-repo.fish"
+```
+
+```powershell
+cl-repo completion powershell > "$HOME/cl-repo.ps1"
+. "$HOME/cl-repo.ps1"
+```
+
+Each script includes a snapshot of installed systems for `install`, `info` and `load`. Generation reads local names only and skips names outside the safe character set of ASCII letters, digits and `._+-/`, or starting with `-`. After installing systems or upgrading the client, rerun the generation command and start a new shell.
+
+In Lisp, `(cl-repo:completion-script :bash :systems nil)` returns a script without system names. Supply a list of strings to choose the candidates or omit `:systems` to use the local snapshot.
 
 ## New projects
 
@@ -360,6 +390,23 @@ Not covered yet: app bundles (`.app`, Windows GUI, AppImage, installers), CCL an
 `cl-repo --version` (or `-V`) prints the client itself: the release its directory was installed from and the directory, `cl-repo 0.27.73 (/home/me/.cl-repository-client.releases/20261204T143713Z.PTmAet/cl-oci-0.27.73/)`. A client run from a checkout prints `unknown version`.
 
 ## Publishing
+
+Run `cl-repo lint` in the project directory to check launchers offline.
+For each extensionless executable in the source package, it looks in the
+same directory for a matching `.cmd`, `.bat`, `.ps1`, `.exe` or `.ros`
+file, ignoring case. For example, `bin/tool.cmd` covers `bin/tool`.
+
+`cl-repo publish` runs the same check before pushing source. Both commands
+warn by default. Use `cl-repo lint --strict` or `cl-repo publish --strict`
+to exit with an error if any launcher is missing a Windows counterpart.
+The check leaves the package contents unchanged.
+
+The check skips Windows, overlay-only publishes, `imports/` trees and
+third-party sources. It recognizes an import's `PKG_QLFILE` path, a Git
+remote named `upstream` or a true `repository.fork` in the local GitHub
+Actions event. An archive or a clone with only `origin` may lack this
+evidence. For those third-party sources, pass `--third-party` to either
+command to skip the check.
 
 Platform overlays are additive. You can publish a pure-Lisp package first, then add platform-specific overlays later (e.g., from CI jobs on different OS/arch runners).
 

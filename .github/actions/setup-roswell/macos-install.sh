@@ -29,22 +29,53 @@ missing_formulae() {
   done
 }
 
+# Roswell #625 added both the native archive and the darm64cl launcher
+# after 26.10.119. Build that revision in the hosted job's private prefix
+# until a Homebrew release includes it. Never replace a Homebrew keg.
+install_ccl_roswell() (
+  local prefix="$1" rev=6693cc70f469d0b76056963037f5a6582dccbafd
+  local src
+  src="$(mktemp -d "${RUNNER_TEMP}/roswell-src.XXXXXX")"
+  cd "${src}"
+  git init -q
+  git fetch --depth=1 https://github.com/roswell/roswell.git "${rev}"
+  git checkout -q --detach "${rev}"
+  sh bootstrap
+  ./configure --prefix="${prefix}"
+  make -j2
+  make install
+)
+
 main() {
   local -a missing=()
-  local f
+  local f native=""
   eval "$(brew shellenv)"
+  if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_ARCH:-}" == ARM64 &&
+        "${EXTRA_LISP:-}" == ccl-bin/1.14 ]]; then
+    native="${RUNNER_TEMP:?}/roswell-ccl"
+    command -v autoconf >/dev/null || missing+=(autoconf)
+    command -v automake >/dev/null || missing+=(automake)
+  fi
   while IFS= read -r f; do
+    if [[ -n "${native}" && "${f}" == roswell ]]; then continue; fi
     [[ -n "${f}" ]] && missing+=("${f}")
   done < <(missing_formulae)
   if [[ "${#missing[@]}" -gt 0 ]]; then
     brew install "${missing[@]}"
   fi
-  printf 'ros: %s (%s)\n' "$(command -v ros)" "$(ros version 2>&1 | head -1)"
+  if [[ -n "${native}" ]]; then
+    install_ccl_roswell "${native}"
+    export PATH="${native}/bin:${PATH}"
+  fi
+  # Even "ros version" bootstraps a default SBCL in a new Roswell home.
+  # The next step removes the downloaded impls to select system SBCL.
+  printf 'ros: %s\n' "$(command -v ros)"
   printf 'sbcl: %s\n' "$(command -v sbcl)"
   if [[ -n "${GITHUB_PATH:-}" ]]; then
-    # GITHUB_PATH prepends; brew last so it beats a cached ~/.roswell/bin.
+    # GITHUB_PATH prepends. The private prefix wins over both caches and brew.
     printf '%s\n' "${HOME}/.roswell/bin" >> "${GITHUB_PATH}"
     printf '%s\n' "$(brew --prefix)/bin" >> "${GITHUB_PATH}"
+    if [[ -n "${native}" ]]; then printf '%s\n' "${native}/bin" >> "${GITHUB_PATH}"; fi
   fi
 }
 

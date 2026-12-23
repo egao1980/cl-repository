@@ -51,5 +51,38 @@ check "a release roswell counts" "sbcl" "$(machine "${work}/c" "roswell=26.10.11
 check "ros on PATH outside Homebrew counts" "" "$(machine "${work}/d" "" "ros sbcl")"
 check "only sbcl on PATH" "roswell" "$(machine "${work}/e" "" "sbcl")"
 
+# Homebrew's 26.10.119 neither installs nor starts native CCL on arm64.
+# Exercise main with a bottle already in PATH and with no Roswell installed.
+mac_job() (
+  export RUNNER_ENVIRONMENT="$1" RUNNER_ARCH="$2" EXTRA_LISP="$3"
+  export RUNNER_TEMP="${work}" GITHUB_PATH="${work}/paths"
+  : > "${GITHUB_PATH}"
+  PATH="${work}/$4:/usr/bin:/bin"
+  brew() {
+    case "$1" in
+      shellenv) : ;;
+      --prefix) echo /brew ;;
+      list) command -v ros >/dev/null ;;
+      install) echo "brew $*" >> "${GITHUB_PATH}" ;;
+    esac
+  }
+  install_ccl_roswell() {
+    mkdir -p "$1/bin"
+    printf '#!/bin/sh\necho "$*" >> "$RUNNER_TEMP/ros-started"\n' > "$1/bin/ros"
+    chmod +x "$1/bin/ros"
+  }
+  main >/dev/null
+  tail -1 "${GITHUB_PATH}"
+)
+check "hosted arm64 CCL selects native-capable ros ahead of the bottle" "${work}/roswell-ccl/bin" \
+  "$(mac_job github-hosted ARM64 ccl-bin/1.14 d)"
+check "hosted arm64 CCL cold install" "${work}/roswell-ccl/bin" \
+  "$(mac_job github-hosted ARM64 ccl-bin/1.14 e)"
+check "no implicit sbcl-bin install before system SBCL setup" "no" \
+  "$(if [[ -f "${work}/ros-started" ]]; then echo yes; else echo no; fi)"
+check "shared Mac keeps its Roswell" /brew/bin "$(mac_job self-hosted ARM64 ccl-bin/1.14 d)"
+check "Intel CCL keeps the bottle" /brew/bin "$(mac_job github-hosted X64 ccl-bin/1.14 d)"
+check "SBCL-only jobs keep the bottle" /brew/bin "$(mac_job github-hosted ARM64 '' d)"
+
 printf '%d checks, %d failed\n' "${checks}" "${failures}"
 [[ "${failures}" -eq 0 ]]
