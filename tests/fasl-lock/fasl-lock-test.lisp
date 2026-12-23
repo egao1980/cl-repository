@@ -86,6 +86,32 @@
   (format nil "(with-open-file (o ~s :direction :output :if-exists :supersede :if-does-not-exist :create))"
           (namestring file)))
 
+(defun delete-scratch-directory (dir &key (remove-tree #'uiop:delete-directory-tree))
+  "After waiting for the children, allow two seconds for Windows to release
+   inherited output handles. Propagate a persistent file error."
+  (loop for retries from 0
+        do (handler-case
+               (return (funcall remove-tree dir :validate t :if-does-not-exist :ignore))
+             (file-error (condition)
+               (when (>= retries 40) (error condition))
+               (sleep 0.05)))))
+
+(deftest cleanup-after-child-exit
+  "A child can leave holder.err busy briefly, even after WAIT-PROCESS."
+  (let ((dir (fresh-directory "cleanup"))
+        (attempts 0))
+    (unwind-protect
+         (progn
+           (with-open-file (s (merge-pathnames "holder.err" dir) :direction :output))
+           (delete-scratch-directory
+            dir :remove-tree (lambda (path &rest args)
+                               (when (= (incf attempts) 1)
+                                 (error 'file-error :pathname (merge-pathnames "holder.err" path)))
+                               (apply #'uiop:delete-directory-tree path args)))
+           (ok (= attempts 2))
+           (ok (not (probe-file dir))))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
 (deftest a-fasl-lock-holds-off-another-image
   "cl-repository#162, #173: an image that compiles a fasl (exclusive lock,
    here with a nested shared one on the same fasl, which must not wait on
@@ -102,44 +128,44 @@
              (holder nil)
              (waiter nil))
         (unwind-protect
-            (progn
-              (setf holder
-                    (launch lisp
-                            (child-forms
-                             (format nil "(cl-repo-fasl-lock:call-with-fasl-lock ~s t (lambda () (cl-repo-fasl-lock:call-with-fasl-lock ~:*~s nil (lambda () ~a (loop repeat 6000 until (probe-file ~s) do (sleep 0.05))))))"
-                                     (namestring fasl) (touch-form held) (namestring release))
-                             "(uiop:quit 0)")
-                            (merge-pathnames "holder.out" dir)))
-              (let ((passed (wait-for (lambda () (probe-file held)) 300)))
-                (ok passed (explain passed (format nil "~a: the first image holds the lock (no self-deadlock)" lisp)
-                                    (merge-pathnames "holder.err" dir))))
-              (when (probe-file held)
-                (setf waiter
-                      (launch lisp
-                              (child-forms
-                               (touch-form trying)
-                               (format nil "(cl-repo-fasl-lock:call-with-fasl-lock ~s nil (lambda () ~a))"
-                                       (namestring fasl) (touch-form got))
-                               "(uiop:quit 0)")
-                              (merge-pathnames "waiter.out" dir)))
-                (let ((passed (wait-for (lambda () (probe-file trying)) 300)))
-                  (ok passed (explain passed (format nil "~a: the second image starts" lisp)
-                                      (merge-pathnames "waiter.err" dir))))
-                (sleep 2)
-                (ok (not (probe-file got))
-                    (format nil "~a: the load waits while the other image holds the lock" lisp))
-                (with-open-file (o release :direction :output :if-does-not-exist :create))
-                (ok (wait-for (lambda () (probe-file got)) 60)
-                    (format nil "~a: the load goes on once the lock is let go" lisp))
-                (ok (eql 0 (finish holder 60)) (format nil "~a: the first image exits 0" lisp))
-                (ok (eql 0 (finish waiter 60)) (format nil "~a: the second image exits 0" lisp)))
-              (ok (probe-file (merge-pathnames "x.fasl.lock" dir))
-                  (format nil "~a: the lock file is beside the fasl" lisp)))
+             (progn
+               (setf holder
+                     (launch lisp
+                             (child-forms
+                              (format nil "(cl-repo-fasl-lock:call-with-fasl-lock ~s t (lambda () (cl-repo-fasl-lock:call-with-fasl-lock ~:*~s nil (lambda () ~a (loop repeat 6000 until (probe-file ~s) do (sleep 0.05))))))"
+                                      (namestring fasl) (touch-form held) (namestring release))
+                              "(uiop:quit 0)")
+                             (merge-pathnames "holder.out" dir)))
+               (let ((passed (wait-for (lambda () (probe-file held)) 300)))
+                 (ok passed (explain passed (format nil "~a: the first image holds the lock (no self-deadlock)" lisp)
+                                     (merge-pathnames "holder.err" dir))))
+               (when (probe-file held)
+                 (setf waiter
+                       (launch lisp
+                               (child-forms
+                                (touch-form trying)
+                                (format nil "(cl-repo-fasl-lock:call-with-fasl-lock ~s nil (lambda () ~a))"
+                                        (namestring fasl) (touch-form got))
+                                "(uiop:quit 0)")
+                               (merge-pathnames "waiter.out" dir)))
+                 (let ((passed (wait-for (lambda () (probe-file trying)) 300)))
+                   (ok passed (explain passed (format nil "~a: the second image starts" lisp)
+                                       (merge-pathnames "waiter.err" dir))))
+                 (sleep 2)
+                 (ok (not (probe-file got))
+                     (format nil "~a: the load waits while the other image holds the lock" lisp))
+                 (with-open-file (o release :direction :output :if-does-not-exist :create))
+                 (ok (wait-for (lambda () (probe-file got)) 60)
+                     (format nil "~a: the load goes on once the lock is let go" lisp))
+                 (ok (eql 0 (finish holder 60)) (format nil "~a: the first image exits 0" lisp))
+                 (ok (eql 0 (finish waiter 60)) (format nil "~a: the second image exits 0" lisp)))
+               (ok (probe-file (merge-pathnames "x.fasl.lock" dir))
+                   (format nil "~a: the lock file is beside the fasl" lisp)))
           (dolist (process (list holder waiter))
             (when (and process (uiop:process-alive-p process))
               (uiop:terminate-process process :urgent t)
               (uiop:wait-process process)))
-          (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))
+          (delete-scratch-directory dir))))))
 
 (defparameter *race-files* 40)
 (defparameter *race-rounds* 5)
@@ -197,4 +223,4 @@
                 (when (uiop:process-alive-p (cdr image))
                   (uiop:terminate-process (cdr image) :urgent t)
                   (uiop:wait-process (cdr image))))
-              (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))))
+              (delete-scratch-directory dir)))))))

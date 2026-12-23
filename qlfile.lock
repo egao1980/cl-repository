@@ -126,6 +126,22 @@
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-encoding-chipz" :ref nil :branch nil :tag nil)
   :version "github-d94cf3ae69e8197c36638de88a527ee42874d06b"))
+("cl-stack-brotli" .
+ (:class qlot/source/github:source-github
+  :initargs (:repos "egao1980/cl-stack-brotli" :ref nil :branch nil :tag nil)
+  :version "github-32dcea3fa1dae86914afb8cc8fa0fba14d161a41"))
+("http-encoding-brotli" .
+ (:class qlot/source/github:source-github
+  :initargs (:repos "egao1980/http-encoding-brotli" :ref nil :branch nil :tag nil)
+  :version "github-942f7d294331ab810433164707749d04349ba00c"))
+("cl-stack-zstd" .
+ (:class qlot/source/github:source-github
+  :initargs (:repos "egao1980/cl-stack-zstd" :ref nil :branch nil :tag nil)
+  :version "github-20cbe865482da79d78a0816288b3836b4b6ee948"))
+("http-encoding-zstd" .
+ (:class qlot/source/github:source-github
+  :initargs (:repos "egao1980/http-encoding-zstd" :ref nil :branch nil :tag nil)
+  :version "github-fe408482f48ddf8937693344828c9d85b50b27df"))
 ("http-backend-dexador" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-backend-dexador" :ref "15582a64080a9ee23f20bcf5f8aeca2782d24184" :branch nil :tag nil)

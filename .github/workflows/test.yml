@@ -66,6 +66,23 @@ jobs:
           command -v qlot >/dev/null || ros install qlot
           qlot install
 
+      # A normal request silently falls back to Dexador on a missing
+      # dependency. Check the default backend in the same Qlot tree (#447).
+      - name: Require the async HTTP backend in the client test environment
+        if: matrix.system == 'cl-oci-client'
+        env:
+          CL_REPO_HTTP_BACKEND: async
+        run: |
+          # The Qlot checkout builds the libuv bindings from source.
+          if [[ ! -f /usr/include/uv.h ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libuv1-dev
+          fi
+          qlot exec ros -e '(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (format *error-output* "~&UNHANDLED: ~A~%" c) (uiop:quit 1)))' \
+            -e '(asdf:load-system "cl-oci-client")' \
+            -e '(cl-oci-client/http:ensure-http-backend)' \
+            -e '(assert (eq :async (cl-oci-client/http:http-backend-kind)))' -q
+
       - name: Test ${{ matrix.system }}
         run: |
           # An error (a test file that does not read, a failing suite: the
