@@ -347,8 +347,8 @@
              (and version (string= have (princ-to-string version)))))))
 
 (defun ensure-systems (systems &key silent version force minimum
-                                    with sources deny allow default-source
-                                    config-path)
+                                 with sources deny allow default-source
+                                 config-path)
   "Resolve and install SYSTEMS from OCI registries, then Quicklisp for leftovers.
    Does **not** ASDF-load — use for CI install before overlays are wired.
    Same keyword args as LOAD-SYSTEM (SOURCES/DENY/ALLOW/DEFAULT-SOURCE, WITH, …).
@@ -392,7 +392,9 @@
                      (installed-new-enough-p name (or ver version) minimum))
                 ;; installed, maybe by another process since this image
                 ;; scanned the store: then only a full scan finds it
-                (unless (registry-search (asdf-primary-system-name name))
+                ;; A client copy is findable too, but it can be older
+                ;; than the version the other process just installed (#434).
+                (unless (installed-package (registry-search (asdf-primary-system-name name)))
                   (mark-source-registry-stale)))
                (t
                 (let ((result (ensure-system-installed name :version (or ver version)

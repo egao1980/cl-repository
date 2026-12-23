@@ -1820,6 +1820,23 @@
         (ok (equal '(("cl-repo-lk-b" . "2.0")) (closure-client-packages '("cl-repo-lk-b")))
             "the closure loads it from the client's tree")))))
 
+(deftest issue-434-another-sync-installs-after-the-scan
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "1.0"))
+      (cl-repository-client/project:register-project dir)
+      (cl-repository-client/asdf-integration:configure-asdf-source-registry)
+      (ok (equal '(("cl-repo-lk-b" . "1.0")) (closure-client-packages '("cl-repo-lk-b"))))
+      ;; The other process publishes its install after our registry scan,
+      ;; just before we check which entries of the plan are on disk.
+      (with-stubs ((cl-repository-client/constraint-builder:build-install-plan
+                    (lambda (&rest args)
+                      (declare (ignore args))
+                      (fake-install "https://fake.test" "ns/cl-repo-lk-b" "2.0")
+                      '(("cl-repo-lk-b" . "2.0")))))
+        (cl-repository-client/quickload:ensure-systems "cl-repo-lk-b" :minimum "2.0"))
+      (ok (equal '(("cl-repo-lk-b" . "2.0")) (closure-packages '("cl-repo-lk-b"))))
+      (ok (= 1 (length (calls-installs *calls*))) "The second sync does not pull again"))))
+
 (deftest issue-172-a-lock-with-a-client-tree-entry-is-current
   (with-fake-registry (dir)
     (write-asd dir '("cl-repo-lk-b"))

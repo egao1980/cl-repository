@@ -510,6 +510,18 @@
             "a tree that records the digest is that image: no swap, even on repair"))
       (ok (= 1 (length (%replaced-trees "cffi")))))))
 
+(deftest issue-434-new-installs-are-invisible-until-complete
+  (with-temp-systems-root (root)
+    (let ((dir (system-install-path "race" "1.0")))
+      (ok (signals (%install-into "race" "1.0" "sha256:first" '("partial.txt") :fail t)))
+      (ng (probe-file dir) "A failed extraction must not look like an installed version")
+      (let ((written (%install-into "race" "1.0" "sha256:first" '("race.asd"))))
+        (ng (uiop:subpathp written root) "ASDF cannot see an extraction in progress"))
+      (ok (probe-file (merge-pathnames "race.asd" dir)))
+      (ng (probe-file (merge-pathnames "partial.txt" dir)))
+      (ok (equal "sha256:first" (cl-repository-client/installer:installed-index-digest dir)))
+      (ng (uiop:subdirectories (cl-repository-client/installer:staging-root))))))
+
 (deftest issue-226-lock-entry-wants-its-digest
   (with-temp-systems-root (root)
     (let ((dir (system-install-path "xml-protocol" "0.1.0")))
