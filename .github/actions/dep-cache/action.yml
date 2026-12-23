@@ -95,7 +95,9 @@ runs:
         # The Lisp's own type and version (sbcl-2.6.11), not only the impl
         # label (sbcl, ecl-default): a new release of the Lisp starts a new
         # cache line instead of dragging the old one's fasls along (#248).
-        lisp="$(ros -e '(format t "~a-~a" (lisp-implementation-type) (lisp-implementation-version))' -q 2>/dev/null \
+        target=()
+        if [[ -n "${CL_REPOSITORY_LISP:-}" ]]; then target=(-L "$CL_REPOSITORY_LISP"); fi
+        lisp="$(ros ${target[@]+"${target[@]}"} -e '(format t "~a-~a" (lisp-implementation-type) (lisp-implementation-version))' -q 2>/dev/null \
                 | tr -d '\r' | tr -c 'A-Za-z0-9._-' '-' | cut -c1-48 || true)"
         lisp="${lisp:-unknown}"
         # CL_CI_IMAGE_BUILD (ci-base job containers): a rebuilt image starts a new
@@ -116,16 +118,41 @@ runs:
         echo "dep cache key ${prefix}${hash}"
         echo "dep cache fallbacks ${client}-, ${line}-client-"
 
+    # The cache version includes its path. A slot-specific absolute HOME
+    # would miss even with the same key (#317). Keep Windows junctions on
+    # the existing native cache path.
+    - name: Dependency cache paths
+      id: paths
+      if: inputs.enabled == 'true'
+      shell: bash
+      env:
+        FASL: ${{ inputs.mode == 'save' && inputs.fasl || steps.key.outputs.fasl }}
+      run: |
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          printf 'path<<END\n~/.local/share/cl-repository\n%s\nEND\n' "$FASL" >> "$GITHUB_OUTPUT"
+        else
+          if [[ -e .cl-repo-dep-cache || -L .cl-repo-dep-cache ]]; then
+            echo "::error::reserved cache directory already exists"
+            exit 1
+          fi
+          echo 'path=.cl-repo-dep-cache' >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Restore dependency cache
       id: cache
       if: inputs.enabled == 'true' && inputs.mode == 'restore'
       uses: actions/cache/restore@v5
       with:
-        path: |
-          ~/.local/share/cl-repository
-          ${{ steps.key.outputs.fasl }}
+        path: ${{ steps.paths.outputs.path }}
         key: ${{ steps.key.outputs.key }}
         restore-keys: ${{ steps.key.outputs.restore-keys }}
+
+    - name: Restore the current runner's paths
+      if: runner.os != 'Windows' && steps.cache.outputs.cache-matched-key != ''
+      shell: bash
+      env:
+        FASL: ${{ steps.key.outputs.fasl }}
+      run: python3 "$GITHUB_ACTION_PATH/portable.py" restore
 
     # The checkout's own fasls stay out of the cache (cl-repository#461):
     # they are only worth anything next to the exact sources they came from,
@@ -152,11 +179,24 @@ runs:
               find "${dir}" -mindepth 1 -maxdepth 1 ! -name .cl-repository -exec rm -rf {} +
             done
 
+    - name: Prepare a portable copy and prune unused versions
+      id: snapshot
+      if: runner.os != 'Windows' && inputs.enabled == 'true' && inputs.mode == 'save' && inputs.key != '' && inputs.cache-hit != 'true'
+      shell: bash
+      env:
+        FASL: ${{ inputs.fasl }}
+      run: python3 "$GITHUB_ACTION_PATH/portable.py" save
+
     - name: Save dependency cache
       if: inputs.enabled == 'true' && inputs.mode == 'save' && inputs.key != '' && inputs.cache-hit != 'true'
       uses: actions/cache/save@v5
       with:
-        path: |
-          ~/.local/share/cl-repository
-          ${{ inputs.fasl }}
+        path: ${{ steps.paths.outputs.path }}
         key: ${{ inputs.key }}
+
+    - name: Remove the temporary cache copy
+      if: always() && steps.snapshot.outcome == 'success'
+      shell: bash
+      env:
+        FASL: ${{ inputs.fasl }}
+      run: python3 "$GITHUB_ACTION_PATH/portable.py" clean

@@ -10,14 +10,18 @@
 # it for that platform (cl-oci-<version>/, the bootstrap deps, their native
 # overlays), plus _fasl/<implementation-identifier>/ with the fasls this job
 # compiled. The canned ci action maps the tree to its _fasl/ (ci-lib
-# CLIENT-FASL-TRANSLATIONS), wherever it was extracted. The fasls are SBCL's:
+# CLIENT-FASL-TRANSLATIONS), wherever it was extracted. Each tag has SBCL:
 # Roswell's sbcl-bin (SBCL_VERSION) on Linux and Windows, Homebrew's SBCL on
-# macOS, the same Lisps setup-lisp gives consumer jobs. Another Lisp or SBCL
+# macOS. Include CCL on darwin/arm64 and linux/amd64, ECL on linux/amd64.
+# Another Lisp or SBCL
 # version still gets the tree in one pull and compiles once into its own
 # _fasl/ subdirectory.
 name: Publish prebuilt client
 
 on:
+  schedule:
+    # Homebrew can move between client releases. Keep release tags immutable.
+    - cron: "27 5 * * *"
   # Every client release (publish.yml), like ci-base.
   workflow_run:
     workflows: ["Publish to GHCR"]
@@ -69,12 +73,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, platform: linux/amd64 }
-          - { os: ubuntu-24.04-arm, platform: linux/arm64 }
-          - { os: macos-latest, platform: darwin/arm64 }
-          - { os: windows-latest, platform: windows/amd64 }
-    runs-on: ${{ fromJSON(needs.route.outputs.map)[matrix.os] || matrix.os }}
+        platform: ${{ fromJSON(github.event_name == 'schedule' && '["darwin/arm64"]' || '["linux/amd64","linux/arm64","darwin/arm64","windows/amd64"]') }}
+    runs-on: >-
+      ${{ matrix.platform == 'darwin/arm64' && (fromJSON(needs.route.outputs.map)['macos-latest'] || 'macos-latest') ||
+          matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' ||
+          matrix.platform == 'windows/amd64' && 'windows-latest' || 'ubuntu-latest' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -127,6 +130,11 @@ jobs:
         run: |
           set -euo pipefail
           tag="${VER}-${PLATFORM%%/*}-${PLATFORM#*/}"
+          if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
+            sbcl_id="$(sbcl --version)"
+            [[ "${sbcl_id}" =~ ^SBCL[[:space:]]([0-9.]+)$ ]] || exit 1
+            tag="${tag}-sbcl-${BASH_REMATCH[1]}"
+          fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           skip=false
           if [[ "${PUSH}" == true && "${FORCE}" != true ]] \
@@ -156,6 +164,40 @@ jobs:
           phase: load-client
           working-directory: bin-build
 
+      - name: ECL build dependencies
+        if: steps.tag.outputs.skip != 'true' && matrix.platform == 'linux/amd64'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: build-essential libffi-dev libgc-dev libgmp-dev
+
+      - name: Cache ECL and CCL on Linux
+        if: steps.tag.outputs.skip != 'true' && matrix.platform == 'linux/amd64'
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.roswell/impls/*/*/ecl/26.5.5
+            ~/.roswell/impls/*/*/ccl-bin/1.14
+          key: linux-amd64-client-bin-ecl-26.5.5-ccl-1.14
+
+      - name: Compile for the additional consumer Lisps
+        if: steps.tag.outputs.skip != 'true' && (matrix.platform == 'linux/amd64' || matrix.platform == 'darwin/arm64')
+        run: |
+          set -euo pipefail
+          lisps=(ccl-bin/1.14)
+          if [[ "$PLATFORM" == linux/amd64 ]]; then lisps+=(ecl/26.5.5); fi
+          built=()
+          for spec in "${lisps[@]}"; do
+            EXTRA_LISP="$spec" bash .github/actions/setup-roswell/extra-lisp.sh
+            # Older hosted Roswell releases can install an x86 CCL on arm64.
+            if [[ "$PLATFORM" == darwin/arm64 ]] && ! ros -L "$spec" -e '(when (member :arm64 *features*) (write-line "native-arm64"))' -q | grep -q native-arm64; then
+              echo "::warning::skipping Rosetta CCL on the arm64 tree"
+              continue
+            fi
+            (cd bin-build && CL_REPO_CI_PHASE=load-client ros -L "$spec" -l "$GITHUB_WORKSPACE/.github/actions/ci/run.lisp" -q)
+            built+=("$spec")
+          done
+          echo "BUILT_LISPS=${built[*]-}" >> "$GITHUB_ENV"
+
       - name: Pack
         if: steps.tag.outputs.skip != 'true'
         id: pack
@@ -163,7 +205,7 @@ jobs:
           set -euo pipefail
           tree="${BIN_TREE}"
           command -v cygpath >/dev/null 2>&1 && tree="$(cygpath -u "${tree}")"
-          ids="$(cd "${tree}/_fasl" && ls | tr '\n' ' ' | sed 's/ $//')"
+          ids="$(cd "${tree}/_fasl" && find . -mindepth 1 -maxdepth 1 -type d -print | sed 's|^\./||' | sort | paste -sd ' ' -)"
           [[ -n "${ids}" ]] || { echo "::error::no fasls under ${tree}/_fasl"; exit 1; }
           out="${RUNNER_TEMP}/cl-repo-bin/pack"
           command -v cygpath >/dev/null 2>&1 && out="$(cygpath -u "${out}")"
@@ -198,6 +240,18 @@ jobs:
             echo "::error::the moved copy recompiled the client"
             exit 1
           fi
+          # CCL and ECL do not print SBCL's compilation message. Check
+          # the relocated output files directly, including new ones.
+          for spec in ${BUILT_LISPS:-}; do
+            touch "$RUNNER_TEMP/before-load"
+            (cd bin-build && CL_REPOSITORY_DEST="$dest" CL_REPO_CI_PHASE=load-client \
+              ros -L "$spec" -l "$GITHUB_WORKSPACE/.github/actions/ci/run.lisp" -q)
+            changed="$(find "$moved/_fasl" -type f -newer "$RUNNER_TEMP/before-load" -print -quit)"
+            if [[ -n "$changed" ]]; then
+              echo "::error::$spec recompiled $changed after relocation"
+              exit 1
+            fi
+          done
 
       - name: Push
         if: steps.tag.outputs.skip != 'true' && env.PUSH == 'true'
@@ -214,7 +268,7 @@ jobs:
           latest="$(oras manifest fetch "${CLIENT_IMAGE}:latest" \
                     | python3 -c 'import json,sys; print((json.load(sys.stdin).get("annotations") or {}).get("org.opencontainers.image.version",""))' \
                     | tr -d '\r')"
-          if [[ "${latest}" == "${VER}" ]]; then
+          if [[ "${latest}" == "${VER}" && "${GITHUB_EVENT_NAME}" != schedule ]]; then
             tags="${tags},latest-${PLATFORM%%/*}-${PLATFORM#*/}"
           fi
           cd "${PACK}"

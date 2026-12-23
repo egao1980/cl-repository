@@ -8,11 +8,13 @@ on:
     paths:
       - docker/ci-base/**
       - .github/actions/setup-client/setup-client.sh
+      - .github/actions/setup-client/prebuilt.sh
       - .github/workflows/publish-ci-base.yml
   pull_request:
     paths:
       - docker/ci-base/**
       - .github/actions/setup-client/setup-client.sh
+      - .github/actions/setup-client/prebuilt.sh
       - .github/workflows/publish-ci-base.yml
   # Every client release: bake the version just published. Without this the
   # image kept 0.23.2 through 0.24–0.26, so Ubuntu jobs ran a client that

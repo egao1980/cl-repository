@@ -28,6 +28,8 @@ Caches what the `ci` install and test phases build: the cl-repo installed-system
 
 **Save after the tests,** even when they fail. The dependency fasls are compiled in the test phase, and `actions/cache`'s own post step saves only green jobs.
 
+On Linux and macOS the action reserves `.cl-repo-dep-cache` in the checkout while transferring a cache. The relative path allows another runner slot to reuse it. On save, the client runs `gc --delete` on a temporary copy, protecting subprojects with lockfiles. Only compiled files paired with the remaining installed sources travel with the copy. On restore, the action adjusts the digest index, alias links and compiled paths to the new home. It leaves an already populated store alone. Windows keeps its native cache paths and directory junctions.
+
 **Systems and fasls go into one cache.** The installer sets fresh mtimes on the sources it extracts, so fasls are only valid next to the exact tree they were compiled from. `actions/cache` keeps the mtimes of both (tar), so a restored pair is current for ASDF, whichever day it was saved.
 
 **The checkout's own fasls are not cached.** The project's own files are only paired with their fasls in the run that compiled them; the next run has another commit's checkout, dated when it was checked out. The action drops the fasls under the checkout's path (`$GITHUB_WORKSPACE`, all but its `.cl-repository/`) right after a restore and before a save, so every run compiles the project's own systems and test systems, and only those ([#461](https://github.com/egao1980/cl-repository/issues/461)).

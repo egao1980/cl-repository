@@ -129,5 +129,42 @@ check "no prebuilt client at all: true fails" \
   "|0|1" \
   "$(resolve_with true latest)"
 
+# ci-base pins a release even when building latest. A missing binary
+# must use the source of that release, never an earlier binary (#317).
+bake_with() (
+  VERSION="$1"
+  DEST="${work}/client"
+  DEST_IN="${DEST}"
+  main() { echo "source ${VERSION}"; }
+  install() {
+    echo "binary ${CL_REPO_PREBUILT_VERSION} ${CL_REPO_PREBUILT_REF} ${CL_REPO_PREBUILT_DIR}"
+  }
+  bake | tail -1
+)
+BIN_TAGS="0.30.0-linux-amd64"
+check "ci-base does not roll latest back" "source latest" "$(bake_with latest)"
+check "ci-base pins the requested version and digest" \
+  "binary 0.30.0 r/ns/cl-repo-bin@sha256:0.30.0-linux-amd64 ${work}/client" \
+  "$(bake_with 0.30.0)"
+BIN_TAGS="0.30.1-linux-amd64"
+check "ci-base takes a matching latest" \
+  "binary 0.30.1 r/ns/cl-repo-bin@sha256:0.30.1-linux-amd64 ${work}/client" \
+  "$(bake_with latest)"
+check "ci-base respects source mode" "source latest" \
+  "$(CL_REPO_CLIENT_PREBUILT=false bake_with latest)"
+
+# A new Homebrew SBCL can have a matching build without changing the
+# digest of the original version/platform tag.
+export CL_REPOSITORY_PLATFORM=darwin/arm64
+sbcl() { echo "SBCL 2.6.12"; }
+BIN_TAGS="0.30.1-darwin-arm64 0.30.1-darwin-arm64-sbcl-2.6.12"
+check "macOS prefers the matching SBCL build" \
+  "use=true digest=sha256:0.30.1-darwin-arm64-sbcl-2.6.12 version=0.30.1|0|0" \
+  "$(resolve_with auto 0.30.1)"
+sbcl() { echo "SBCL 2.6.13"; }
+check "no SBCL build yet keeps the original platform tag" \
+  "use=true digest=sha256:0.30.1-darwin-arm64 version=0.30.1|0|0" \
+  "$(resolve_with auto 0.30.1)"
+
 printf '%d checks, %d failed\n' "${checks}" "${failures}"
 [[ "${failures}" -eq 0 ]]

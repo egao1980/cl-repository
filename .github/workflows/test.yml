@@ -179,6 +179,10 @@ jobs:
         shell: bash
         run: bash tests/setup-client/prebuilt-test.sh
 
+      - name: Transfer dependencies between two runner homes
+        if: runner.os != 'Windows'
+        run: python3 tests/setup-client/dep-cache-test.py
+
       - name: setup-roswell keeps an installed Roswell (#357)
         shell: bash
         run: bash tests/setup-roswell/macos-install-test.sh
@@ -577,7 +581,8 @@ jobs:
           grep -q "^OpenSSL: OpenSSL 3" run.log || { echo "::error::not the bundled OpenSSL 3"; exit 1; }
           grep -q "TLS round trip: echo: ping" run.log || { echo "::error::no TLS round trip"; exit 1; }
           libssl="$(sed -n 's/^libssl: //p' run.log)"
-          want="$(native "$clean" | tr '\\' '/')"
+          want="$(native "$clean")"
+          want="${want//\\//}"
           libssl="${libssl//\\//}"
           case "${libssl,,}" in
             "${want,,}"*) ;;
@@ -1072,7 +1077,7 @@ jobs:
       packages: read
     with:
       lisp: ecl
-      uv: "true"
+      uv: ${{ 'true' }}
       env: CI_401_PROBE=set by env input
       working-directory: tests/fixtures/ci-401-demo
       timeout-minutes: 45

@@ -64,6 +64,7 @@ RUN install -d -m 0755 /etc/apt/keyrings \
 
 COPY docker/ci-base/install.sh /tmp/install.sh
 COPY .github/actions/setup-client/setup-client.sh /tmp/setup-client.sh
+COPY .github/actions/setup-client/prebuilt.sh /tmp/prebuilt.sh
 # github_token: optional build secret (publish-ci-base.yml passes the job token).
 # A secret mount never lands in a layer; GitHub throttles unauthenticated
 # release downloads and GHCR pulls first.
@@ -75,7 +76,7 @@ RUN --mount=type=secret,id=github_token \
     CLIENT_VERSION="${CLIENT_VERSION}" \
     ORAS_VERSION="${ORAS_VERSION}" \
     bash /tmp/install.sh \
- && rm -f /tmp/install.sh /tmp/setup-client.sh /tmp/fetch.sh
+ && rm -f /tmp/install.sh /tmp/setup-client.sh /tmp/prebuilt.sh /tmp/fetch.sh
 
 # Job containers: stay root (GHA mounts GITHUB_WORKSPACE). Do not set USER / ENTRYPOINT
 # (container.options cannot pass --entrypoint).
