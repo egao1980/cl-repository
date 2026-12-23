@@ -256,9 +256,11 @@
   (defun close-lock (token) (declare (ignore token)) nil))
 
 (defun fasl-lock-file (fasl)
-  "The lock file of FASL: <FASL>.lock, beside it."
+  "The lock beside FASL. ABCL writes __loader__._ in the output directory
+   for every archive, even when compiling different sources (#443)."
   (let ((file (uiop:physicalize-pathname fasl)))
-    (make-pathname :name (file-namestring file) :type "lock" :version nil :defaults file)))
+    (make-pathname :name #+abcl "__loader__._" #-abcl (file-namestring file)
+                   :type "lock" :version nil :defaults file)))
 
 (defun letting-go-debugger-hook (previous)
   "A debugger hook (SB-EXT:*INVOKE-DEBUGGER-HOOK* on SBCL, else
@@ -342,7 +344,16 @@
 
 (defmethod asdf:perform :around ((o asdf:load-op) (c asdf:cl-source-file))
   "Load C's fasl while no other image replaces it."
-  (call-with-fasl-lock (first (asdf:input-files o c)) nil (lambda () (call-next-method))))
+  (let ((fasl (first (asdf:input-files o c))))
+    (call-with-fasl-lock
+     fasl nil
+     (lambda ()
+       #-abcl (call-next-method)
+       #+abcl
+       ;; An open ZIP prevents the next compiler's rename on Windows.
+       (unwind-protect (call-next-method)
+         (when (and fasl (string-equal "abcl" (pathname-type fasl)))
+           (sys:remove-zip-cache-entry fasl)))))))
 
 ;;; A dependency that switches install (cl-repository#431). Fasls are kept
 ;;; by source path, and ASDF compares timestamps only. cl+ssl compiled
