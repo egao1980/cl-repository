@@ -41,7 +41,7 @@ qlot を使っている場合、`cl-repo` も「プロジェクト単位で依�
 
 クライアントのビルドは stdout に何も書かない。stdout はコマンドの出力だけで、アップグレード後の最初の実行（クライアントをコンパイルする）でも `V=$(cl-repo --version)` はバージョンの行を受け取る。コンパイラの出力は表示しない。`CL_REPO_VERBOSE=1` で stderr に出し、ビルドが失敗したときはエラーの前に stderr に出す。cl-repo 自身の警告と、ロード中のライブラリの警告はこれまでどおり stderr に出る。
 
-`cl-repo` コマンドは CI の `sbcl-dynamic-space-mb` と同じ 4096 MB のヒープで SBCL を起動する（macOS の SBCL の既定は 1 GB で、大きなテストスイートのコールドコンパイルで使い切ることがある）。テスト用イメージも同じサイズになる。`CL_REPO_DYNAMIC_SPACE_MB=<MB>` で別のサイズを指定し、空または `0` なら Roswell と SBCL に任せる。
+`cl-repo` コマンドは CI の `sbcl-dynamic-space-mb` と同じ 4096 MB のヒープで SBCL を起動する（macOS の SBCL の既定は 1 GB で、大きなテストスイートのコールドコンパイルで使い切ることがある）。既定ではテスト用イメージも同じサイズになる。`CL_REPO_DYNAMIC_SPACE_MB=<MB>` で別のサイズを指定し、空または `0` なら Roswell と SBCL に任せる。
 
 ## oras でクライアントを入れる
 
@@ -256,6 +256,8 @@ cl-repo が起動するイメージ（クライアント、テストイメージ
 プロジェクトがクライアントのツリーからロードするパッケージの依存を、プロジェクトはインストールツリーから、クライアントは自分のコピー（より新しいもの、または lock が固定したもの）からロードする場合、そのパッケージもクライアントのバージョンでインストールツリーに入れる。プロジェクトのイメージとクライアントは fasl のルートを共有するので、そうしないとプロジェクトがクライアントのコピーを別の依存に対してコンパイルし直してしまう（[#182](https://github.com/egao1980/cl-repository/issues/182)）。
 
 ## cl-repo test
+
+テスト用に新しく起動する SBCL のヒープサイズは、対象システムの `.asd` の `defsystem` に `:properties (:cl-repo (:test (:dynamic-space-size "12GB")))` を追加して指定できる。正の整数の直後に `MB` または `GB` を付ける（大文字と小文字は区別せず、1 GB は 1024 MB）。Roswell で別の SBCL を選んだ場合も、継承したサイズや `CL_REPO_DYNAMIC_SPACE_MB` よりこの指定が優先される。クライアント自身、同一プロセス内のテスト、他の Lisp には影響しない。
 
 `cl-repo test` は同じ SBCL の新しいイメージでテストを実行し、そこにはソースレジストリだけを渡す。クライアント自身のシステム（dexador、cl+ssl とその OpenSSL）はロードされない。`CL_REPO_TEST_IN_PROCESS=1` でクライアントのイメージ内で実行する。そこでは、プロジェクトの依存のコンパイルはコンパイラの note、style-warning、`; compiling file` の行を出さない。依存の本当の warning は出し、プロジェクト自身のファイルはすべて出す。`CL_REPO_VERBOSE=1` で依存の note も出す。
 
@@ -478,7 +480,7 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_DEBUGGER` | `1` で `cl-repo run` / `ros` が起動する Lisp のデバッガを残し、`0` で無効にする。未設定なら stdin が端末のときだけ残す（[Lisp の実行](#lisp-の実行)） |
 | `CL_REPO_TEST_IN_PROCESS=1` | `cl-repo test` をクライアントのイメージ内で実行 |
 | `CL_REPO_TEST_MARKER` | `test` のとき `cl-repo` コマンドが設定する完了マーカーファイル |
-| `CL_REPO_DYNAMIC_SPACE_MB` | クライアントとテストイメージの SBCL ヒープ（既定 4096） |
+| `CL_REPO_DYNAMIC_SPACE_MB` | クライアントとテストイメージの SBCL ヒープの既定値（4096 MB） |
 | `CL_REPO_HTTP_BACKEND` | `async`、`dexador`、`auto` |
 | `CL_REPO_FETCH_JOBS` | 非同期バックエンドでの同時問い合わせ数（既定 8） |
 | `CL_REPO_CONFIG_CACHE` | パッケージ設定キャッシュのディレクトリ、または `off` |

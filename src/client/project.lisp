@@ -1476,20 +1476,62 @@ install tree, since the project's .asd is read in this image."
         (t (let ((env (uiop:getenv "CL_REPOSITORY_LISP")))
              (and env (plusp (length env)) env)))))
 
-(defun ros-test-image-command (spec)
-  "Program and options that start the Roswell Lisp SPEC for the test image,
-   as the CI action starts it: `ros -L SPEC +Q`. An SBCL gets the dynamic
-   space the launcher gives (CL_REPO_DYNAMIC_SPACE_MB, default 4096 MB;
-   empty or 0: Roswell's); other Lisps ignore it."
-  (let* ((env (uiop:getenv "CL_REPO_DYNAMIC_SPACE_MB"))
-         (heap (cond ((null env) "4096")
-                     ((or (zerop (length env)) (string= env "0")
-                          (notevery #'digit-char-p env))
-                      nil)
-                     (t env))))
-    (append (list "ros" "-L" spec)
-            (when heap (list (format nil "dynamic-space-size=~a" heap)))
-            (list "+Q"))))
+(defparameter *sbcl-runtime-options*
+  '(("--core" . 1) ("--dynamic-space-size" . 1) ("--control-stack-size" . 1)
+    ("--tls-limit" . 1) ("--noinform" . 0) ("--disable-ldb" . 0)
+    ("--lose-on-corruption" . 0) ("--debug-environment" . 0)
+    ("--merge-core-pages" . 0) ("--no-merge-core-pages" . 0)
+    ("--help" . 0) ("--version" . 0))
+  "SBCL C runtime options and how many arguments each takes. They must come
+   before any toplevel option such as --eval.")
+
+(defun ros-test-heap ()
+  (let ((env (uiop:getenv "CL_REPO_DYNAMIC_SPACE_MB")))
+    (cond ((null env) "4096")
+          ((and (plusp (length env)) (string/= env "0") (every #'digit-char-p env))
+           env))))
+
+(defun ros-test-image-command (spec &optional (heap (ros-test-heap)))
+  "Start the Roswell Lisp SPEC for the test image. By default SBCL gets
+   CL_REPO_DYNAMIC_SPACE_MB (4096 MB if unset, Roswell's if empty or 0)."
+  (append (list "ros" "-L" spec)
+          (when heap (list (format nil "dynamic-space-size=~a" heap)))
+          (list "+Q")))
+
+(defun project-test-heap (name)
+  "Return decimal MB for NAME's test image, or NIL when unspecified."
+  (let* ((missing (gensym))
+         (value (getf (getf (cl-repo-plist name) :test) :dynamic-space-size missing)))
+    (unless (eq value missing)
+      (let* ((end (and (stringp value) (- (length value) 2)))
+             (factor (and end (plusp end)
+                          (cond ((string-equal value "MB" :start1 end) 1)
+                                ((string-equal value "GB" :start1 end) 1024))))
+             (size (and factor
+                        (loop for i below end always (char<= #\0 (char value i) #\9))
+                        (parse-integer value :end end :radix 10))))
+        (unless (and size (plusp size))
+          (error "cl-repo: ~a requires a positive integer followed by MB or GB for :dynamic-space-size" name))
+        (format nil "~D" (* size factor))))))
+
+(defun sbcl-test-command (command heap)
+  "Set one heap size, leaving core operands and toplevel arguments intact."
+  (let ((args (rest command))
+        (runtime (list (first command))))
+    (loop for option = (assoc (first args) *sbcl-runtime-options* :test #'equal)
+          while (and option (nthcdr (cdr option) args))
+          do (if (equal (first args) "--dynamic-space-size")
+                 (setf args (cddr args))
+                 (dotimes (i (1+ (cdr option)))
+                   (push (pop args) runtime))))
+    (append (nreverse runtime) (list "--dynamic-space-size" heap) args)))
+
+(defun project-test-command (name native spec default-heap)
+  (let* ((family (if spec (lisp-spec-family spec) (running-lisp-family)))
+         (heap (and (string= family "sbcl") (project-test-heap name))))
+    (cond (spec (ros-test-image-command spec (or heap default-heap)))
+          (heap (sbcl-test-command native heap))
+          (t native))))
 
 (defun test-image-description ()
   "The Lisp the test image runs, for the message before the suite."
@@ -1804,14 +1846,14 @@ install tree, since the project's .asd is read in this image."
   (let* ((spec (test-lisp-spec lisp))
          (foreign (and spec (not (running-lisp-p spec)) spec))
          (fresh (and *test-in-subprocess* (not pre-test)))
-         (command (cond ((not fresh) nil)
-                        (foreign (ros-test-image-command foreign))
-                        (t (test-image-command))))
-         (*test-image-lisp* (and command foreign))
+         (native (and fresh (not foreign) (test-image-command)))
+         (*test-image-lisp* (and fresh foreign))
+         (child (or *test-image-lisp* native))
+         (default-heap (and *test-image-lisp* (ros-test-heap)))
          (*install-target* (second (run-targets *test-image-lisp*)))
          (checkout (list (uiop:ensure-directory-pathname directory)))
          (*use-lockfile* (and *use-lockfile* lock)))
-    (when (and foreign (not command))
+    (when (and foreign (not child))
       (restart-case
           (error 'test-lisp-unavailable
                  :lisp foreign
@@ -1826,8 +1868,8 @@ install tree, since the project's .asd is read in this image."
           (error 'coverage-unsupported
                  :reason (format nil "coverage uses sb-cover, so it needs SBCL; the suite runs on ~a"
                                  *test-image-lisp*))
-          (check-coverage-supported (and command t))))
-    (if command
+          (check-coverage-supported (and child t))))
+    (if child
         (progn
           (when sync
             ;; the suite runs in the fresh image, which loads the locked versions
@@ -1838,9 +1880,10 @@ install tree, since the project's .asd is read in this image."
           ;; that this image runs stay the loaded copies (cffi 0.24.1.86 over
           ;; the client's 0.24.1: EXPORT name conflicts). The fresh image
           ;; loads the project's own versions.
-          (multiple-value-bind (name extras)
+          (multiple-value-bind (name extras command)
               (with-loaded-systems-pinned (:except checkout :keep *reload-unsafe-systems* :warn-shadowing nil)
-                (test-setup directory system :synced sync))
+                (multiple-value-bind (name extras) (test-setup directory system :synced sync)
+                  (values name extras (project-test-command name native *test-image-lisp* default-heap))))
             (if coverage
                 (call-with-coverage-files
                  coverage directory
@@ -1867,15 +1910,6 @@ install tree, since the project's .asd is read in this image."
               (when quiet (eval quiet)))
             (asdf:load-system name)
             (asdf:test-system name))))))
-
-(defparameter *sbcl-runtime-options*
-  '(("--core" . 1) ("--dynamic-space-size" . 1) ("--control-stack-size" . 1)
-    ("--tls-limit" . 1) ("--noinform" . 0) ("--disable-ldb" . 0)
-    ("--lose-on-corruption" . 0) ("--debug-environment" . 0)
-    ("--merge-core-pages" . 0) ("--no-merge-core-pages" . 0)
-    ("--help" . 0) ("--version" . 0))
-  "SBCL C runtime options and how many arguments each takes. They must come
-   before any toplevel option such as --eval.")
 
 (defparameter *sbcl-script-runtime-options*
   '("--noinform" "--disable-ldb" "--lose-on-corruption" "--end-runtime-options")
