@@ -62,4 +62,4 @@ jobs:
           gh workflow run test.yml --ref "${branch}"
           gh pr create --base main --head "${branch}" \
             --title "qlfile.lock: current heads ($(date -u +%Y-%m-%d))" \
-            --body "Scheduled \`qlot update\` (#474). The test workflow runs on this branch by dispatch. If it fails, a source gained a dependency or broke: fix the qlfile on this branch."
+            --body "Fresh dependency resolution with \`qlot install\` (#474). The test workflow runs on this branch by dispatch. If it fails, check the locked sources and their dependencies on this branch."

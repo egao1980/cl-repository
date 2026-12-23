@@ -27,9 +27,9 @@
   :initargs (:%version :latest)
   :version "ql-2026-01-01"))
 ("salza2" .
- (:class qlot/source/ql:source-ql
-  :initargs (:%version :latest)
-  :version "ql-2021-10-20"))
+ (:class qlot/source/github:source-github
+  :initargs (:repos "xach/salza2" :ref "e91a42f1ee31b9a86948ba9f05fb4e965acfad68" :branch nil :tag nil)
+  :version "github-e91a42f1ee31b9a86948ba9f05fb4e965acfad68"))
 ("chipz" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/chipz" :ref nil :branch nil :tag nil)
