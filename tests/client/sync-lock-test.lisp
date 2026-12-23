@@ -2340,10 +2340,14 @@
    from the lock, resolving nothing."
   (with-fake-lisp (dir)
     (sync dir :lisp "fakelisp/1.0")
-    (dolist (name '("cl-repo-lk-e" "cl-repo-lk-s"))
-      (uiop:delete-directory-tree
-       (uiop:pathname-parent-directory-pathname (system-install-path name "1.0"))
-       :validate t :if-does-not-exist :ignore))
+    ;; Empty the store populated by the target sync. The client's own
+    ;; store starts empty and must stay free of the target-only package.
+    (let ((cl-repository-client/target-lisps:*install-target*
+            (second (cl-repository-client/target-lisps:run-targets "fakelisp/1.0"))))
+      (dolist (name '("cl-repo-lk-e" "cl-repo-lk-s"))
+        (uiop:delete-directory-tree
+         (uiop:pathname-parent-directory-pathname (system-install-path name "1.0"))
+         :validate t :if-does-not-exist :ignore)))
     (let ((calls (sync dir :lisp :local)))
       (ok (not (resolved-p calls)) "from the lock")
       (ok (installed-p calls "cl-repo-lk-s") "lk-s installed")
@@ -2440,3 +2444,79 @@
                "USE-RUNNING-LISP: the running Lisp alone"))
       (cl-repository-client/target-lisps:clear-lisp-features-cache)
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(deftest issue-306-target-sync-keeps-the-host-store-intact
+  (with-fake-lisp (dir)
+    (let* ((arch (if (equal "amd64" (cl-repository-client/platform-resolver:detect-local-arch))
+                     :arm64 :x86-64))
+           (cl-repository-client/target-lisps:*lisp-probe-function*
+             (lambda (spec)
+               (let ((probe (fake-lisp-features spec)))
+                 (list :features (list* :linux arch (getf probe :features))
+                       :systems (getf probe :systems)))))
+           (local (system-install-path "cl-repo-lk-a" "1.0"))
+           (other nil))
+      (sync dir :lisp :local)
+      (with-stubs ((cl-repository-client/installer:install-system
+                    (lambda (url repo tag &rest keys)
+                      (when (equal (repository-name repo) "cl-repo-lk-a")
+                        (setf other (system-install-path "cl-repo-lk-a" tag)))
+                      (apply #'fake-install url repo tag keys))))
+        (sync dir :lisp "fakelisp/1.0"))
+      (ok (and other (probe-file other) (not (uiop:pathname-equal other local)))
+          "the target has its own install of the same package version")
+      (ok (probe-file local) "the running Lisp keeps its original copy")
+      (ok (quiet-p (sync dir :lisp "fakelisp/1.0" :locked t)) "reuse the target store")
+      (ok (quiet-p (sync dir :lisp :local :locked t)) "reuse the local store"))))
+
+(deftest issue-472-read-dependencies-for-each-target
+  (with-fake-lisp (dir)
+    (with-open-file (out (merge-pathnames (format nil "~a.asd" *project*) dir)
+                         :direction :output :if-exists :supersede)
+      (format out "(defsystem ~s :depends-on (\"cl-repo-lk-a\" ~
+                   #+cl-repo-fakelisp (:version :cl-repo-lk-e \"1.0\") ~
+                   #-cl-repo-fakelisp \"cl-repo-lk-s\" ~
+                   #+cl-repo-fakelisp (:feature (:not :cl-repo-fakelisp) \"never\")))~%" *project*))
+    (let ((calls (sync dir :lisp "fakelisp/1.0")))
+      (ok (installed-p calls "cl-repo-lk-e") "the other Lisp sees its positive branch")
+      (ok (installed-p calls "cl-repo-lk-s") "the client sees its negative branch")
+      (ok (equal '("fakelisp") (lock-lisps dir "cl-repo-lk-e")))
+      (ok (equal (list (cl-repository-client/target-lisps:running-lisp-family))
+                 (lock-lisps dir "cl-repo-lk-s")))
+      (ng (lock-entry-of dir "never") "nested gates must hold on the same Lisp")
+      (ok (quiet-p (sync dir :lisp "fakelisp/1.0" :locked t))))))
+
+(deftest issue-472-install-selects-the-target-lisp-on-the-same-machine
+  (let* ((local (system-install-path "demo" "1.0"))
+         (cl-repository-client/target-lisps:*install-target*
+           (cl-repository-client/target-lisps:make-target "fakelisp" *features*)))
+    (ng (uiop:pathname-equal local (system-install-path "demo" "1.0")))
+    (with-stubs ((cl-oci-client/pull:pull-manifest-raw
+                  (lambda (&rest args)
+                    (declare (ignore args))
+                    (values "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[]}"
+                            200 (make-hash-table :test #'equal))))
+                 (cl-repository-client/platform-resolver:resolve-manifests
+                  (lambda (index &key implementation &allow-other-keys)
+                    (declare (ignore index))
+                    (throw 'selected implementation))))
+      (ok (equal "fakelisp"
+                 (catch 'selected
+                   (cl-repository-client/installer:install-system "https://fake.test" "ns/demo" "1.0")))))))
+
+(deftest issue-472-read-conditionals-in-an-installed-dependency
+  (with-fake-lisp (dir)
+    (write-asd dir '("cl-repo-lk-a"))
+    (with-stubs ((cl-repository-client/installer:install-system
+                  (lambda (url repo tag &rest keys)
+                    (prog1 (apply #'fake-install url repo tag keys)
+                      (when (equal (repository-name repo) "cl-repo-lk-a")
+                        (with-open-file (out (merge-pathnames "cl-repo-lk-a.asd"
+                                                              (system-install-path "cl-repo-lk-a" tag))
+                                             :direction :output :if-exists :supersede)
+                          (format out "(defsystem \"cl-repo-lk-a\" :version ~s :depends-on ~
+                                       (\"cl-repo-lk-b\" #+cl-repo-fakelisp \"cl-repo-lk-e\"))~%" tag)))))))
+      (let ((calls (sync dir :lisp "fakelisp/1.0")))
+        (ok (installed-p calls "cl-repo-lk-e"))
+        (ok (equal '("fakelisp") (lock-lisps dir "cl-repo-lk-e")))
+        (ok (quiet-p (sync dir :lisp "fakelisp/1.0" :locked t)))))))

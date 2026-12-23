@@ -22,6 +22,7 @@
            #:lisp-features-unavailable-lisp
            #:lisp-features-unavailable-reason
            #:use-running-lisp
+           #:*install-target*
            #:*target-lisps*
            #:run-targets
            #:target-families
@@ -247,6 +248,10 @@
   "The Lisps feature-gated dependencies are resolved for: targets (family
    :features F :systems S). A gated dependency applies when its feature
    expression holds on one of them. NIL: the running Lisp alone.")
+
+(defvar *install-target* nil
+  "The other Lisp this invocation will run, or NIL for the client itself.
+   Unlike *TARGET-LISPS*, this never includes targets remembered by the lock.")
 
 (defun run-targets (spec)
   "The targets of a run for SPEC, a Roswell Lisp name or NIL: the running

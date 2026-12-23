@@ -14,7 +14,8 @@
   (:import-from :cl-oci/annotations #:+ann-version+ #:+cl-alias-for+)
   (:import-from :cl-oci/serialization #:from-json)
   (:import-from :cl-oci/config #:cl-system-config)
-  (:import-from :cl-repository-client/target-lisps #:dependency-feature-p)
+  (:import-from :cl-repository-client/target-lisps #:dependency-feature-p
+                #:*target-lisps* #:target-features #:target-family #:running-lisp-family)
   (:import-from :cl-repository-client/installer #:install-system #:install-result
                 #:install-result-path #:install-result-name #:install-result-version
                 #:install-result-index-digest #:install-result-source-digest
@@ -727,7 +728,7 @@
                   (when asd (return-from found asd)))))
              nil))))))
 
-(defun asd-literal-dep-specs (file name)
+(defun literal-dep-specs (file name)
   "(name . minimum) specs of system NAME's literal :DEPENDS-ON and
    :DEFSYSTEM-DEPENDS-ON in FILE, read without evaluating anything. Second
    value NIL when no DEFSYSTEM form for NAME could be read, or its
@@ -743,6 +744,37 @@
                       when dep-name collect (cons dep-name minimum))
                 t)
         (values nil nil))))
+
+(defun asd-literal-dep-specs (file name)
+  "Read #+ and #- with the same target that evaluates a nested :feature gate."
+  (unless *target-lisps*
+    (return-from asd-literal-dep-specs (literal-dep-specs file name)))
+  (let ((specs nil) (found nil))
+    (dolist (target *target-lisps* (values (nreverse specs) found))
+      (let ((*features* (target-features target))
+            (*target-lisps* (list target)))
+        (multiple-value-bind (deps present) (literal-dep-specs file name)
+          (when present
+            (setf found t)
+            (dolist (dep deps) (pushnew dep specs :test #'equal))))))))
+
+(defun walk-dep-specs (system)
+  "ASDF already read SYSTEM on this Lisp. For other targets replace only
+   the literal dependencies, keeping inferred and computed dependencies."
+  (let ((deps (system-direct-dep-specs system)))
+    (unless (some (lambda (target) (string/= (target-family target) (running-lisp-family)))
+                  *target-lisps*)
+      (return-from walk-dep-specs deps))
+    (let* ((sys (if (typep system 'asdf:system) system (asdf:find-system system nil)))
+           (file (and sys (asdf:system-source-file sys)))
+           (name (and sys (asdf:component-name sys))))
+      (when (and file (probe-file file))
+        (multiple-value-bind (wanted found) (asd-literal-dep-specs file name)
+          (when found
+            (let ((host (literal-dep-specs file name)))
+              (return-from walk-dep-specs
+                (append wanted (remove-if (lambda (dep) (member dep host :test #'equal)) deps)))))))
+      deps)))
 
 (defun shadowed-installed-dep-specs (name)
   "When this image runs NAME and the project's fresh image gets another copy,
@@ -793,7 +825,7 @@
                                  (if (typep sys 'asdf:system)
                                      (values nil nil)
                                      (shadowed-installed-dep-specs sys))
-                               (if newer-p specs (system-direct-dep-specs sys))))
+                               (if newer-p specs (walk-dep-specs sys))))
                  (walk (car spec) (cdr spec))))
              (walk (name minimum)
                (let* ((n (string-downcase (string name)))
