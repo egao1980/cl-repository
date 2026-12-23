@@ -7,7 +7,9 @@ ql babel
 # dexador: the egao1980 fork, 0.9.16.2; http-backend-dexador 0.2.7 requires it
 github egao1980/dexador
 ql quri
-ql salza2
+# salza2 2.1. Qlot locks the release date as the dist date, but
+# Quicklisp's 2021-10-20 distinfo returns HTTP 403 on a clean install.
+github xach/salza2 :ref e91a42f1ee31b9a86948ba9f05fb4e965acfad68
 # chipz: the egao1980 fork, 0.8.1 (sharplispers/chipz#3); compression-backend-chipz 0.3.1 requires it
 github egao1980/chipz
 ql flexi-streams

@@ -37,9 +37,11 @@ jobs:
       - name: Update qlfile.lock
         run: |
           command -v qlot >/dev/null || ros install qlot
-          # update needs the project-local dist (.qlot/), which install makes
+          # A fresh resolve: install with no lock takes every source's head and
+          # writes a new lock. (qlot update fails with RMDIR "Not a directory"
+          # on the quicklisp dist here; run 50850000162.)
+          rm -f qlfile.lock
           qlot install
-          qlot update
 
       - name: Push the bump and open a pull request
         env:
@@ -60,4 +62,4 @@ jobs:
           gh workflow run test.yml --ref "${branch}"
           gh pr create --base main --head "${branch}" \
             --title "qlfile.lock: current heads ($(date -u +%Y-%m-%d))" \
-            --body "Scheduled \`qlot update\` (#474). The test workflow runs on this branch by dispatch. If it fails, a source gained a dependency or broke: fix the qlfile on this branch."
+            --body "Fresh dependency resolution with \`qlot install\` (#474). The test workflow runs on this branch by dispatch. If it fails, check the locked sources and their dependencies on this branch."
