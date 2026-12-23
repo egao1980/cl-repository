@@ -2093,6 +2093,21 @@
           (ok (equal '(("cl-repo-lk-b" . "1.0")) (closure-client-packages '("cl-repo-lk-b")))
               "the project loads the client's copy"))))))
 
+(deftest issue-457-accept-prefers-client-even-with-warm-store
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (%drifted dir dest)
+      (preinstall "cl-repo-lk-b" "2.0")
+      (let* ((path (merge-pathnames "cl-repo.lock" dir))
+             (before (uiop:read-file-string path))
+             (*client-tree-drift* :accept)
+             (*client-tree-accept-writes-lock* nil))
+        (ok (null (calls-installs (sync dir :locked t))))
+        (ok (equal before (uiop:read-file-string path)))
+        (ok (equal '(("cl-repo-lk-b" . "1.0"))
+                   (closure-client-packages '("cl-repo-lk-b")))
+            "a cached locked version cannot shadow the accepted client")))))
+
 (deftest issue-182-a-resolving-sync-checks-the-old-lock-too
   "The project's .asd changed, so the lock is resolved again: the client's
    lk-b 1.0 does not silently replace the locked 2.0."

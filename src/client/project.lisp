@@ -209,6 +209,22 @@
         (mapcar (lambda (e) (cons (lockfile-entry-system e) (lockfile-entry-version e)))
                 (read-lockfile path))))))
 
+(defun accepted-client-directories (directory)
+  "In accept mode give locked client packages precedence over the shared
+   store, even when another project cached a version there (#457).
+   Checkouts and explicit source overrides still come first."
+  (when (and *use-lockfile* (eq cl-repository-client/sync-lock:*client-tree-drift* :accept))
+    (let ((dest (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST"))
+          (path (lockfile-path directory)))
+      (when (and dest (probe-file path))
+        (let ((releases (cl-repository-client/client-tree:newest-release-directories dest)))
+          (loop for entry in (ignore-errors (read-lockfile path))
+                for name = (lockfile-entry-system entry)
+                for dir = (car (gethash name releases))
+                when (and dir (cl-repository-client/lockfile:lockfile-entry-client-tree entry)
+                          (probe-file (merge-pathnames (format nil "~a.asd" name) dir)))
+                  collect dir))))))
+
 (defun project-registry-directories (directory)
   "Trees the project registry searches: DIRECTORY, the checkouts its qlfile
    names with `local` entries (QLFILE-LOCAL-DIRECTORIES), the installed
@@ -222,6 +238,7 @@
    (remove nil
            (list* (uiop:ensure-directory-pathname directory)
                   (append (qlfile-local-directories directory)
+                          (accepted-client-directories directory)
                           (list (let ((root (systems-root)))
                                   (when (probe-file root) root))
                                 (ignore-errors (client-source-tree))
