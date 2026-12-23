@@ -815,6 +815,24 @@
           (ok (equal (if (eq dir first) "1.0" "2.0")
                      (cdr (assoc name (closure-packages (list name)) :test #'equal)))))))))
 
+(deftest issue-400-first-sync-loads-only-the-required-extension
+  (with-fake-registry (dir)
+    (let* ((name "cl-repo-lk-b")
+           (old (merge-pathnames "cl-repo-lk-b.asd" (system-install-path name "1.0")))
+           (marker (merge-pathnames "old-extension-loaded" dir))
+           (asd (merge-pathnames (format nil "~a.asd" *project*) dir)))
+      (preinstall name "1.0")
+      (with-open-file (out old :direction :output :if-exists :supersede)
+        (format out "(defsystem ~s :version \"1.0\" :perform (asdf:load-op (o c) (with-open-file (s ~s :direction :output :if-exists :supersede))))~%" name (namestring marker)))
+      (with-open-file (out asd :direction :output :if-exists :supersede)
+        (format out "(defsystem ~s :defsystem-depends-on (~s) :depends-on ((:version ~s \"2.0\")))~%"
+                *project* name name))
+      (let ((failure (handler-case (progn (sync dir) nil) (error (e) (princ-to-string e)))))
+        (ng (probe-file marker) "The preliminary closure scan never loads the old extension")
+        (ng failure (or failure "First sync succeeds"))
+        (unless failure
+          (ok (equal "2.0" (second (assoc name (lock-of dir) :test #'equal)))))))))
+
 (deftest an-unreachable-registry-keeps-the-installed-version
   "cl-repository#167: when no registry can be asked for lk-b's versions, the
    installed 1.0 stays, as before, and the sync succeeds."
@@ -1840,6 +1858,37 @@
                    (mapcar #'first (lock-of dir))))
         (ok (equal "1.0" (asdf:component-version (asdf:registered-system "cl-repo-lk-b"))))))))
 
+(deftest issue-404-an-asd-load-keeps-the-running-client-system
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "1.0"))
+      (forget-systems)
+      (cl-repository-client/project:register-project dir)
+      (asdf:load-system "cl-repo-lk-b")
+      (let ((loaded (asdf:registered-system "cl-repo-lk-b"))
+            (cl-repository-client/project:*reload-unsafe-systems* '("cl-repo-lk-b")))
+        (with-open-file (out (merge-pathnames "cl-repo-lk-b.asd" dir)
+                             :direction :output)
+          (write-line "(defsystem \"cl-repo-lk-b\" :version \"2.0\" :depends-on (\"cl-repo-lk-c\"))" out))
+        (with-open-file (out (merge-pathnames (format nil "~a.asd" *project*) dir)
+                             :direction :output :if-exists :supersede)
+          (format out "(asdf:load-system \"cl-repo-lk-b\")~%(defsystem ~s)~%" *project*))
+        (cmd-sync :directory dir)
+        (ok (eq loaded (asdf:registered-system "cl-repo-lk-b"))
+            "Loading the extension keeps the client's registered object and callbacks")
+        (ok (assoc "cl-repo-lk-c" (lock-of dir) :test #'equal)
+            "The project copy still decides the dependencies for the child")))))
+
+(deftest issue-404-resolve-the-definition-dependency-on-first-sync
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "1.0"))
+      (with-open-file (out (merge-pathnames (format nil "~a.asd" *project*) dir)
+                           :direction :output :if-exists :supersede)
+        (format out "(defsystem ~s :defsystem-depends-on (\"cl-repo-lk-b\"))~%" *project*))
+      (sync dir)
+      (ok (equal "2.0" (second (assoc "cl-repo-lk-b" (lock-of dir) :test #'equal)))
+          "An unversioned extension follows the same resolution policy as runtime dependencies")
+      (ok (null (calls-installs (sync dir :locked t)))))))
+
 (defun replace-client-package (dest name old new)
   "The client tree DEST now holds NAME NEW in place of NAME OLD, as after a
    client upgrade."
@@ -2043,6 +2092,21 @@
                   "cl-repo.lock is left as it was")))
           (ok (equal '(("cl-repo-lk-b" . "1.0")) (closure-client-packages '("cl-repo-lk-b")))
               "the project loads the client's copy"))))))
+
+(deftest issue-457-accept-prefers-client-even-with-warm-store
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (%drifted dir dest)
+      (preinstall "cl-repo-lk-b" "2.0")
+      (let* ((path (merge-pathnames "cl-repo.lock" dir))
+             (before (uiop:read-file-string path))
+             (*client-tree-drift* :accept)
+             (*client-tree-accept-writes-lock* nil))
+        (ok (null (calls-installs (sync dir :locked t))))
+        (ok (equal before (uiop:read-file-string path)))
+        (ok (equal '(("cl-repo-lk-b" . "1.0"))
+                   (closure-client-packages '("cl-repo-lk-b")))
+            "a cached locked version cannot shadow the accepted client")))))
 
 (deftest issue-182-a-resolving-sync-checks-the-old-lock-too
   "The project's .asd changed, so the lock is resolved again: the client's

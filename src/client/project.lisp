@@ -209,6 +209,22 @@
         (mapcar (lambda (e) (cons (lockfile-entry-system e) (lockfile-entry-version e)))
                 (read-lockfile path))))))
 
+(defun accepted-client-directories (directory)
+  "In accept mode give locked client packages precedence over the shared
+   store, even when another project cached a version there (#457).
+   Checkouts and explicit source overrides still come first."
+  (when (and *use-lockfile* (eq cl-repository-client/sync-lock:*client-tree-drift* :accept))
+    (let ((dest (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST"))
+          (path (lockfile-path directory)))
+      (when (and dest (probe-file path))
+        (let ((releases (cl-repository-client/client-tree:newest-release-directories dest)))
+          (loop for entry in (ignore-errors (read-lockfile path))
+                for name = (lockfile-entry-system entry)
+                for dir = (car (gethash name releases))
+                when (and dir (cl-repository-client/lockfile:lockfile-entry-client-tree entry)
+                          (probe-file (merge-pathnames (format nil "~a.asd" name) dir)))
+                  collect dir))))))
+
 (defun project-registry-directories (directory)
   "Trees the project registry searches: DIRECTORY, the checkouts its qlfile
    names with `local` entries (QLFILE-LOCAL-DIRECTORIES), the installed
@@ -222,6 +238,7 @@
    (remove nil
            (list* (uiop:ensure-directory-pathname directory)
                   (append (qlfile-local-directories directory)
+                          (accepted-client-directories directory)
                           (list (let ((root (systems-root)))
                                   (when (probe-file root) root))
                                 (ignore-errors (client-source-tree))
@@ -357,8 +374,12 @@
           (uiop:ensure-list (getf (ci-plist system-name) :load-before-test))))
 
 (defun clear-project-systems (directory)
+  "Forget checkout definitions without clearing a running client dependency.
+   Reloading the latter while reading an ASD can reset native callbacks (#404)."
   (dolist (asd (top-level-asds directory))
-    (asdf:clear-system (pathname-name asd))))
+    (let ((name (pathname-name asd)))
+      (unless (pinned-system-p name)
+        (asdf:clear-system name)))))
 
 (defun ensure-publish-tools ()
   (let ((tree (client-source-tree))
@@ -680,9 +701,10 @@ image. CONTINUE uses the loaded copy.")
              (format s "Upgrade the client (curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install.sh | bash), ")
              (format s "or run the work in a fresh image (cl-repo test without CL_REPO_TEST_IN_PROCESS)."))))
 
-(defvar *reload-unsafe-systems* '("cl+ssl")
+(defvar *reload-unsafe-systems* '("cl+ssl" "cffi")
   "Systems never reloaded in a running client although no native library lives
-   in their own tree: cl+ssl opens cl-stack-ssl's libcrypto, and its reload
+   in their own tree. CFFI reloads clear the client's callback table (#404).
+   In particular, cl+ssl opens cl-stack-ssl's libcrypto, and its reload
    unloaded the live library (http-backend-async#44).")
 
 (defun loaded-system-version (name)
@@ -798,6 +820,10 @@ install tree, since the project's .asd is read in this image."
              (apply #'ensure-systems (list n) :default-source :oci
                     (when min (list :minimum min)))
              (when min
+               ;; The minimum check can register an older definition.
+               ;; ASDF otherwise loads it even after the registry changes.
+               (unless (or (pinned-system-p n) (asdf:component-loaded-p n))
+                 (asdf:clear-system n))
                (ensure-loaded-at-least n min)))
     (mapcar #'car missing)))
 
@@ -1088,6 +1114,15 @@ install tree, since the project's .asd is read in this image."
   (let ((names (sync-system-names dir system))
         (entries (qlfile-system-names dir)))
     (when names
+      ;; An extension appearing only in :defsystem-depends-on is
+      ;; outside the runtime walk. Resolve it on the same terms (#404).
+      (dolist (upgrade (cl-repository-client/quickload:outdated-installs
+                        (mapcar #'car (defsystem-depends-on-requirements dir))
+                        :keep entries))
+        (let ((name (car upgrade)))
+          (ensure-systems (list name) :default-source :oci :minimum (cdr upgrade))
+          (unless (or (pinned-system-p name) (asdf:component-loaded-p name))
+            (asdf:clear-system name))))
       (ensure-defsystem-depends-on dir))
     (dolist (name names)
       (apply #'ensure-system-dependencies name :newest t :keep entries
@@ -1106,6 +1141,10 @@ install tree, since the project's .asd is read in this image."
    its own package is not installed (#295). QLFILE NIL leaves the qlfile's
    entries out: before the qlfile is synced, looking them up would leave
    ASDF answering NIL for them after their install. → the packages replaced."
+  ;; ASDF loads :defsystem-depends-on as a side effect of this scan.
+  ;; Defer the scan until SYNC-RESOLVING has resolved the extensions.
+  (when (and (not qlfile) (defsystem-depends-on-requirements dir))
+    (return-from refresh-project-trees nil))
   (let* ((path (lockfile-path dir))
          (previous (and *use-lockfile* (probe-file path)
                         (handler-case (read-lockfile path)
@@ -1244,14 +1283,14 @@ install tree, since the project's .asd is read in this image."
       ;; No shadowing warning: the project runs in another image, which loads
       ;; the newer copy (#169). Inside a scope that runs it here (cl-repo test
       ;; in process, grovel) this is that scope, which warns.
-      (with-loaded-systems-pinned (:except (list dir) :warn-shadowing nil)
+      (with-loaded-systems-pinned (:except (list dir) :keep *reload-unsafe-systems* :warn-shadowing nil)
         (let ((*sync-stack* (cons (namestring dir) *sync-stack*))
               ;; one registry cache for the whole sync (CL-REPOSITORY#136)
               (cl-repository-client/constraint-builder:*resolution-cache*
-               (or cl-repository-client/constraint-builder:*resolution-cache*
-                   (cl-repository-client/constraint-builder:make-resolution-cache)))
+                (or cl-repository-client/constraint-builder:*resolution-cache*
+                    (cl-repository-client/constraint-builder:make-resolution-cache)))
               (cl-oci-client/pull:*pull-cache*
-               (or cl-oci-client/pull:*pull-cache* (make-hash-table :test 'equal))))
+                (or cl-oci-client/pull:*pull-cache* (make-hash-table :test 'equal))))
           (ensure-default-registry)
           (register-project dir)
           (clear-project-systems dir)
@@ -1838,7 +1877,7 @@ install tree, since the project's .asd is read in this image."
         (progn
           (when sync
             ;; the suite runs in the fresh image, which loads the locked versions
-            (with-loaded-systems-pinned (:except checkout :warn-shadowing nil)
+            (with-loaded-systems-pinned (:except checkout :keep *reload-unsafe-systems* :warn-shadowing nil)
               (cmd-sync :directory directory :system system :overlay overlay
                         :locked locked :lock lock :lisp lisp)))
           ;; TEST-SETUP reads the project's .asd here: its :defsystem-depends-on
@@ -1846,7 +1885,7 @@ install tree, since the project's .asd is read in this image."
           ;; the client's 0.24.1: EXPORT name conflicts). The fresh image
           ;; loads the project's own versions.
           (multiple-value-bind (name extras)
-              (with-loaded-systems-pinned (:except checkout :warn-shadowing nil)
+              (with-loaded-systems-pinned (:except checkout :keep *reload-unsafe-systems* :warn-shadowing nil)
                 (test-setup directory system :synced sync))
             (if coverage
                 (call-with-coverage-files

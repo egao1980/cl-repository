@@ -1009,13 +1009,14 @@
 
 (defun client-tree-entry-satisfied-p (entry)
   "True when ENTRY is a :CLIENT-TREE entry the client's tree serves on this
-   machine: the client holds a release of its package and the install tree,
-   searched first, has none. Which release the client holds is checked
+   machine: the client holds a release of its package and either the install
+   tree has none or the registry prefers the client (#457). Which release the client holds is checked
    later (CLIENT-TREE-DRIFT). Otherwise the entry is installed like any
    other, as on a machine whose client lacks the package."
   (let ((package (lockfile-entry-system entry)))
     (and (lockfile-entry-client-tree entry)
-         (not (install-tree-holds-p package))
+         (or (not (install-tree-holds-p package))
+             (equal package (dependency-client-package package)))
          (member package (client-tree-package-names) :test #'string=)
          t)))
 

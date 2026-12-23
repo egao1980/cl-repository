@@ -131,10 +131,11 @@
              (write-string "#.(progn (error \"must not be evaluated\") nil)
 (defsystem \"demo\"
   :defsystem-depends-on (\"cffi-grovel\" (:version \"asdf-native\" \"0.3.0\"))
+  :depends-on ((:version :cffi-grovel \"0.24.1\") (:version :other \"1.0\"))
   :components #.(if (probe-file \"grovel.cache\") '((:file \"cached\")) '((:file \"grovel\"))))
 " out))
            (multiple-value-bind (names minimums)
                (cl-repository-client/asd-rewrite:asd-defsystem-depends-on asd)
              (ok (equal names '("cffi-grovel" "asdf-native")) "found despite #. elsewhere")
-             (ok (equal minimums '(("asdf-native" . "0.3.0"))) "(:version …) minimum returned")))
+             (ok (equal minimums '(("asdf-native" . "0.3.0") ("cffi-grovel" . "0.24.1"))) "(:version …) minimum returned")))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
