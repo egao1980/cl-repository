@@ -2035,8 +2035,8 @@ install tree, since the project's .asd is read in this image."
    come before it (ros +Q starts without ASDF). For sbcl it follows the runtime
    options (SBCL-STARTUP). The sync's own messages go to stderr: stdout is the
    command's, for stdio servers (ACP, MCP) started this way (#130)."
-  (when (null argv)
-    (error "cl-repo: run requires a command"))
+  (when (or (zerop (length (first argv))) (uiop:string-prefix-p "-" (first argv)))
+    (error "cl-repo: run requires a command after -- (for example, cl-repo run -- sbcl --noinform)"))
   (let ((*standard-output* *error-output*))
     (cmd-sync :directory directory :system system :overlay overlay
               ;; `ros -L ecl/26.5.5 ...` runs the project on ECL (#469)

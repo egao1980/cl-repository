@@ -71,7 +71,7 @@
    (#+quicklisp code, rove) broke them through the shared ~/.cache/common-lisp
    (#121). <key> names the image's Lisp build: the form loads
    roswell/fasl-key.lisp, so a child Lisp other than this one computes its
-   own (#408). An image that has Quicklisp, or that ASDF_OUTPUT_TRANSLATIONS
+   own (#408). The child chooses the debugger suffix at compile time (#439). An image that has Quicklisp, or that ASDF_OUTPUT_TRANSLATIONS
    configures, keeps ASDF's default. roswell/cl-repo.ros and the ci action's
    run.lisp do the same for the client image."
   (let ((file (fasl-key-source)))
@@ -82,11 +82,15 @@
                (load ,(namestring file) :verbose nil :print nil))))
        (funcall (find-symbol "INITIALIZE-OUTPUT-TRANSLATIONS" "ASDF")
                 (list :output-translations
-                      (list t (list ,(if file
-                                         '(funcall (find-symbol "FASL-ROOT" "CL-REPO-FASL-KEY"))
-                                         '(funcall (find-symbol "XDG-CACHE-HOME" "UIOP")
-                                           "common-lisp" "cl-repo" :implementation))
-                                    :**/ :*.*.*))
+                      ,@(if file
+                            '((list (list (funcall (find-symbol "XDG-CACHE-HOME" "UIOP")
+                                                   "common-lisp" "cl-repo/")
+                                          :**/ :*.*.*) t)
+                              (list t (list :function
+                                            (find-symbol "TRANSLATE-OUTPUT" "CL-REPO-FASL-KEY"))))
+                            '((list t (list (funcall (find-symbol "XDG-CACHE-HOME" "UIOP")
+                                                     "common-lisp" "cl-repo" :implementation)
+                                            :**/ :*.*.*))))
                       :inherit-configuration)))))
 
 (defun fasl-lock-source ()

@@ -115,12 +115,15 @@
 (deftest a-fasl-lock-holds-off-another-image
   "cl-repository#162, #173: an image that compiles a fasl (exclusive lock,
    here with a nested shared one on the same fasl, which must not wait on
-   it) keeps another image's load of that fasl (shared lock) waiting until
+   it) keeps another image's load of that fasl (on ABCL, a sibling in the same directory) waiting until
    it is done. Both images run the same Lisp."
   (dolist (lisp (mapcar #'first (lisps)))
     (testing lisp
       (let* ((dir (fresh-directory "l"))
-             (fasl (merge-pathnames "x.fasl" dir))
+             (abcl (search "abcl" lisp :test #'char-equal))
+             (fasl (merge-pathnames (if abcl "x.abcl" "x.fasl") dir))
+             ;; A second ABCL source shares the first one's staging file.
+             (other (if abcl (merge-pathnames "y.abcl" dir) fasl))
              (held (merge-pathnames "held" dir))
              (release (merge-pathnames "release" dir))
              (trying (merge-pathnames "trying" dir))
@@ -145,7 +148,7 @@
                                (child-forms
                                 (touch-form trying)
                                 (format nil "(cl-repo-fasl-lock:call-with-fasl-lock ~s nil (lambda () ~a))"
-                                        (namestring fasl) (touch-form got))
+                                        (namestring other) (touch-form got))
                                 "(uiop:quit 0)")
                                (merge-pathnames "waiter.out" dir)))
                  (let ((passed (wait-for (lambda () (probe-file trying)) 300)))
@@ -159,7 +162,7 @@
                      (format nil "~a: the load goes on once the lock is let go" lisp))
                  (ok (eql 0 (finish holder 60)) (format nil "~a: the first image exits 0" lisp))
                  (ok (eql 0 (finish waiter 60)) (format nil "~a: the second image exits 0" lisp)))
-               (ok (probe-file (merge-pathnames "x.fasl.lock" dir))
+               (ok (probe-file (merge-pathnames (if abcl "__loader__._.lock" "x.fasl.lock") dir))
                    (format nil "~a: the lock file is beside the fasl" lisp)))
           (dolist (process (list holder waiter))
             (when (and process (uiop:process-alive-p process))
@@ -185,42 +188,41 @@
                 i j (if (plusp i) (format nil "(race-173-m~d k)" (1- i)) "k"))))))
 
 (deftest two-images-compile-into-one-fasl-root
-  "cl-repository#162, #173: two images of one Lisp force-compile and load
+  "cl-repository#162, #173, #443: two images of one Lisp force-compile and load
    the same system into one output directory, again and again, at once.
+   Call a function from the first load only after later recompiles (#443).
    With the fasl lock no load fails (unlocked, UIOP's delete-then-rename
    window gives \"file does not exist\" / \"TRUENAME\" errors)."
   (dolist (lisp (mapcar #'first (lisps)))
-    (if (search "abcl" lisp)
-        (skip (format nil "~a: ABCL loads function classes from a fasl after LOAD returns; another image's recompile breaks that (cl-repository#443)" lisp))
-        (testing lisp
-          (let* ((dir (fresh-directory "r"))
-                 (src (merge-pathnames "src/" dir))
-                 (out (merge-pathnames "out/" dir))
-                 (images '()))
-            (unwind-protect
-                 (progn
-                   (ensure-directories-exist src)
-                   (ensure-directories-exist out)
-                   (write-race-system src)
-                   (let ((form (format nil "(progn (asdf:initialize-source-registry '(:source-registry (:directory ~s) :ignore-inherited-configuration)) (asdf:initialize-output-translations '(:output-translations ((~s :**/ :*.*.*) (~s :**/ :*.*.*)) :ignore-inherited-configuration)) (let ((fails 0)) (dotimes (i ~d) (handler-case (asdf:load-system \"race-173\" :force t) (error (e) (incf fails) (format t \"~~&RACE-FAIL ~~a~~%\" e)))) (format t \"~~&FAILS ~~d~~%\" fails) (finish-output)))"
-                                       (namestring src) (namestring src) (namestring out) *race-rounds*)))
-                     (dotimes (k 2)
-                       (push (cons (merge-pathnames (format nil "image~d.out" k) dir)
-                                   (launch lisp (child-forms form "(uiop:quit 0)")
-                                           (merge-pathnames (format nil "image~d.out" k) dir)))
-                             images)))
-                   (dolist (image images)
-                     (let* ((code (finish (cdr image) 1200))
-                            (text (or (ignore-errors (uiop:read-file-string (car image))) ""))
-                            (name (pathname-name (car image))))
-                       (ok (eql code 0)
-                           (explain (eql code 0) (format nil "~a: ~a exits 0 (got ~a)" lisp name code)
-                                    (make-pathname :type "err" :defaults (car image))))
-                       (ok (search "FAILS 0" text)
-                           (explain (search "FAILS 0" text) (format nil "~a: no load of ~a failed" lisp name)
-                                    (car image))))))
-              (dolist (image images)
-                (when (uiop:process-alive-p (cdr image))
-                  (uiop:terminate-process (cdr image) :urgent t)
-                  (uiop:wait-process (cdr image))))
-              (delete-scratch-directory dir)))))))
+    (testing lisp
+      (let* ((dir (fresh-directory "r"))
+             (src (merge-pathnames "src/" dir))
+             (out (merge-pathnames "out/" dir))
+             (images '()))
+        (unwind-protect
+             (progn
+               (ensure-directories-exist src)
+               (ensure-directories-exist out)
+               (write-race-system src)
+               (let ((form (format nil "(progn (asdf:initialize-source-registry '(:source-registry (:directory ~s) :ignore-inherited-configuration)) (asdf:initialize-output-translations '(:output-translations ((~s :**/ :*.*.*) (~s :**/ :*.*.*)) :ignore-inherited-configuration)) (let ((fails 0) (first-function nil)) (dotimes (i ~d) (handler-case (progn (asdf:load-system \"race-173\" :force t) (unless first-function (setf first-function (symbol-function (intern \"RACE-173-F0-0\" :cl-user))))) (error (e) (incf fails) (format t \"~~&RACE-FAIL ~~a~~%\" e)))) (assert (equal '(0 1 2) (funcall first-function 3))) (format t \"~~&FAILS ~~d~~%\" fails) (finish-output)))"
+                                   (namestring src) (namestring src) (namestring out) *race-rounds*)))
+                 (dotimes (k 2)
+                   (push (cons (merge-pathnames (format nil "image~d.out" k) dir)
+                               (launch lisp (child-forms form "(uiop:quit 0)")
+                                       (merge-pathnames (format nil "image~d.out" k) dir)))
+                         images)))
+               (dolist (image images)
+                 (let* ((code (finish (cdr image) 1200))
+                        (text (or (ignore-errors (uiop:read-file-string (car image))) ""))
+                        (name (pathname-name (car image))))
+                   (ok (eql code 0)
+                       (explain (eql code 0) (format nil "~a: ~a exits 0 (got ~a)" lisp name code)
+                                (make-pathname :type "err" :defaults (car image))))
+                   (ok (search "FAILS 0" text)
+                       (explain (search "FAILS 0" text) (format nil "~a: no load of ~a failed" lisp name)
+                                (car image))))))
+          (dolist (image images)
+            (when (uiop:process-alive-p (cdr image))
+              (uiop:terminate-process (cdr image) :urgent t)
+              (uiop:wait-process (cdr image))))
+          (delete-scratch-directory dir))))))

@@ -61,6 +61,13 @@
       (let* ((tokens (split-whitespace content))
              (kind-token (string-downcase (first tokens))))
         (cond
+          ;; Qlot's default distribution directive is not a package (#476).
+          ;; Reject unsupported snapshots before building an install plan.
+          ((and (string= kind-token "ql") (string-equal (second tokens) ":all"))
+           (unless (and (null (cdddr tokens))
+                        (or (null (third tokens)) (string-equal (third tokens) ":latest")))
+             (error "Unsupported Qlot distribution directive: ~a" content))
+           nil)
           ;; ql alexandria
           ((string= kind-token "ql")
            (make-qlot-entry :kind :ql

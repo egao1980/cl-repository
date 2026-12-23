@@ -1010,6 +1010,20 @@ jobs:
           OUTCOME: ${{ steps.exit-early.outcome }}
         run: '[[ "${OUTCOME}" == failure ]] || { echo "an early exit 0 passed (outcome ${OUTCOME})"; exit 1; }'
 
+      - name: Resolve a symlinked installed client on ABCL
+        run: |
+          # Exercise this PR's bootstrap in an installed layout without
+          # modifying the cached release or inheriting its directory hint.
+          root="$RUNNER_TEMP/installed-453"
+          cp -R "${CL_REPOSITORY_DEST%/}/." "$root"
+          ln -s "$root" "$RUNNER_TEMP/current-453"
+          client="$RUNNER_TEMP/current-453/$(basename "$CL_REPOSITORY_CLIENT_DIR")"
+          cp roswell/cl-repo.ros "$client/roswell/cl-repo.ros"
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPOSITORY_DEST
+          ros -L abcl-bin +Q -- "$client/roswell/cl-repo.ros" --version
+          CL_REPOSITORY_DEST="$RUNNER_TEMP/current-453" \
+            ros -L abcl-bin +Q -- "$client/roswell/cl-repo.ros" --version
+
       # cl-repository#280: the same through this checkout's launcher, which
       # runs `cl-repo test` in process on ABCL.
       - name: Launcher on ABCL (passes a suite, fails an exit 0 midway)
