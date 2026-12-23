@@ -49,9 +49,10 @@ jobs:
                  (spec (cl-repository-packager/asdf-plugin:auto-package-spec "cl-oci")))
             (setf (cl-repository-packager/build-matrix:package-spec-version spec)
                   "${VERSION}")
+            ;; Keep cl-repository-test-support, needed by installed /tests systems.
             (setf (cl-repository-packager/build-matrix:package-spec-provides spec)
-                  (remove-if (lambda (s) (search "test" s))
-                             (cl-repository-packager/build-matrix:package-spec-provides spec)))
+                  (cl-repository-packager/asdf-plugin:filter-publish-provides
+                   "cl-oci" (cl-repository-packager/build-matrix:package-spec-provides spec)))
             (let ((result (cl-repository-packager/build-matrix:build-package spec)))
               (cl-repository-packager/publisher:publish-package
                 reg "${NAMESPACE}" "${VERSION}" result spec)))
@@ -103,7 +104,7 @@ jobs:
           NAMESPACE=$(echo "${{ env.NAMESPACE }}" | tr '[:upper:]' '[:lower:]')
           ORAS_AUTH='{"auths":{"ghcr.io":{"username":"${{ github.actor }}","password":"${{ secrets.GITHUB_TOKEN }}"}}}'
 
-          for SYSTEM in cl-oci cl-oci-client cl-repository-packager cl-repository-client cl-repository-ql-exporter; do
+          for SYSTEM in cl-oci cl-oci-client cl-repository-packager cl-repository-client cl-repository-ql-exporter cl-repository-test-support; do
             REF="${{ env.REGISTRY }}/${NAMESPACE}/${SYSTEM}:${VERSION}"
             echo "::group::Verifying ${REF}"
             oras manifest fetch "${REF}" --registry-config <(echo "${ORAS_AUTH}")
