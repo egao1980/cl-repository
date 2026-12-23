@@ -117,21 +117,39 @@
        :added-files (sort added #'string<)
        :removed-files (sort removed #'string<)))))
 
-(defun verify-all-systems (systems-root &key system-name)
-  "Verify all installed systems under SYSTEMS-ROOT (or just SYSTEM-NAME).
-   Skips symlinked system directories (provides aliases).
-   Returns list of VERIFICATION-RESULT."
-  (let ((root systems-root)
+(defun defines-system-p (version-dir name)
+  "An ASD may live below the version directory, including a bundled system."
+  (directory (merge-pathnames (make-pathname :directory '(:relative :wild-inferiors)
+                                             :name name :type "asd")
+                              version-dir)))
+
+(defun verify-all-systems (systems-root &key system-name link-target)
+  "Check installed versions and report provides links whose targets no
+   longer define the alias. LINK-TARGET also recognizes Windows junctions."
+  (let ((root (uiop:truename* systems-root))
         (results nil))
-    (unless (probe-file root)
-      (return-from verify-all-systems nil))
-    (dolist (sys-dir (uiop:subdirectories root))
-      (let ((name (car (last (pathname-directory sys-dir)))))
-        ;; Skip symlinked dirs (provides aliases)
-        (when (equal (namestring sys-dir) (namestring (truename sys-dir)))
+    (when root
+      (dolist (dir (uiop:subdirectories root))
+        (let ((name (car (last (pathname-directory dir)))))
           (when (or (null system-name) (string-equal system-name name))
-            (dolist (ver-dir (uiop:subdirectories sys-dir))
-              (let ((ver (car (last (pathname-directory ver-dir)))))
-                (push (verify-installed-system ver-dir :name name :version ver)
-                      results)))))))
+            (let ((target (if link-target
+                              (funcall link-target name)
+                              (let ((true (uiop:truename* dir)))
+                                (unless (uiop:pathname-equal true dir) true)))))
+              (cond
+                (target
+                 (unless (and (uiop:subpathp target root)
+                              (uiop:directory-exists-p target)
+                              (some (lambda (v) (defines-system-p v name))
+                                    (uiop:subdirectories target)))
+                   (push (make-verification-result :name name :status :stale-link) results)))
+                (t
+                 (dolist (version-dir (uiop:subdirectories dir))
+                   (let* ((version (car (last (pathname-directory version-dir))))
+                          (result (verify-installed-system version-dir :name name :version version)))
+                     ;; A manifest can be internally consistent yet describe
+                     ;; another package's files (#139).
+                     (unless (defines-system-p version-dir name)
+                       (setf (verification-result-status result) :missing-asd))
+                     (push result results))))))))))
     (nreverse results)))

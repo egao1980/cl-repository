@@ -248,6 +248,25 @@
       (ok (null (claim-system-directory "json-backend-yason"))
           "a real directory is left alone"))))
 
+(deftest issue-139-verify-checks-package-names-and-provides
+  (with-temp-systems-root (root)
+    (let ((damaged (installed root "json-protocol" "0.2.1" "json-backend-yason"))
+          (good (installed root "other" "1.0" "other" "extra")))
+      (cl-repository-client/integrity:record-file-manifest damaged)
+      (cl-repository-client/integrity:record-file-manifest good)
+      (link root "gone" "other")
+      (link root "extra" "other")
+      (let ((results (cl-repository-client/commands:cmd-verify)))
+        (flet ((status (name)
+                 (let ((item (find name results :test #'equal
+                                                :key #'cl-repository-client/integrity:verification-result-name)))
+                   (when item (cl-repository-client/integrity:verification-result-status item)))))
+          (ok (eq :missing-asd (status "json-protocol")) "The wrong manifest matches its files")
+          (ok (eq :stale-link (status "gone")) "No version provides this alias")
+          (ok (eq :ok (status "other")))
+          (ng (status "extra") "A valid link does not duplicate its target")))
+      (ok (= 1 (length (cl-repository-client/commands:cmd-verify :system-name "gone")))))))
+
 (deftest drop-stale-provides-links-removes-names-no-longer-provided
   "html-backend-plump 0.1.0 provided html-protocol; 0.1.1 does not."
   (with-temp-systems-root (root)
