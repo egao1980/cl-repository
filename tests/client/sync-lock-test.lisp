@@ -1858,6 +1858,37 @@
                    (mapcar #'first (lock-of dir))))
         (ok (equal "1.0" (asdf:component-version (asdf:registered-system "cl-repo-lk-b"))))))))
 
+(deftest issue-404-an-asd-load-keeps-the-running-client-system
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "1.0"))
+      (forget-systems)
+      (cl-repository-client/project:register-project dir)
+      (asdf:load-system "cl-repo-lk-b")
+      (let ((loaded (asdf:registered-system "cl-repo-lk-b"))
+            (cl-repository-client/project:*reload-unsafe-systems* '("cl-repo-lk-b")))
+        (with-open-file (out (merge-pathnames "cl-repo-lk-b.asd" dir)
+                             :direction :output)
+          (write-line "(defsystem \"cl-repo-lk-b\" :version \"2.0\" :depends-on (\"cl-repo-lk-c\"))" out))
+        (with-open-file (out (merge-pathnames (format nil "~a.asd" *project*) dir)
+                             :direction :output :if-exists :supersede)
+          (format out "(asdf:load-system \"cl-repo-lk-b\")~%(defsystem ~s)~%" *project*))
+        (cmd-sync :directory dir)
+        (ok (eq loaded (asdf:registered-system "cl-repo-lk-b"))
+            "Loading the extension keeps the client's registered object and callbacks")
+        (ok (assoc "cl-repo-lk-c" (lock-of dir) :test #'equal)
+            "The project copy still decides the dependencies for the child")))))
+
+(deftest issue-404-resolve-the-definition-dependency-on-first-sync
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "1.0"))
+      (with-open-file (out (merge-pathnames (format nil "~a.asd" *project*) dir)
+                           :direction :output :if-exists :supersede)
+        (format out "(defsystem ~s :defsystem-depends-on (\"cl-repo-lk-b\"))~%" *project*))
+      (sync dir)
+      (ok (equal "2.0" (second (assoc "cl-repo-lk-b" (lock-of dir) :test #'equal)))
+          "An unversioned extension follows the same resolution policy as runtime dependencies")
+      (ok (null (calls-installs (sync dir :locked t)))))))
+
 (defun replace-client-package (dest name old new)
   "The client tree DEST now holds NAME NEW in place of NAME OLD, as after a
    client upgrade."

@@ -62,10 +62,10 @@
           (dolist (asd (uiop:directory-files sub "*.asd"))
             (setf (gethash (string-downcase (pathname-name asd)) names) t))))))))
 
-(defun loaded-system-files (&key except)
+(defun loaded-system-files (&key except keep)
   "Hash table of every loaded system's name → the .asd it was loaded from,
    leaving out systems whose .asd lies under one of the EXCEPT directories and
-   systems those directories define: testing a checkout of a system the client
+   systems those directories define unless listed in KEEP: testing a checkout of a system the client
    itself runs (http-backend-async) must load the checkout, not the client's copy."
   (let ((table (make-hash-table :test #'equal))
         (defined (defined-system-names except)))
@@ -74,7 +74,8 @@
              (file (and sys (asdf:system-source-file sys))))
         (when (and file
                    (not (under-any-p file except))
-                   (not (gethash (asdf:primary-system-name name) defined)))
+                   (or (member (asdf:primary-system-name name) keep :test #'string-equal)
+                       (not (gethash (asdf:primary-system-name name) defined))))
           (setf (gethash name table) file))))))
 
 (defvar *checked* nil
@@ -257,19 +258,21 @@ it loaded, so no other .asd for it is read here.")
             when (string= primary (asdf:primary-system-name key))
               do (remhash key *pinned*)))))
 
-(defun call-with-loaded-systems-pinned (thunk &key except (warn-shadowing t))
+(defun call-with-loaded-systems-pinned (thunk &key except keep (warn-shadowing t))
   (if *pinned*
       (funcall thunk)
-      (let ((*pinned* (loaded-system-files :except except))
+      (let ((*pinned* (loaded-system-files :except except :keep keep))
             (*checked* (make-hash-table :test #'equal))
             (*warn-shadowing* warn-shadowing))
         (funcall thunk))))
 
-(defmacro with-loaded-systems-pinned ((&key except (warn-shadowing t)) &body body)
+(defmacro with-loaded-systems-pinned ((&key except keep (warn-shadowing t)) &body body)
   "Run BODY with every loaded system resolving to the .asd it was loaded from.
    Systems under the EXCEPT directories (a project checkout) are not pinned.
+   KEEP lists primary names whose external copies must stay loaded even
+   when the checkout defines them, to preserve native state during sync.
    WARN-SHADOWING NIL: no LOADED-SYSTEM-SHADOWS-NEWER, for a scope that only
    prepares another image (*WARN-SHADOWING*). A nested scope is the outer
    one, with its setting."
-  `(call-with-loaded-systems-pinned (lambda () ,@body) :except ,except
+  `(call-with-loaded-systems-pinned (lambda () ,@body) :except ,except :keep ,keep
                                                        :warn-shadowing ,warn-shadowing))
