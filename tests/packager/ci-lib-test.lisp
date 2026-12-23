@@ -590,3 +590,16 @@
         "the check comes before the build and the push")
     (ok (search "CL_REPO_PUBLISH_FORCE: ${{ inputs.force }}" action))
     (ok (search "force: ${{ inputs.force }}" workflow))))
+
+(deftest issue-496-publish-uses-tested-qlot-and-checks-the-fallback
+  (let* ((root (uiop:pathname-directory-pathname
+                (asdf:system-source-file "cl-repository-packager")))
+         (job (uiop:read-file-string (merge-pathnames ".github/workflows/publish.yml" root)))
+         (setup (search "source .github/actions/setup-roswell/qlot.sh" job))
+         (install (search "qlot install" job :start2 (or setup 0)))
+         (hook (search "*debugger-hook*" job))
+         (backend (search "(asdf:load-system \"http-backend-dexador\"" job))
+         (publish (search "-l /tmp/publish.lisp" job)))
+    (ok (and setup install (< setup install)) "tag jobs install with the Qlot release used in CI")
+    (ok (and hook backend publish (< hook backend publish))
+        "fail on missing fallback dependencies before pushing any blobs")))

@@ -22,14 +22,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Cached Roswell + SBCL + qlot; release assets only on a cold cache.
+      # Cached Roswell and SBCL. Use the same Qlot release as test.yml.
       - uses: ./.github/actions/setup-roswell
         with:
           sbcl-version: ${{ env.SBCL_VERSION }}
 
       - name: Install dependencies
         run: |
-          command -v qlot >/dev/null || ros install qlot
+          source .github/actions/setup-roswell/qlot.sh
           qlot install
 
       - name: Build and publish (single image, per-system repos)
@@ -58,7 +58,11 @@ jobs:
                 reg "${NAMESPACE}" "${VERSION}" result spec)))
           LISP
 
-          qlot exec ros -l /tmp/publish.lisp
+          # Runners without libuv headers need the Dexador fallback. Load
+          # it before the first upload and fail here on an unhandled error.
+          qlot exec ros -e '(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (format *error-output* "~&UNHANDLED: ~A~%" c) (uiop:quit 1)))' \
+            -e '(asdf:load-system "http-backend-dexador" :version "0.3.0")' \
+            -l /tmp/publish.lisp -q
 
       # setup-oras downloads from GitHub releases on every call (no cache
       # lookup); 504s there failed whole matrices (2026-11-08). Keep the
