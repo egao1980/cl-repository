@@ -2385,3 +2385,22 @@
                             (error (e) (princ-to-string e)))))
              (ok (search "run requires a command" message) message)))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest runtime-discovery-via-process-protocol
+  (with-fixture (root cl-repository-test-support/fixtures:scratch-directory)
+    (with-fixture (stub function-stubs)
+      (let ((command (list "/mock/runtime" "--no-init"))
+            (fasl (merge-pathnames "contrib/asdf.fasl" root))
+            (asd (merge-pathnames "contrib/test-contrib-382.asd" root)))
+        (dolist (file (list asd fasl))
+          (with-open-file (out (ensure-directories-exist file) :direction :output)
+            (write-line "fixture" out)))
+        (funcall stub 'process-protocol:lisp-home (lambda () root))
+        (funcall stub 'process-protocol:fresh-image-command (lambda () command))
+        (ok (equal command (cl-repository-client/project:test-image-command)))
+        (setf command nil)
+        (ng (cl-repository-client/project:test-image-command) "embedded application has no fresh child")
+        (ok (cl-repository-client/protected-systems:implementation-system-p "test-contrib-382"))
+        #+sbcl
+        (ok (search (prin1-to-string (uiop:native-namestring (truename fasl)))
+                    (first (cl-repository-client/project:fresh-image-setup-forms nil))))))))

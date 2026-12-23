@@ -1434,62 +1434,17 @@ install tree, since the project's .asd is read in this image."
               do (write-char char out)
             do (setf previous char)))))
 
-(defun image-file-argument (pathname)
-  "Native namestring of PATHNAME (a runtime, core or image file) for a fresh
-   image's command line, runs of separators cut to one. Roswell on Windows
-   quotes each argument it passes to the Lisp with its backslashes doubled
-   (exec_arg + escape_string), so the running image's *CORE-PATHNAME* holds
-   doubled backslashes; passed on as --core, the test image had them too
-   (#209). Not TRUENAME: that would resolve symlinks, and SBCL finds its
-   contribs next to the core it was given."
-  (collapse-path-separators (uiop:native-namestring pathname)
-                            (if (uiop:os-windows-p) #\\ #\/)))
-
 (defun test-image-command ()
-  "Program and options that start a fresh image of the running Lisp, or NIL
-   (an SBCL executable with its core embedded ignores --core and would start
-   the client again; an ECL whose argv[0] is not a path). SBCL, CCL, ECL and
-   ABCL (#384: in the client's image a package the client also loads keeps
-   its old exports on ABCL)."
-  #+sbcl
-  (let ((runtime sb-ext:*runtime-pathname*)
-        (core sb-ext:*core-pathname*))
-    (when (and runtime core (probe-file runtime) (probe-file core)
-               (not (uiop:pathname-equal (truename runtime) (truename core))))
-      (list (image-file-argument runtime)
-            "--core" (image-file-argument core) "--noinform"
-            "--dynamic-space-size"
-            (format nil "~DMB" (floor (sb-ext:dynamic-space-size) (* 1024 1024)))
-            "--non-interactive" "--no-sysinit" "--no-userinit")))
-  #+ccl
-  (let ((kernel (first ccl:*command-line-argument-list*))
-        (image ccl::*heap-image-name*))
-    (when (and kernel image (uiop:absolute-pathname-p kernel)
-               (probe-file kernel) (probe-file image))
-      (list (image-file-argument kernel) "--image-name" (image-file-argument image)
-            "--no-init" "--quiet" "--batch")))
-  #+ecl
-  (let ((program (si:argv 0)))
-    (when (and program (uiop:absolute-pathname-p program) (probe-file program))
-      (list program "--norc")))
-  #+abcl
-  (let* ((home (java:jstatic "getProperty" "java.lang.System" "java.home"))
-         (java (and home (probe-file (merge-pathnames "bin/java" (uiop:ensure-directory-pathname home)))))
-         (jar (ignore-errors
-                (java:jcall "getPath"
-                            (java:jcall "getLocation"
-                                        (java:jcall "getCodeSource"
-                                                    (java:jcall "getProtectionDomain"
-                                                                (java:jclass "org.armedbear.lisp.Main")))))))
-         (classpath (uiop:getenv "CLASSPATH"))
-         (separator (java:jstatic "getProperty" "java.lang.System" "path.separator")))
-    (when (and java jar (probe-file jar))
-      (list (uiop:native-namestring java) "-cp"
-            (if (and classpath (plusp (length classpath)))
-                (concatenate 'string jar separator classpath)
-                jar)
-            "org.armedbear.lisp.Main" "--noinit" "--noinform")))
-  #-(or sbcl ccl ecl abcl) nil)
+  "Ask the running Lisp for a clean child command. NIL means use this image."
+  (let ((argv (process-protocol:fresh-image-command)))
+    ;; Roswell can double the separators of --core on Windows (#209).
+    ;; Leave non-path arguments such as the Java classpath alone.
+    (when argv
+      (let ((image (rest (member "--core" argv :test #'string=))))
+        (when image
+          (setf (first image) (collapse-path-separators
+                               (first image) (if (uiop:os-windows-p) #\\ #\/))))))
+    argv))
 
 ;;; The Lisp of the test image (#421). CL_REPOSITORY_LISP, or `cl-repo test
 ;;; --lisp`, names a Roswell Lisp (ccl-bin/1.14, ecl/26.5.5) as the CI action
@@ -1562,10 +1517,7 @@ install tree, since the project's .asd is read in this image."
 (defun asdf-require-form ()
   "Load ASDF in the test image from this SBCL's contrib, as the client did.
    An image of another Lisp (*TEST-IMAGE-LISP*) requires its own."
-  (let* ((home-fn (and (not *test-image-lisp*)
-                       (find-package "SB-INT")
-                       (find-symbol "SBCL-HOMEDIR-PATHNAME" "SB-INT")))
-         (home (and home-fn (ignore-errors (funcall home-fn))))
+  (let* ((home (and (not *test-image-lisp*) #+sbcl (process-protocol:lisp-home) #-sbcl nil))
          (fasl (and home (probe-file (merge-pathnames "contrib/asdf.fasl" home)))))
     (if fasl
         (format nil "(load ~S)" (uiop:native-namestring fasl))
@@ -2031,8 +1983,7 @@ install tree, since the project's .asd is read in this image."
    directory was set on purpose and stays. → T when it was unset."
   #+(and sbcl (not win32))
   (let* ((env (uiop:getenv "SBCL_HOME"))
-         (fn (find-symbol "SBCL-HOMEDIR-PATHNAME" "SB-INT"))
-         (own (and fn (ignore-errors (funcall fn))))
+         (own (process-protocol:lisp-home))
          (home (and env (plusp (length env))
                     (uiop:truename* (uiop:ensure-directory-pathname
                                      (uiop:parse-native-namestring env))))))

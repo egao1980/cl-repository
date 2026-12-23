@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/protected-systems
   (:use :cl)
+  (:import-from :process-protocol #:lisp-home)
   (:import-from :cl-repository-client/target-lisps #:target-builtin-system-p)
   (:export #:*protected-system-prefixes*
            #:*protect-loaded-systems*
@@ -47,14 +48,6 @@
            (string= name prefix :end1 (length prefix))
            (char= (char name (length prefix)) #\/))))
 
-(defun implementation-home ()
-  "Directory of this Lisp's bundled systems, or NIL."
-  #+sbcl
-  (let ((home (uiop:getenv "SBCL_HOME")))
-    (when (and home (plusp (length home)))
-      (uiop:ensure-directory-pathname home)))
-  #-sbcl nil)
-
 (defun implementation-system-p (system-name)
   "True when SYSTEM-NAME ships with this Lisp or with ASDF, or with a
    target Lisp of the run (TARGET-BUILTIN-SYSTEM-P: miser-ffi on Miser).
@@ -64,7 +57,7 @@
    that asd is actually in the contrib directory."
   (let ((name (string-downcase (string system-name))))
     (or (and (member name '("asdf" "uiop") :test #'string=) t)
-        (let ((home (implementation-home)))
+        (let ((home (lisp-home)))
           (and home
                (or (probe-file (merge-pathnames (format nil "contrib/~a.asd" name) home))
                    (probe-file (merge-pathnames
