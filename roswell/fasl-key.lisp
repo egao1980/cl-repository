@@ -19,7 +19,8 @@
 
 (defpackage :cl-repo-fasl-key
   (:use :cl)
-  (:export #:build-identity #:fasl-key #:fasl-root #:translate-output))
+  (:export #:build-identity #:fasl-key #:fasl-root #:translate-output
+           #:initialize-client-output-translations))
 
 (in-package :cl-repo-fasl-key)
 
@@ -31,13 +32,16 @@
     (and lib (namestring (or (ignore-errors (truename lib)) lib))))
   #-ecl nil)
 
+(defvar *client-image* nil)
+
 (defun fasl-key (&optional (identifier (funcall (find-symbol "IMPLEMENTATION-IDENTIFIER" "UIOP")))
                    (build (build-identity)))
-  "The Lisp build and the reader features of a connected debugger (#439)."
+  "The Lisp build, launcher role (#463) and debugger features (#439)."
   (let ((base (if build
                   (format nil "~a-~(~8,'0x~)" identifier (ldb (byte 32 0) (sxhash build)))
                   identifier)))
     (concatenate 'string base
+                 (when *client-image* "-client")
                  (when (member :swank *features*) "-swank")
                  (when (member :slynk *features*) "-slynk"))))
 
@@ -51,3 +55,11 @@
    after cl-repo has set up ASDF, before it loads the project."
   (uiop:translate-pathname* path source (uiop:wilden (fasl-root))
                             (uiop:pathname-root path)))
+
+(defun initialize-client-output-translations ()
+  "The launcher can compile the same extension as its child against a
+   different pinned dependency. Give its fasls and dependency records a
+   separate root so neither invalidates the other on every run (#463)."
+  (setf *client-image* t)
+  (asdf:initialize-output-translations
+   `(:output-translations (t (,(fasl-root) :**/ :*.*.*)) :inherit-configuration)))

@@ -1556,7 +1556,7 @@
             (dep (merge-pathnames "c431-old/1.0/" root) 1)
             user))))
 
-(defun %switch-run (impl cache dep user load)
+(defun %switch-run (impl cache dep user load &key client)
   "Start `ros -L IMPL` as cl-repo starts a child (ASDF, cl-repo's fasl root
    under the XDG cache CACHE, the fasl lock), with a registry of the install
    directories DEP and USER, load the system LOAD and print USER-VALUE when
@@ -1572,6 +1572,8 @@
                            (prin1-to-string
                             `(progn
                                ,(cl-repository-client/asdf-integration:output-translations-form)
+                               ,@(when client
+                                   '((uiop:symbol-call :cl-repo-fasl-key :initialize-client-output-translations)))
                                ,(cl-repository-client/asdf-integration:fasl-lock-form)))))
                      (format nil "(asdf:initialize-source-registry '(:source-registry (:directory ~s) (:directory ~s) :ignore-inherited-configuration))"
                              (namestring dep) (namestring user))
@@ -1668,6 +1670,30 @@
                      (ok (equal before (%fasl-stamps cache))
                          (format nil "~a: the second round compiles nothing" impl)))))
             (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore))))))
+
+#-windows
+(deftest issue-463-client-and-project-keep-shared-sources-warm
+  "The same extension uses a macro from the client's copy during sync and
+   from a different install when the project loads. Neither can reuse the
+   other's expansion, but both should reuse their own on a second run."
+  (if (not (%ros-has-impl-p "sbcl-bin"))
+      (skip "ros -L sbcl-bin: not installed")
+      (let* ((tmp (%scratch-dir "463"))
+             (cache (merge-pathnames "cache/" tmp)))
+        (unwind-protect
+             (destructuring-bind (new old user) (%switch-store tmp)
+               (flet ((run-pair ()
+                        (ok (equal "CLREPO-431 1"
+                                   (%switch-run "sbcl-bin" cache old user "c431-user" :client t)))
+                        (ok (equal "CLREPO-431 2"
+                                   (%switch-run "sbcl-bin" cache new user "c431-user")))))
+                 (run-pair)
+                 (let ((before (%fasl-stamps cache)))
+                   (sleep 2)
+                   (run-pair)
+                   (ok (equal before (%fasl-stamps cache))
+                       "neither image recompiles the shared source"))))
+          (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore)))))
 
 #-windows
 (deftest issue-461-a-switch-compiles-changed-and-new-files
