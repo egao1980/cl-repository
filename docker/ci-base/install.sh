@@ -69,7 +69,9 @@ mkdir -p "${GITHUB_WORKSPACE}"
 # DOCKER_CONFIG: keep that out of the image's HOME and delete it afterwards.
 export DOCKER_CONFIG=/tmp/cl-ci-docker-config
 mkdir -p "${DOCKER_CONFIG}"
-bash /tmp/setup-client.sh
+# Prefer the same digest-pinned tree as the VM jobs. A release can race
+# its prebuilt job, in which case bake that release from source.
+bash /tmp/prebuilt.sh bake
 rm -rf "${DOCKER_CONFIG}"
 unset DOCKER_CONFIG
 

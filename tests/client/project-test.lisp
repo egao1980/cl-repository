@@ -2321,14 +2321,19 @@
   "#153: SBCL_HOME naming this SBCL's own home (Roswell set it) is unset
    before `cl-repo run` starts its command; another one stays. Only SBCL off
    Windows drops it; elsewhere SBCL_HOME is left alone."
-  (let* ((saved (process-protocol:environment-variable "SBCL_HOME"))
+  (let* ((removed nil)
+         (unset #'process-protocol:unset-environment-variable)
+         (saved (process-protocol:environment-variable "SBCL_HOME"))
          (fn (find-symbol "SBCL-HOMEDIR-PATHNAME" "SB-INT"))
          (own (if fn (funcall fn) (uiop:temporary-directory))))
     (unwind-protect
-         (progn
+         (with-fixture (stub function-stubs)
+           (funcall stub 'process-protocol:unset-environment-variable
+                    (lambda (name) (push name removed) (funcall unset name)))
            (setf (process-protocol:environment-variable "SBCL_HOME") (uiop:native-namestring own))
            (cond ((and fn (not (uiop:os-windows-p)))
                   (ok (cl-repository-client/project::drop-own-sbcl-home))
+                  (ok (equal removed '("SBCL_HOME")) "the process protocol handles removal")
                   (ok (null (process-protocol:environment-variable "SBCL_HOME"))))
                  (t
                   (ng (cl-repository-client/project::drop-own-sbcl-home))

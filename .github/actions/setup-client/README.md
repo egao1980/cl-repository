@@ -30,6 +30,8 @@ Use `@main` for the **action YAML**. The **artifact** still tracks GHCR `latest`
 
 With `prebuilt: auto` (the default) the action pulls `ghcr.io/egao1980/cl-repository/cl-repo-bin:<version>-<os>-<arch>` when it exists. That is the client tree the source path would assemble (client, bootstrap deps, native overlays for the Lisp's platform) plus its fasls in `_fasl/<implementation identifier>/`, built by [publish-client-bin.yml](../../workflows/publish-client-bin.yml) after each release. It is one `oras pull` by digest into `~/.cache/cl-repo-ci/client-bin/<digest>/` (default `dest` only; another `dest` is used as given). A self-hosted runner keeps the directory; a hosted runner restores it from `actions/cache` by digest. The `ci` action loads it without a compile when the Lisp has the same implementation identifier; other Lisps compile once into their own `_fasl/` subdirectory.
 
+Linux amd64 builds include CCL 1.14 and ECL 26.5.5. Darwin arm64 builds include CCL 1.14 when the runner has a native build. A daily macOS job publishes a supplemental `<version>-darwin-arm64-sbcl-<SBCL version>` tag for Homebrew SBCL. The resolver tries that tag before the regular platform tag. Existing release tags keep their digests.
+
 | Case | Path |
 |---|---|
 | tag exists for the version and the Lisp's platform | prebuilt |

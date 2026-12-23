@@ -6,6 +6,8 @@
 #                         version, dir, cache-key, present
 #   prebuilt.sh install   pull + extract ref@digest into dir (unless present),
 #                         export CL_REPOSITORY_* for later steps
+#   prebuilt.sh bake      install the exact release for ci-base, from source
+#                         when that platform's binary is not yet published
 #
 # Artefact: ${CL_REPO_PREBUILT_IMAGE}:<client-version>-<os>-<arch> (immutable) and
 # :latest-<os>-<arch>. One gzip layer: the client tree (cl-oci-<ver>/ and its
@@ -88,6 +90,10 @@ if best:
 
 use_source() {
   log "prebuilt client: not used ($*); pulling the client from source"
+  if [[ "${BAKE:-}" == true ]]; then
+    main
+    exit 0
+  fi
   out use false
   exit 0
 }
@@ -118,6 +124,7 @@ bin_dir() {
 }
 
 resolve() {
+  local BAKE="${1:-false}"
   if falsy "${MODE}"; then use_source "prebuilt input is ${MODE}"; fi
   if falsy "${CL_REPO_CLIENT_PREBUILT:-}"; then use_source "CL_REPO_CLIENT_PREBUILT=${CL_REPO_CLIENT_PREBUILT}"; fi
   if falsy "${PULL_DEPS}"; then use_source "pull-deps is ${PULL_DEPS}"; fi
@@ -141,9 +148,21 @@ resolve() {
   fi
   tag="${ver}-${os}-${arch}"
   ref="${BIN_IMAGE}:${tag}"
-  digest="$(manifest_digest "${ref}" || true)"
+  # A scheduled macOS build tracks Homebrew without replacing a released
+  # tag. Other platforms and older clients keep the same lookup.
+  digest=""
+  if [[ "${PLATFORM}" == darwin/arm64 ]]; then
+    local sbcl_id
+    sbcl_id="$(sbcl --version 2>/dev/null || true)"
+    if [[ "${sbcl_id}" =~ ^SBCL[[:space:]]([0-9.]+)$ ]]; then
+      digest="$(manifest_digest "${ref}-sbcl-${BASH_REMATCH[1]}" || true)"
+    fi
+  fi
+  if [[ -z "${digest}" ]]; then
+    digest="$(manifest_digest "${ref}" || true)"
+  fi
   digest="$(nocr "${digest}")"
-  if [[ "${digest}" != sha256:* && -n "${from_latest}" ]]; then
+  if [[ "${digest}" != sha256:* && -n "${from_latest}" && "${BAKE:-}" != true ]]; then
     older="$(oras repo tags "${BIN_IMAGE}" 2>/dev/null | newest_bin_version "${ver}" "${os}-${arch}" || true)"
     older="$(nocr "${older}")"
     if [[ -n "${older}" && "${older}" != "${ver}" ]]; then
@@ -163,6 +182,11 @@ resolve() {
   fi
   dir="$(bin_dir "${digest}")"
   log "prebuilt client ${ver} for ${PLATFORM} (from ${PLATFORM_FROM}): ${BIN_IMAGE}@${digest}"
+  if [[ "${BAKE:-}" == true ]]; then
+    CL_REPO_PREBUILT_REF="${BIN_IMAGE}@${digest}" CL_REPO_PREBUILT_DIGEST="${digest}" \
+      CL_REPO_PREBUILT_VERSION="${ver}" CL_REPO_PREBUILT_DIR="${DEST}" install
+    return
+  fi
   out use true
   out ref "${BIN_IMAGE}@${digest}"
   out digest "${digest}"
@@ -241,11 +265,17 @@ install() {
   out dest "${dest}"
 }
 
+bake() {
+  [[ "${DEST_IN}" != "${DEFAULT_DEST}" ]] || die "bake requires an explicit client destination"
+  resolve true
+}
+
 # Sourced (tests/setup-client/prebuilt-test.sh): the functions only.
 if [[ "${BASH_SOURCE[0]:-${0}}" == "${0}" ]]; then
   case "${1:-}" in
     resolve) resolve ;;
     install) install ;;
-    *) die "usage: prebuilt.sh resolve|install" ;;
+    bake) bake ;;
+    *) die "usage: prebuilt.sh resolve|install|bake" ;;
   esac
 fi

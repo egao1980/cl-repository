@@ -2038,10 +2038,7 @@ install tree, since the project's .asd is read in this image."
                                      (uiop:parse-native-namestring env))))))
     (when (and home own (uiop:truename* own)
                (uiop:pathname-equal home (uiop:truename* own)))
-      (sb-alien:alien-funcall
-       (sb-alien:extern-alien "unsetenv" (function sb-alien:int sb-alien:c-string))
-       "SBCL_HOME")
-      t))
+      (process-protocol:unset-environment-variable "SBCL_HOME")))
   #-(and sbcl (not win32)) nil)
 
 (defun run-foreground-command (command)

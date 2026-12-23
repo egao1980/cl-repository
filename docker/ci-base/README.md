@@ -10,6 +10,8 @@ Image: `ghcr.io/egao1980/cl-repository/ci-base:latest`
 
 Linux / Ubuntu runners only. macOS and Windows still use `setup-roswell` + `setup-client`.
 
+The image pulls the same digest-pinned `cl-repo-bin` tree as VM jobs when the requested version is available. If a release reaches the image builder before its binary, the builder installs that release from source. It never silently bakes an earlier client.
+
 ```yaml
 jobs:
   test:
@@ -45,7 +47,7 @@ jobs:
 - **after every client release.** A successful "Publish to GHCR" run for tag `vX.Y.Z` bakes
   exactly `X.Y.Z` and fails if the image holds anything else. Before this, the image kept an
   old client for weeks (0.23.2 through 0.24–0.26) and Ubuntu jobs ran it.
-- on a push to `main` touching `docker/ci-base/`, `setup-client.sh` or the workflow;
+- on a push to `main` touching `docker/ci-base/`, `setup-client.sh`, `prebuilt.sh` or the workflow;
 - on the Monday cron (`latest` client, fresh `ubuntu:24.04` packages);
 - on `workflow_dispatch`, with an optional `client-version` input (empty means `latest`).
 
