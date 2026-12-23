@@ -42,15 +42,15 @@
   (when (and (consp dep) (string-equal (first dep) :version) (stringp (third dep)))
     (third dep)))
 
-(defun %dsd-lists-from-text (path)
-  "The :DEFSYSTEM-DEPENDS-ON value of each defsystem, read on its own: for an
+(defun %dsd-lists-from-text (path &optional (key ":defsystem-depends-on"))
+  "The value of KEY of each defsystem, read on its own: for an
 .asd the reader can't take whole with *READ-EVAL* NIL (a #. elsewhere picks a
 grovel layout, defines a stub package, …)."
   (let ((text (uiop:read-file-string path)))
     (loop for (start end) in (defsystem-spans text)
-          for v-start = (plist-value-span text start end ":defsystem-depends-on" :skip 2)
+          for v-start = (plist-value-span text start end key :skip 2)
           when v-start
-            collect (multiple-value-bind (vs ve) (plist-value-span text start end ":defsystem-depends-on" :skip 2)
+            collect (multiple-value-bind (vs ve) (plist-value-span text start end key :skip 2)
                       (handler-case (let ((*read-eval* nil)) (read-from-string text t nil :start vs :end ve))
                         ((or reader-error package-error end-of-file) () nil))))))
 
@@ -68,11 +68,21 @@ alone. Second value: alist (name . minimum) for (:version name min) entries."
                     (loop for form in forms
                           when (defsystem-form-p form)
                             collect (getf (cddr form) :defsystem-depends-on))))
-         (deps (loop for l in lists append (if (listp l) l (list l)))))
-    (values (remove-duplicates (remove nil (mapcar #'%dep-name deps)) :test #'string= :from-end t)
-            (loop for d in deps
-                  for min = (%dep-minimum d)
-                  when min collect (cons (%dep-name d) min)))))
+         (deps (loop for l in lists append (if (listp l) l (list l))))
+         (names (remove-duplicates (remove nil (mapcar #'%dep-name deps))
+                                   :test #'string= :from-end t))
+         ;; A runtime floor also constrains an extension loaded while
+         ;; reading the project. Resolve it before the first LOAD (#400).
+         (runtime (when names
+                    (if (eq forms :unreadable)
+                        (%dsd-lists-from-text path ":depends-on")
+                        (loop for form in forms when (defsystem-form-p form)
+                              collect (getf (cddr form) :depends-on))))))
+    (values names
+            (loop for d in (append deps (loop for items in runtime when (listp items) append items))
+                  for min = (and (consp d) (eq :version (first d)) (%dep-minimum d))
+                  when (and min (member (%dep-name d) names :test #'string=))
+                    collect (cons (%dep-name d) min)))))
 
 (defun plist-put (plist key value)
   (if (and plist (nth-value 1 (get-properties plist (list key))))

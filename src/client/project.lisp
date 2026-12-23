@@ -798,6 +798,10 @@ install tree, since the project's .asd is read in this image."
              (apply #'ensure-systems (list n) :default-source :oci
                     (when min (list :minimum min)))
              (when min
+               ;; The minimum check can register an older definition.
+               ;; ASDF otherwise loads it even after the registry changes.
+               (unless (or (pinned-system-p n) (asdf:component-loaded-p n))
+                 (asdf:clear-system n))
                (ensure-loaded-at-least n min)))
     (mapcar #'car missing)))
 
@@ -1106,6 +1110,10 @@ install tree, since the project's .asd is read in this image."
    its own package is not installed (#295). QLFILE NIL leaves the qlfile's
    entries out: before the qlfile is synced, looking them up would leave
    ASDF answering NIL for them after their install. → the packages replaced."
+  ;; ASDF loads :defsystem-depends-on as a side effect of this scan.
+  ;; Defer the scan until SYNC-RESOLVING has enforced extension minimums.
+  (when (and (not qlfile) (some #'cdr (defsystem-depends-on-requirements dir)))
+    (return-from refresh-project-trees nil))
   (let* ((path (lockfile-path dir))
          (previous (and *use-lockfile* (probe-file path)
                         (handler-case (read-lockfile path)

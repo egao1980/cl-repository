@@ -815,6 +815,24 @@
           (ok (equal (if (eq dir first) "1.0" "2.0")
                      (cdr (assoc name (closure-packages (list name)) :test #'equal)))))))))
 
+(deftest issue-400-first-sync-loads-only-the-required-extension
+  (with-fake-registry (dir)
+    (let* ((name "cl-repo-lk-b")
+           (old (merge-pathnames "cl-repo-lk-b.asd" (system-install-path name "1.0")))
+           (marker (merge-pathnames "old-extension-loaded" dir))
+           (asd (merge-pathnames (format nil "~a.asd" *project*) dir)))
+      (preinstall name "1.0")
+      (with-open-file (out old :direction :output :if-exists :supersede)
+        (format out "(defsystem ~s :version \"1.0\" :perform (asdf:load-op (o c) (with-open-file (s ~s :direction :output :if-exists :supersede))))~%" name (namestring marker)))
+      (with-open-file (out asd :direction :output :if-exists :supersede)
+        (format out "(defsystem ~s :defsystem-depends-on (~s) :depends-on ((:version ~s \"2.0\")))~%"
+                *project* name name))
+      (let ((failure (handler-case (progn (sync dir) nil) (error (e) (princ-to-string e)))))
+        (ng (probe-file marker) "The preliminary closure scan never loads the old extension")
+        (ng failure (or failure "First sync succeeds"))
+        (unless failure
+          (ok (equal "2.0" (second (assoc name (lock-of dir) :test #'equal)))))))))
+
 (deftest an-unreachable-registry-keeps-the-installed-version
   "cl-repository#167: when no registry can be asked for lk-b's versions, the
    installed 1.0 stays, as before, and the sync succeeds."
