@@ -812,14 +812,18 @@
                    (cond
                      ((local-p n)
                       (let ((sys (asdf:find-system n nil)))
-                        (when sys (walk-specs sys))))
+                        ;; A qlfile entry is a walk root too. Its definition
+                        ;; can differ from the one pinned in the client (#464).
+                        (when sys
+                          (walk-specs (if (pinned-system-p (asdf:primary-system-name n))
+                                          n sys)))))
                      (t
                       (multiple-value-bind (satisfied definer) (satisfied-or-definer n minimum)
                         (cond (definer
-                               ;; N's .asd needs DEFINER to be read at all (a
-                               ;; :defsystem-depends-on published metadata omits).
-                               ;; Install it; the next pass reads N again.
-                               (pushnew definer missing :test #'string=))
+                                  ;; N's .asd needs DEFINER to be read at all (a
+                                  ;; :defsystem-depends-on published metadata omits).
+                                  ;; Install it; the next pass reads N again.
+                                  (pushnew definer missing :test #'string=))
                               (satisfied (walk-specs n))
                               (t (pushnew n missing :test #'string=))))))))))
       (dolist (r local) (walk r nil))

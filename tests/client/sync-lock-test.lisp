@@ -1821,6 +1821,25 @@
         (ok (equal '("cl-repo-lk-b" "cl-repo-lk-c") (mapcar #'first (lock-of dir)))
             "A fresh image needs the keyword dependency even when the client already has it")))))
 
+(deftest issue-464-qlfile-walks-the-installed-root-not-the-pinned-client
+  (with-fake-registry (dir)
+    (delete-file (merge-pathnames (format nil "~a.asd" *project*) dir))
+    (with-open-file (out (merge-pathnames "qlfile" dir) :direction :output)
+      (write-line "ql cl-repo-lk-b 2.0" out))
+    (with-client-tree (dir dest ("cl-repo-lk-b" "1.0"))
+      (forget-systems)
+      (cl-repository-client/project:register-project dir)
+      (asdf:load-system "cl-repo-lk-b")
+      (let ((*spec* (acons "cl-repo-lk-b"
+                           '(("1.0") ("2.0" "cl-repo-lk-c" (:feature :common-lisp "cl-repo-lk-a")))
+                           (acons "cl-repo-lk-a" '(("1.0")) *spec*))))
+        (cmd-sync :directory dir)
+        (ok (assoc "cl-repo-lk-c" (calls-installs *calls*) :test #'string=))
+        (ok (assoc "cl-repo-lk-a" (calls-installs *calls*) :test #'string=))
+        (ok (equal '("cl-repo-lk-a" "cl-repo-lk-b" "cl-repo-lk-c")
+                   (mapcar #'first (lock-of dir))))
+        (ok (equal "1.0" (asdf:component-version (asdf:registered-system "cl-repo-lk-b"))))))))
+
 (defun replace-client-package (dest name old new)
   "The client tree DEST now holds NAME NEW in place of NAME OLD, as after a
    client upgrade."
