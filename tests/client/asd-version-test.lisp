@@ -1,5 +1,7 @@
 (defpackage :cl-repository-client/tests/asd-version-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-directory)
   (:import-from :cl-repository-client/asd-version
                 #:bump-version #:read-asd-version #:write-asd-version #:cmd-version #:version-error))
 (in-package :cl-repository-client/tests/asd-version-test)
@@ -19,16 +21,10 @@
 ")
 
 (defmacro with-asd ((dir &optional (text '*asd*)) &body body)
-  `(let ((,dir (uiop:ensure-directory-pathname
-                (merge-pathnames (format nil "cl-repo-ver-~a/" (random 100000000))
-                                 (uiop:temporary-directory)))))
-     (ensure-directories-exist ,dir)
-     (unwind-protect
-          (progn
-            (with-open-file (s (merge-pathnames "demo.asd" ,dir) :direction :output :if-exists :supersede)
-              (write-string ,text s))
-            ,@body)
-       (uiop:delete-directory-tree ,dir :validate t :if-does-not-exist :ignore))))
+  `(with-fixture (,dir scratch-directory)
+     (with-open-file (s (merge-pathnames "demo.asd" ,dir) :direction :output :if-exists :supersede)
+       (write-string ,text s))
+     ,@body))
 
 (defun asd-text (dir) (uiop:read-file-string (merge-pathnames "demo.asd" dir)))
 

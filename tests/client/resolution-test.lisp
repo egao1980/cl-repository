@@ -1,5 +1,7 @@
 (defpackage :cl-repository-client/tests/resolution-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-store #:environment)
   (:import-from :cl-repository-test-support #:call-with-asdf-state)
   (:import-from :cl-repository-client/constraint-builder
                 #:build-install-plan #:dependency-resolution-error
@@ -35,34 +37,28 @@
 (defun call-with-fake (spec thunk &key installed (jobs "8"))
   "Call THUNK with the fake registry for SPEC and an install tree holding
    INSTALLED ((name . version) ...)."
-  (let* ((fake (make-fake :spec spec))
-         (root (uiop:ensure-directory-pathname
-                (format nil "~a/cl-repo-res-~36r/" (uiop:temporary-directory)
-                        (random (expt 36 8) (make-random-state t)))))
-         (old-jobs (uiop:getenv "CL_REPO_FETCH_JOBS")))
-    (dolist (pair installed)
-      (ensure-directories-exist (merge-pathnames (format nil "~a/~a/" (car pair) (cdr pair)) root)))
-    (ensure-directories-exist root)
-    (unwind-protect
-         (let ((cl-repository-client/installer::*systems-root* root)
-               (cl-repository-client/constraint-builder::*resolution-cache* nil)
-               (cl-repository-client/constraint-builder::*version-lister*
-                 (lambda (name registries)
-                   (declare (ignore registries))
-                   (with-lock-held ((fake-lock fake)) (push name (fake-listings fake)))
-                   (mapcar #'car (fake-package fake name))))
-               (cl-repository-client/constraint-builder::*config-fetcher*
-                 (lambda (name version registries)
-                   (declare (ignore registries))
-                   (with-lock-held ((fake-lock fake))
-                     (push (cons name version) (fake-fetches fake)))
-                   (let ((entry (assoc version (fake-package fake name) :test #'string=)))
-                     (and entry (fake-config name version (cdr entry))))))
-               (cl-oci/runtime:*quiet* t))
-           (setf (process-protocol:environment-variable "CL_REPO_FETCH_JOBS") jobs)
-           (funcall thunk fake))
-      (setf (process-protocol:environment-variable "CL_REPO_FETCH_JOBS") (or old-jobs ""))
-      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+  (with-fixture (root scratch-store)
+    (with-fixture (put environment)
+      (let ((fake (make-fake :spec spec)))
+        (dolist (pair installed)
+          (ensure-directories-exist (merge-pathnames (format nil "~a/~a/" (car pair) (cdr pair)) root)))
+        (let ((cl-repository-client/installer::*systems-root* root)
+              (cl-repository-client/constraint-builder::*resolution-cache* nil)
+              (cl-repository-client/constraint-builder::*version-lister*
+                (lambda (name registries)
+                  (declare (ignore registries))
+                  (with-lock-held ((fake-lock fake)) (push name (fake-listings fake)))
+                  (mapcar #'car (fake-package fake name))))
+              (cl-repository-client/constraint-builder::*config-fetcher*
+                (lambda (name version registries)
+                  (declare (ignore registries))
+                  (with-lock-held ((fake-lock fake))
+                    (push (cons name version) (fake-fetches fake)))
+                  (let ((entry (assoc version (fake-package fake name) :test #'string=)))
+                    (and entry (fake-config name version (cdr entry))))))
+              (cl-oci/runtime:*quiet* t))
+          (funcall put "CL_REPO_FETCH_JOBS" jobs)
+          (funcall thunk fake))))))
 
 (defmacro with-fake ((fake spec &rest keys) &body body)
   `(call-with-fake ,spec (lambda (,fake) (declare (ignorable ,fake)) ,@body) ,@keys))

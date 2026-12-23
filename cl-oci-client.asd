@@ -17,7 +17,7 @@
 
 (defsystem "cl-oci-client/tests"
   :pathname "tests/oci-client"
-  :depends-on ("cl-oci-client" "rove" "cl-repository-test-support")
+  :depends-on ("cl-oci-client" "rove" "rove-fixtures" "cl-repository-test-support/fixtures")
   :serial t
   :components ((:file "registry-test")
                (:file "pin-test")

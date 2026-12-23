@@ -2,6 +2,8 @@
 
 Исходный документ: `docs/ci-native-publish.md`
 
+Актуальный packager сохраняет исходники и overlay уже опубликованной версии. При повторной публикации он добавляет только недостающие платформы, реализации Lisp и именованные варианты. Параметр `force: true` заменяет всю версию. Для старого закреплённого packager поведение не меняется.
+
 ## Назначение
 
 Caller собирает native-артефакты `native-<os>-<arch>` → reusable workflow раскладывает `lib/<os>-<arch>/`, грузит packager через `setup-lisp` + `cl-repo:ensure-systems` (как `publish-source.yml`; без QL / apt SBCL / raw `oras pull`) и публикует пакет в `ghcr.io/<owner>/cl-systems/<package>:<version>`. Бинарники — overlay, Lisp — обычный `ros -l`.

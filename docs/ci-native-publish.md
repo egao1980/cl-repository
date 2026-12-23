@@ -2,6 +2,8 @@
 
 Workflow: [`.github/workflows/publish-native-package.yml`](../.github/workflows/publish-native-package.yml)
 
+With a current packager, repeated publishes keep the version’s source and existing overlays. Only missing platforms, Lisp implementations and named variants are added. Set `force: true` to rebuild the entire version. Older pinned packagers retain their previous behavior.
+
 Formalizes the pattern used by `cl-stack-brotli` / `cl-stack-zstd` / `event-backend-*` / `cl-stack-ssl`:
 
 1. **Caller** builds natives on a matrix and uploads artifacts `native-<os>-<arch>`

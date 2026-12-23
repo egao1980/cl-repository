@@ -1,5 +1,7 @@
 (defpackage :cl-repository-packager/tests/native-overlays-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-directory)
   (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-repository-packager/asdf-plugin
                 #:auto-package-spec #:derived-native-overlays #:check-native-libraries)
@@ -43,23 +45,17 @@
 
 (defmacro with-project ((dir &key properties (components ''((:native-library "foo") (:native-library "gpu" :optional t))) files) &body body)
   `(with-asdf-state ()
-     (let ((,dir (uiop:ensure-directory-pathname
-                  (merge-pathnames (format nil "cl-repo-native-~a/" (random 100000000))
-                                   (uiop:temporary-directory)))))
-       (ensure-directories-exist ,dir)
-       (unwind-protect
-            (progn
-              (with-open-file (s (merge-pathnames "nat-demo.asd" ,dir) :direction :output :if-exists :supersede)
-                (let ((*package* (find-package :asdf-user)))
-                  (write `(asdf:defsystem "nat-demo" :version "1.0.0"
-                            :properties (:cl-repo ,,properties)
-                            :components ,,components)
-                         :stream s :case :downcase)))
-              (dolist (f ,files) (touch (merge-pathnames f ,dir)))
-              (asdf:clear-system "nat-demo")
-              (asdf:load-asd (merge-pathnames "nat-demo.asd" ,dir))
-              ,@body)
-         (uiop:delete-directory-tree ,dir :validate t :if-does-not-exist :ignore)))))
+     (with-fixture (,dir scratch-directory)
+       (with-open-file (s (merge-pathnames "nat-demo.asd" ,dir) :direction :output :if-exists :supersede)
+         (let ((*package* (find-package :asdf-user)))
+           (write `(asdf:defsystem "nat-demo" :version "1.0.0"
+                     :properties (:cl-repo ,,properties)
+                     :components ,,components)
+                  :stream s :case :downcase)))
+       (dolist (f ,files) (touch (merge-pathnames f ,dir)))
+       (asdf:clear-system "nat-demo")
+       (asdf:load-asd (merge-pathnames "nat-demo.asd" ,dir))
+       ,@body)))
 
 (defun overlay-summary (spec)
   "→ sorted ((\"os-arch\" file-name …) …)"

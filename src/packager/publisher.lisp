@@ -23,6 +23,7 @@
   (:import-from :cl-oci/config #:+role-source+)
   (:import-from :cl-oci/system-names #:oci-package-name #:slash-system-name-p)
   (:import-from :cl-repository-packager/build-matrix
+                #:build-package #:package-spec-overlays #:overlay-key
                 #:build-result #:build-result-index-json #:build-result-index-digest
                 #:build-result-blobs #:build-result-manifests
                 #:overlay-result #:overlay-result-blobs #:overlay-result-manifest
@@ -118,9 +119,48 @@
                            "it holds an image with no title annotation")))
         (t (values :skip "the registry did not say what it holds"))))
 
+(defun published-index (registry repo tag)
+  "Read the tag once, bypassing the pull cache. Return its index and exact digest."
+  (let ((*pull-cache* nil))
+    (multiple-value-bind (body status headers) (pull-manifest-raw registry repo tag)
+      (declare (ignore status))
+      (let ((index (cl-oci-client/pull:parse-manifest-body body headers)))
+        (unless (typep index 'image-index)
+          (error "~a:~a is not an image index." repo tag))
+        (values index (format-digest (compute-digest
+                                      (if (stringp body)
+                                          (string-to-octets body :encoding :utf-8)
+                                          body))))))))
+
+(defun extend-release (reg namespace canonical repo tag spec)
+  "Return just the additions to an existing release, or its digest if complete."
+  (multiple-value-bind (index digest)
+      ;; GHCR also answers with an authorization error for an absent repository.
+      (handler-case (published-index reg repo tag)
+        ((or not-found-error auth-error) () nil))
+    (when index
+      (let* ((ann (image-index-annotations index))
+             (title (and ann (gethash +ann-title+ ann)))
+             (old (rest (image-index-manifests index)))
+             (missing (remove-if (lambda (overlay)
+                                   (find (overlay-key overlay) old :key #'overlay-key :test #'equal))
+                                 (package-spec-overlays spec))))
+        ;; A canonical publish can take its own tag back from an alias (#287).
+        (when (or (null title) (equal title (package-spec-name spec)))
+          (when missing
+            (let ((result (build-package spec :overlays missing :existing-index index
+                                              :source-layer (fetch-source-layer-info
+                                                             reg namespace canonical tag :index index))))
+              (when (build-result-manifests result)
+                (return-from extend-release result))))
+          (msg "~&Keeping published ~a:~a (~a)~%" repo tag digest)
+          (values nil digest))))))
+
 (defun publish-package (registry namespace tag build-result spec
-                        &key skip-catalog (force-aliases *force-aliases*))
+                        &key skip-catalog skip-existing (force-aliases *force-aliases*))
   "Publish a build result to an OCI registry with multi-system support.
+   NIL for BUILD-RESULT builds SPEC on demand. With SKIP-EXISTING keep a
+   versioned tag and its source, adding only missing platform overlays (#429).
    Pushes full package to primary repo, mounts blobs to secondary repos for
    each non-slash provided system name, creates system-name anchors and referrers.
    Slash secondaries stay in the primary tarball and the provides annotation.
@@ -141,6 +181,11 @@
          (reg (etypecase registry
                 (registry registry)
                 (string (make-registry registry)))))
+    (when (and skip-existing (not *dry-run*) (not (equal tag "latest")))
+      (multiple-value-bind (addition digest) (extend-release reg namespace canonical primary-repo tag spec)
+        (when digest (return-from publish-package digest))
+        (when addition (setf build-result addition))))
+    (unless build-result (setf build-result (build-package spec)))
     (when *dry-run*
       (msg "~&[dry-run] Would publish ~a:~a (~d blobs, ~d manifests, provides: ~{~a~^, ~})~%"
            primary-repo tag
@@ -260,15 +305,16 @@
       (unless (slash-system-name-p system-name)
         (push-catalog-referrer registry namespace root-digest system-name version)))))
 
-(defun publish-overlay (registry namespace system-name tag overlay-result)
+(defun publish-overlay (registry namespace system-name tag overlay-result &key skip-existing)
   "Add a platform overlay to an already-published package.
    Pulls the existing Image Index for SYSTEM-NAME:TAG, pushes the overlay blobs
-   and manifest, appends the overlay descriptor to the index, and re-pushes.
+   and manifest, updates the matching overlay descriptor in the index and re-pushes.
+   With SKIP-EXISTING leave a matching overlay untouched.
    Returns the new index digest."
   (let* ((repo (format nil "~a/~a" namespace (oci-package-name system-name)))
          (reg (etypecase registry
-                 (registry registry)
-                 (string (make-registry registry))))
+                (registry registry)
+                (string (make-registry registry))))
          (bm (overlay-result-manifest overlay-result)))
     (when *dry-run*
       (msg "~&[dry-run] Would add overlay to ~a:~a (~d blobs)~%"
@@ -276,9 +322,12 @@
       (return-from publish-overlay (built-manifest-digest bm)))
     ;; 1. Pull existing image index
     (msg "~&Adding overlay to ~a:~a...~%" repo tag)
-    (let ((existing-index (pull-manifest reg repo tag)))
-      (unless (typep existing-index 'image-index)
-        (error "~a:~a is not an Image Index — cannot add overlay." repo tag))
+    (multiple-value-bind (existing-index digest) (published-index reg repo tag)
+      (let ((key (overlay-key (built-manifest-descriptor bm))))
+        (when (and skip-existing
+                   (find key (rest (image-index-manifests existing-index)) :key #'overlay-key :test #'equal))
+          (msg "~&Keeping existing overlay for ~a:~a (~a)~%" repo tag digest)
+          (return-from publish-overlay digest)))
       ;; 2. Push overlay blobs
       (dolist (blob-pair (overlay-result-blobs overlay-result))
         (let ((digest (car blob-pair))
@@ -292,9 +341,14 @@
       (push-manifest reg repo (built-manifest-digest bm) (built-manifest-json bm)
                      :content-type +oci-image-manifest-v1+)
       (msg " done~%")
-      ;; 4. Append descriptor to existing index and re-push
-      (let* ((new-descriptors (append (image-index-manifests existing-index)
-                                      (list (built-manifest-descriptor bm))))
+      ;; 4. Replace a matching overlay rather than appending a duplicate.
+      (let* ((descriptor (built-manifest-descriptor bm))
+             ;; The first descriptor is always the universal source, even when
+             ;; an unqualified overlay also has no platform, name or implementation.
+             (old (image-index-manifests existing-index))
+             (retained (remove (overlay-key descriptor) (rest old)
+                               :key #'overlay-key :test #'equal))
+             (new-descriptors (cons (first old) (append retained (list descriptor))))
              (new-ann (image-index-annotations existing-index)))
         (multiple-value-bind (idx-json idx-digest idx-size)
             (build-image-index new-descriptors :annotations new-ann)
@@ -308,7 +362,7 @@
 
 ;;; --- Source layer info for OCI client compatibility ---
 
-(defun fetch-source-layer-info (registry namespace system-name tag)
+(defun fetch-source-layer-info (registry namespace system-name tag &key index)
   "Fetch source layer info from an existing package's universal manifest.
    Returns a LAYER-RESULT with NIL data (blob already in registry) suitable
    for passing to BUILD-OVERLAY :source-layer.
@@ -318,7 +372,7 @@
          (reg (etypecase registry
                 (registry registry)
                 (string (make-registry registry))))
-         (index (pull-manifest reg repo tag)))
+         (index (or index (pull-manifest reg repo tag))))
     (unless (typep index 'image-index)
       (error "~a:~a is not an Image Index." repo tag))
     ;; Universal manifest is first in index (no platform), all its layers are source.
@@ -328,12 +382,12 @@
            (layer-desc (first (manifest-layers universal-manifest))))
       (when layer-desc
         (make-instance 'layer-result
-          :data nil
-          :digest (format-digest (descriptor-digest layer-desc))
-          :size (descriptor-size layer-desc)
-          :role +role-source+
-          :title (when (descriptor-annotations layer-desc)
-                   (gethash +ann-title+ (descriptor-annotations layer-desc))))))))
+                       :data nil
+                       :digest (format-digest (descriptor-digest layer-desc))
+                       :size (descriptor-size layer-desc)
+                       :role +role-source+
+                       :title (when (descriptor-annotations layer-desc)
+                                (gethash +ann-title+ (descriptor-annotations layer-desc))))))))
 
 ;;; --- Root anchor ---
 

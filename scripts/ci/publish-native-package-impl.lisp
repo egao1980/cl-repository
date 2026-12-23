@@ -155,10 +155,17 @@ a pinned packager-version), so newer entry points are looked up, not read."
                   overlays)))
       (unless (cl-repository-packager/build-matrix:package-spec-version spec)
         (error "Package ~a has no :version in .asd and PKG_VERSION unset" name))
-      (let ((result (cl-repository-packager/build-matrix:build-package spec))
+      (let ((force (string-equal "true" (env "FORCE_PUBLISH" "false")))
             (version (cl-repository-packager/build-matrix:package-spec-version spec)))
         (format t "~%Publishing ~a:~a (auto-package-spec + artifact overlays) overlays=~{~a~^,~}~%"
                 name version (uiop:read-file-lines platforms-file))
-        (cl-repository-packager/publisher:publish-package
-         reg namespace version result spec :skip-catalog skip-catalog)
+        ;; A pinned older packager predates the incremental publish API.
+        (if (eq :external (nth-value 1 (find-symbol "OVERLAY-KEY" :cl-repository-packager/build-matrix)))
+            (cl-repository-packager/publisher:publish-package
+             reg namespace version nil spec :skip-catalog skip-catalog :skip-existing (not force))
+            (progn
+              (warn "Old packager: release reuse is unavailable. Upgrade packager-tag to latest.")
+              (cl-repository-packager/publisher:publish-package
+               reg namespace version (cl-repository-packager/build-matrix:build-package spec)
+               spec :skip-catalog skip-catalog)))
         (format t "Published ~a:~a to ~a/~a~%" name version registry-url namespace)))))

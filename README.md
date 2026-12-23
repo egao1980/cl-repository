@@ -99,6 +99,7 @@ A package is an OCI image index: one universal manifest with the Lisp source, th
 cl-repo publish                      # source and every overlay whose files exist
 cl-repo add-overlay --os linux --arch amd64   # record an overlay in the .asd (edits the file only)
 cl-repo publish --overlay            # the overlay that matches this machine
+cl-repo publish --force              # replace an existing release, including its source and overlays
 ```
 
 Put built libraries in `lib/<key>/` and grovel output in `grovel/<key>/`. `cl-repo grovel` syncs, loads the system and writes the grovel overlay. Publishing to `--registry` / `--namespace` other than the default works the same way. Details: [docs/reference.md](docs/reference.md#publishing).

@@ -258,7 +258,7 @@ exec ros +Q -- $0 "$@"
   (format t "  --delete              For 'prune': delete what it lists (default: only list)~%")
   (format t "  --lock <path>         For 'prune': also keep what this lock file or project names (repeatable)~%")
   (format t "  --remote              For 'list': query registries instead of local~%")
-  (format t "  --force               For 'load': re-resolve deps, allow upgrades~%")
+  (format t "  --force               For load, re-resolve deps. For publish, replace an existing release~%")
   (format t "  --no-deps             For 'install': the named systems only, not their dependencies~%")
   (format t "  --os <os>             Target OS for add-overlay (e.g. linux, darwin, windows)~%")
   (format t "  --arch <arch>         Target arch for add-overlay (e.g. amd64, arm64)~%")
@@ -417,7 +417,7 @@ exec ros +Q -- $0 "$@"
                           (uiop:getcwd) :system system-name))
                  (wanted (if (eq overlay t) nil overlay))
                  (matches (choose-overlay-plists plists :name wanted :os os :arch arch
-                                                 :implementation impl))
+                                                        :implementation impl))
                  (chosen (if wanted (first matches) (car (last matches)))))
             (unless chosen
               (error "cl-repo: no overlay~@[ ~a~] matches this machine" wanted))
@@ -427,10 +427,11 @@ exec ros +Q -- $0 "$@"
               (funcall (psym :cl-repository-packager/publisher "PUBLISH-OVERLAY")
                        reg ns system-name version
                        (funcall (psym :cl-repository-packager/build-matrix "BUILD-OVERLAY")
-                                system-name overlay-spec :version version)))))
-        (let ((result (funcall (psym :cl-repository-packager/build-matrix "BUILD-PACKAGE") spec)))
-          (funcall (psym :cl-repository-packager/publisher "PUBLISH-PACKAGE")
-                   reg ns (or (funcall version-fn spec) "latest") result spec)))))
+                                system-name overlay-spec :version version)
+                       :skip-existing (not (getf opts :force))))))
+        (funcall (psym :cl-repository-packager/publisher "PUBLISH-PACKAGE")
+                 reg ns (or (funcall version-fn spec) "latest") nil spec
+                 :skip-existing (not (getf opts :force))))))
 
 (defun main (&rest argv)
   (setf argv (expand-lisp-command argv))

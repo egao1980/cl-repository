@@ -1,5 +1,7 @@
 (defpackage :cl-repository-client/tests/project-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:environment #:function-stubs)
   (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-repository-client/project #:expand-ci-env #:discover-project-system #:command-system
                 #:project-registry-directories #:expand-lisp-command
@@ -142,11 +144,9 @@
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
 (defun call-with-env (name value fn)
-  (let ((previous (uiop:getenv name)))
-    (unwind-protect
-         (progn (setf (process-protocol:environment-variable name) value)
-                (funcall fn))
-      (setf (process-protocol:environment-variable name) (or previous "")))))
+  (with-fixture (put environment)
+    (funcall put name value)
+    (funcall fn)))
 
 (deftest registry-keeps-the-client-install-tree
   ;; ci-base: CL_REPOSITORY_CLIENT_DIR is .../cl-oci-X/, its deps live in DEST.
@@ -602,19 +602,16 @@
 (defmacro with-stubbed-install ((calls &key fail-on fail-with) &body body)
   "Run BODY with cmd-install recording each reference in CALLS. A reference
    equal to FAIL-ON signals the condition FAIL-WITH builds."
-  (let ((orig (gensym)) (sym ''cl-repository-client/commands::cmd-install))
-    `(let ((,orig (fdefinition ,sym)))
-       (unwind-protect
-            (progn
-              (setf (fdefinition ,sym)
-                    (lambda (reference &rest keys)
-                      (declare (ignore keys))
-                      (push reference ,calls)
-                      (when (equal reference ,fail-on)
-                        (error (funcall ,fail-with)))
-                      t))
-              ,@body)
-         (setf (fdefinition ,sym) ,orig)))))
+  (let ((stub (gensym "STUB")))
+    `(with-fixture (,stub function-stubs)
+       (funcall ,stub 'cl-repository-client/commands::cmd-install
+                (lambda (reference &rest keys)
+                  (declare (ignore keys))
+                  (push reference ,calls)
+                  (when (equal reference ,fail-on)
+                    (error (funcall ,fail-with)))
+                  t))
+       ,@body)))
 
 (deftest install-or-publish-publishes-only-absent-packages
   (let ((iop (fdefinition 'cl-repository-client/project::install-or-publish)))

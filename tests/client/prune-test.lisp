@@ -1,5 +1,7 @@
 (defpackage :cl-repository-client/tests/prune-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-store)
   (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-repository-client/prune
                 #:keep-reason #:locked-versions-in #:prune-plan #:prune-plan-versions
@@ -13,11 +15,6 @@
 
 ;;; cl-repository#245: cl-repo prune removes superseded versions from the
 ;;; systems store, against a temporary store here.
-
-(defun %tmp ()
-  (uiop:ensure-directory-pathname
-   (format nil "~a/cl-repo-245-~36r/systems/" (uiop:temporary-directory)
-           (random (expt 36 6) (make-random-state t)))))
 
 (defvar *installs* 0)
 
@@ -51,15 +48,12 @@
           (prune-plan-versions plan)))
 
 (defmacro with-store ((root) &body body)
-  `(let* ((,root (%tmp))
-          (cl-repository-client/installer::*systems-root* ,root)
-          (*fasl-root* (merge-pathnames "fasl/" ,root))
-          (*installed-digests* (make-hash-table :test 'equal))
-          (*installs* 0))
-     (unwind-protect (progn (ensure-directories-exist ,root) ,@body)
-       ;; ROOT's parent: replaced/ and staging/ (#283) are ROOT's siblings
-       (uiop:delete-directory-tree (uiop:pathname-parent-directory-pathname ,root)
-                                   :validate t :if-does-not-exist :ignore))))
+  `(with-fixture (,root scratch-store)
+     (let ((cl-repository-client/installer::*systems-root* ,root)
+           (*fasl-root* (merge-pathnames "fasl/" ,root))
+           (*installed-digests* (make-hash-table :test 'equal))
+           (*installs* 0))
+       ,@body)))
 
 (deftest-parametrize the-keep-rule
     ((version newest locked client expected)

@@ -1,5 +1,7 @@
 (defpackage :cl-repository-client/tests/registry-auth-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-directory #:environment #:function-stubs)
   (:import-from :cl-repository-client/registry-auth
                 #:registry-auth-from-environment #:pull-registry #:publish-registry #:registry-host
                 #:credential-hosts #:docker-config-credentials #:*docker-config-file*
@@ -25,14 +27,11 @@
 (defun call-with-env (bindings fn &key (docker *no-docker-config*))
   "Call FN with every credential variable unset (empty) but BINDINGS,
    ((name . value) ...), and DOCKER as Docker's config.json. Restores them."
-  (let ((old (mapcar (lambda (v) (cons v (uiop:getenv v))) *variables*)))
-    (unwind-protect
-         (progn
-           (dolist (v *variables*) (setf (process-protocol:environment-variable v) ""))
-           (loop for (k . v) in bindings do (setf (process-protocol:environment-variable k) v))
-           (let ((*docker-config-file* docker))
-             (funcall fn)))
-      (loop for (k . v) in old do (setf (process-protocol:environment-variable k) (or v ""))))))
+  (with-fixture (put environment)
+    (dolist (v *variables*) (funcall put v ""))
+    (loop for (k . v) in bindings do (funcall put k v))
+    (let ((*docker-config-file* docker))
+      (funcall fn))))
 
 (defmacro with-env ((&rest bindings) &body body)
   "BINDINGS: (name value) ... and an optional (:docker pathname)."
@@ -42,22 +41,16 @@
                     (lambda () ,@body)
                     ,@(when docker `(:docker ,(second docker))))))
 
-(defun write-docker-config (json)
-  "A fresh temporary file holding JSON."
-  (let ((path (merge-pathnames (format nil "cl-repo-docker-~36r.json"
-                                       (random (expt 36 10) (make-random-state t)))
-                               (uiop:temporary-directory))))
-    (with-open-file (s path :direction :output :if-exists :supersede)
-      (write-string json s))
-    path))
-
 (defun docker-auth (user password)
   (cl-base64:string-to-base64-string (format nil "~a:~a" user password)))
 
 (defmacro with-docker-config ((var json) &body body)
-  `(let ((,var (write-docker-config ,json)))
-     (unwind-protect (progn ,@body)
-       (uiop:delete-file-if-exists ,var))))
+  (let ((dir (gensym "DIR")))
+    `(with-fixture (,dir scratch-directory)
+       (let ((,var (merge-pathnames "config.json" ,dir)))
+         (with-open-file (out ,var :direction :output)
+           (write-string ,json out))
+         ,@body))))
 
 (defun source-of (url)
   (let ((auth (registry-auth-from-environment url)))
@@ -247,17 +240,13 @@
 ;;; #385: cmd-info reports its outcome; `cl-repo info` exits 0 / 2 / 1 on it.
 
 (defmacro with-stubbed-info ((manifest-thunk) &body body)
-  `(let ((reg (fdefinition 'cl-repository-client/commands::pull-registry))
-         (man (fdefinition 'cl-repository-client/commands::pull-manifest)))
-     (unwind-protect
-          (progn
-            (setf (fdefinition 'cl-repository-client/commands::pull-registry)
-                  (lambda (&rest args) (declare (ignore args)) :registry)
-                  (fdefinition 'cl-repository-client/commands::pull-manifest)
-                  (lambda (&rest args) (declare (ignore args)) (funcall ,manifest-thunk)))
-            ,@body)
-       (setf (fdefinition 'cl-repository-client/commands::pull-registry) reg
-             (fdefinition 'cl-repository-client/commands::pull-manifest) man))))
+  (let ((stub (gensym "STUB")))
+    `(with-fixture (,stub function-stubs)
+       (funcall ,stub 'cl-repository-client/commands::pull-registry
+                (lambda (&rest args) (declare (ignore args)) :registry))
+       (funcall ,stub 'cl-repository-client/commands::pull-manifest
+                (lambda (&rest args) (declare (ignore args)) (funcall ,manifest-thunk)))
+       ,@body)))
 
 (deftest cmd-info-outcome
   (let ((cl-oci/runtime:*quiet* t))

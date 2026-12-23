@@ -11,7 +11,7 @@
 (defsystem "cl-repository-packager/tests"
   :pathname "tests/packager"
   :depends-on ("cl-repository-packager" "rove"
-               "cl-repository-test-support"
+               "rove-fixtures" "cl-repository-test-support/fixtures"
                ;; round trip: the client extracts what the packager packs (#392)
                "cl-repository-client")
   :serial t

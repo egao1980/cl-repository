@@ -1,5 +1,7 @@
 (defpackage :cl-repository-packager/tests/asdf-plugin-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-directory)
   (:import-from :cl-repository-test-support
                 #:asdf-state #:changed-asdf-state-keys
                 #:call-with-asdf-state #:with-asdf-state)
@@ -294,10 +296,7 @@
 (defun call-with-asd (name text fn)
   "Write NAME.asd holding TEXT in a fresh directory on the source registry,
    call FN, then clean up and restore the ASDF state (WITH-ASDF-STATE)."
-  (let ((dir (uiop:ensure-directory-pathname
-              (merge-pathnames (format nil "cl-repo-asd-~a-~36r/" name (random (expt 36 6)))
-                               (uiop:temporary-directory)))))
-    (ensure-directories-exist dir)
+  (with-fixture (dir scratch-directory)
     (with-open-file (s (merge-pathnames (format nil "~a.asd" name) dir)
                        :direction :output :if-exists :supersede)
       (write-string text s))
@@ -310,8 +309,7 @@
              (funcall fn))
         (dolist (n (asdf:registered-systems))
           (when (string= (asdf:primary-system-name n) name)
-            (asdf:clear-system n)))
-        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
+            (asdf:clear-system n)))))))
 
 (defparameter *two-systems-asd*
   "(defsystem \"asd-sec\" :version \"1.2.0\" :depends-on (\"alexandria\")
