@@ -789,6 +789,32 @@
           (format nil "lk-b stays locked at 1.0: ~s" (assoc "cl-repo-lk-b" (lock-of dir)
                                                            :test #'string=))))))
 
+(deftest issue-428-two-projects-keep-both-locked-versions
+  "A second project can sync a newer version in the same store while
+   the first project is still reading its older install."
+  (with-fake-registry (first)
+    (let ((second (merge-pathnames "second/" (uiop:pathname-parent-directory-pathname first)))
+          (name "cl-repo-lk-b"))
+      (ensure-directories-exist second)
+      (flet ((pin (dir version)
+               (write-asd dir (list name))
+               (write-lockfile (list (lock-entry-for name version (fake-digest name version)
+                                                     "https://fake.test"))
+                               (merge-pathnames "cl-repo.lock" dir)))
+             (present (version)
+               (probe-file (merge-pathnames "cl-repo-lk-b.asd" (system-install-path name version)))))
+        (pin first "1.0")
+        (pin second "2.0")
+        (sync first)
+        (ok (present "1.0"))
+        (sync second)
+        (ok (present "1.0") "The earlier project still has its files before any re-sync")
+        (ok (present "2.0"))
+        (dolist (dir (list first second))
+          (ok (null (calls-installs (sync dir :locked t))) "Neither lock needs a reinstall")
+          (ok (equal (if (eq dir first) "1.0" "2.0")
+                     (cdr (assoc name (closure-packages (list name)) :test #'equal)))))))))
+
 (deftest an-unreachable-registry-keeps-the-installed-version
   "cl-repository#167: when no registry can be asked for lk-b's versions, the
    installed 1.0 stays, as before, and the sync succeeds."
