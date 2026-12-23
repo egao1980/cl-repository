@@ -19,7 +19,7 @@
 
 (defpackage :cl-repo-fasl-key
   (:use :cl)
-  (:export #:build-identity #:fasl-key #:fasl-root))
+  (:export #:build-identity #:fasl-key #:fasl-root #:translate-output))
 
 (in-package :cl-repo-fasl-key)
 
@@ -33,13 +33,21 @@
 
 (defun fasl-key (&optional (identifier (funcall (find-symbol "IMPLEMENTATION-IDENTIFIER" "UIOP")))
                    (build (build-identity)))
-  "IDENTIFIER, then -<8 hex digits> of BUILD when there is one:
-   ecl-26.5.5-unknown-macosx-arm64-3fb08e56, sbcl-2.6.11-macosx-arm64."
-  (if build
-      (format nil "~a-~(~8,'0x~)" identifier (ldb (byte 32 0) (sxhash build)))
-      identifier))
+  "The Lisp build and the reader features of a connected debugger (#439)."
+  (let ((base (if build
+                  (format nil "~a-~(~8,'0x~)" identifier (ldb (byte 32 0) (sxhash build)))
+                  identifier)))
+    (concatenate 'string base
+                 (when (member :swank *features*) "-swank")
+                 (when (member :slynk *features*) "-slynk"))))
 
 (defun fasl-root ()
   "<XDG_CACHE_HOME>/common-lisp/cl-repo/<FASL-KEY>/."
   (funcall (find-symbol "XDG-CACHE-HOME" "UIOP")
            "common-lisp" "cl-repo" (concatenate 'string (fasl-key) "/")))
+
+(defun translate-output (path source)
+  "Choose the root at translation time. The child can load a debugger
+   after cl-repo has set up ASDF, before it loads the project."
+  (uiop:translate-pathname* path source (uiop:wilden (fasl-root))
+                            (uiop:pathname-root path)))
