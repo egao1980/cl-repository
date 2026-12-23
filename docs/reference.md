@@ -41,7 +41,7 @@ If you're familiar with qlot, cl-repo shares the same per-project dependency phi
 
 Building the client prints nothing on stdout, which carries only the command's output: `V=$(cl-repo --version)` holds the version line even on the first run after an upgrade, which compiles the client. The compiler output is kept back. `CL_REPO_VERBOSE=1` sends it to stderr, and a failed build sends it to stderr before the error. Warnings from cl-repo itself and from a library as it loads still go to stderr.
 
-The `cl-repo` command starts SBCL with a 4096 MB heap, the `sbcl-dynamic-space-mb` CI uses (macOS SBCL defaults to 1 GB, and a cold compile of a large suite can exhaust it). The test image gets the same size. `CL_REPO_DYNAMIC_SPACE_MB=<MB>` sets another size; empty or `0` leaves it to Roswell and SBCL.
+The `cl-repo` command starts SBCL with a 4096 MB heap, the `sbcl-dynamic-space-mb` CI uses (macOS SBCL defaults to 1 GB, and a cold compile of a large suite can exhaust it). The test image gets the same size by default. `CL_REPO_DYNAMIC_SPACE_MB=<MB>` sets another size. An empty value or `0` leaves it to Roswell and SBCL.
 
 ## The client with oras
 
@@ -256,6 +256,8 @@ A lock an older client wrote has no such entries. It stays current, and a sync w
 When the project loads a package from the client's tree whose dependency it loads from the install tree while the client loads its own copy of that dependency (a newer one, or the one the lock pins), the package is installed into the install tree too, at the client's version. The project image and the client share one fasl root, and the project would otherwise recompile the client's copy against another dependency than the client's ([#182](https://github.com/egao1980/cl-repository/issues/182)).
 
 ## cl-repo test
+
+To set the heap for a fresh SBCL test image, add `:properties (:cl-repo (:test (:dynamic-space-size "12GB")))` to the selected system’s `defsystem` in its `.asd` file. Use a positive integer immediately followed by `MB` or `GB` in any case (1 GB = 1024 MB). This setting overrides the inherited size and `CL_REPO_DYNAMIC_SPACE_MB`, including when Roswell selects another SBCL. It leaves the client, in-process tests and other Lisps unchanged.
 
 `cl-repo test` runs the suite in a fresh image of the same SBCL that only gets the source registry, so none of the client's own systems (dexador, cl+ssl, its OpenSSL) are loaded there. `CL_REPO_TEST_IN_PROCESS=1` runs it in the client's image instead. There, the compiles of the project's dependencies print no compiler notes, style-warnings or `; compiling file` lines; their real warnings still print, and the project's own files print everything. `CL_REPO_VERBOSE=1` prints the dependencies' notes too.
 
@@ -479,7 +481,7 @@ Use `--force` to override all protection and force-update.
 | `CL_REPO_TEST_IN_PROCESS=1` | Run `cl-repo test` in the client's image |
 | `CL_REPOSITORY_LISP` | `cl-repo test`: the Roswell Lisp the suite runs on (`ccl-bin/1.14`, `ecl/26.5.5`); `--lisp` overrides it ([cl-repo test](#cl-repo-test)) |
 | `CL_REPO_TEST_MARKER` | Set by the `cl-repo` command for `test`: the completion marker file |
-| `CL_REPO_DYNAMIC_SPACE_MB` | SBCL heap for the client and the test image (default 4096) |
+| `CL_REPO_DYNAMIC_SPACE_MB` | Default SBCL heap for the client and the test image (4096 MB) |
 | `CL_REPO_HTTP_BACKEND` | `async`, `dexador` or `auto` |
 | `CL_REPO_FETCH_JOBS` | Parallel registry lookups on the async backend (default 8) |
 | `CL_REPO_CONFIG_CACHE` | Directory of the package config cache, or `off` |

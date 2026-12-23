@@ -117,7 +117,7 @@
 ("process-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/process-protocol" :ref nil :branch nil :tag nil)
-  :version "github-868605da4763d54594e9b2331345308df2733220"))
+  :version "github-49fabe6b5ff1c09dcf8d8b53ae27a48c87f3e589"))
 ("process-backend-uiop" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/process-backend-uiop" :ref nil :branch nil :tag nil)

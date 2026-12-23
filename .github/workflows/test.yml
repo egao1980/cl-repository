@@ -1035,8 +1035,14 @@ jobs:
           CL_REPOSITORY_DEST="$RUNNER_TEMP/current-453" \
             ros -L abcl-bin +Q -- "$client/roswell/cl-repo.ros" --version
 
-      # cl-repository#280: the same through this checkout's launcher, which
-      # runs `cl-repo test` in process on ABCL.
+      # The release above has its own dependency snapshot. This checkout
+      # can already require newer versions (process-protocol 0.14.0, #382).
+      - name: Fetch current dependencies for the ABCL checkout launcher
+        uses: ./.github/actions/setup-client
+        with:
+          prebuilt: "false"
+
+      # cl-repository#280: exercise the checkout launcher on ABCL.
       - name: Launcher on ABCL (passes a suite, fails an exit 0 midway)
         run: |
           unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
