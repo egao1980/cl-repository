@@ -203,7 +203,7 @@
 
 ;;; A throwaway project in a temp directory whose test-op runs CHECK (a form
 ;;; read in the test image); cmd-test runs it in a fresh image.
-(defun %fresh-image-test (name check &key pre-test (in-subprocess t) lisp)
+(defun %fresh-image-test (name check &key pre-test (in-subprocess t) lisp properties)
   (with-asdf-state ()
     (let* ((dir (uiop:ensure-directory-pathname
                  (merge-pathnames (format nil "~a-~D/" name (random 1000000 (make-random-state t)))
@@ -214,7 +214,7 @@
       (unwind-protect
            (progn
              (with-open-file (o (merge-pathnames (format nil "~a.asd" name) dir) :direction :output)
-               (format o "(defsystem ~S :perform (test-op (o c) ~A))" name check))
+               (format o "(defsystem ~S~@[ :properties ~S~] :perform (test-op (o c) ~A))" name properties check))
              (when pre-test
                (with-open-file (o hook :direction :output)
                  (write-string pre-test o)))
@@ -2404,3 +2404,23 @@
         #+sbcl
         (ok (search (prin1-to-string (uiop:native-namestring (truename fasl)))
                     (first (cl-repository-client/project:fresh-image-setup-forms nil))))))))
+
+(deftest project-test-heap-metadata
+  #+sbcl
+  (flet ((run (name size bytes &optional (child t))
+           (%fresh-image-test
+            name (format nil "(assert (= ~D (sb-ext:dynamic-space-size)))" bytes)
+            :properties (when size (list :cl-repo (list :test (list :dynamic-space-size size))))
+            :in-subprocess child)))
+    (let ((original (sb-ext:dynamic-space-size)))
+      (ok (eq :passed (run "cl-repo-heap-mb" "768MB" (* 768 1024 1024))))
+      (ok (eq :passed (run "cl-repo-heap-gb" "1GB" (expt 1024 3))))
+      (ok (eq :passed (run "cl-repo-heap-default" nil original)))
+      (ok (eq :passed (run "cl-repo-heap-in-process" "768MB" original nil)))
+      (ok (= original (sb-ext:dynamic-space-size))))
+    (dolist (bad '("0MB" "1GB --eval" "-1GB" "1.5GB" "12" 12))
+      (let ((reason (handler-case (progn (run "cl-repo-heap-bad" bad 0) nil)
+                      (error (e) (princ-to-string e)))))
+        (ok (and reason (search "dynamic-space-size" reason :test #'char-equal))
+            (format nil "Reject ~S before launching the child" bad)))))
+  #-sbcl (skip "SBCL dynamic space only"))
