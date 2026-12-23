@@ -206,6 +206,7 @@ exec ros +Q -- $0 "$@"
   (format t "                        exits 1. CL_REPO_DEBUGGER=1 keeps the debugger, =0 turns it off~%")
   (format t "  bundle [system]       Sync, then save an executable with its native libraries in dist/<name>/ (SBCL)~%")
   (format t "  grovel [system]       Sync, load the system, write the grovel overlay~%")
+  (format t "  lint                  Check this project for missing Windows launchers offline~%")
   (format t "  publish               Push the source and overlays whose files exist~%")
   (format t "  publish --overlay     Push one overlay. A name selects that overlay.~%")
   (format t "  add-overlay [name]    Record an overlay in the .asd. Does not publish.~%")
@@ -249,6 +250,8 @@ exec ros +Q -- $0 "$@"
   (format t "  --license <l>         init: .asd :license (default MIT; LICENSE only for MIT)~%")
   (format t "  --output <dir>        bundle: write the executable and lib/ into <dir> (default dist/<name>/)~%")
   (format t "  --compression         bundle: compress the core (SBCL built with :sb-core-compression)~%")
+  (format t "  --strict              lint, publish: fail on missing Windows launchers~%")
+  (format t "  --third-party         lint, publish: skip the launcher check for third-party sources~%")
   (format t "  --overlay [name]      publish only this overlay~%")
   (format t "  --os [--arch] [--lisp]  add-overlay key. A bare flag means this machine.~%")
   (format t "  --registry <url>      Registry URL (default: https://ghcr.io)~%")
@@ -290,7 +293,9 @@ exec ros +Q -- $0 "$@"
         (options nil)
         (boolean-flags '("quiet" "dry-run" "incremental" "remote" "force" "skip-catalog"
                          "locked" "no-lock" "all-systems" "delete" "coverage" "compression"
-                         "no-deps"))
+                         "no-deps"
+                         "strict"
+                         "third-party"))
         (optional-flags '("os" "arch" "lisp" "overlay"))
         (accumulate-flags '("protect" "lock" "with" "deny" "deny-from" "allow-from" "source")))
     (loop with i = 0
@@ -429,9 +434,10 @@ exec ros +Q -- $0 "$@"
                        (funcall (psym :cl-repository-packager/build-matrix "BUILD-OVERLAY")
                                 system-name overlay-spec :version version)
                        :skip-existing (not (getf opts :force))))))
-        (funcall (psym :cl-repository-packager/publisher "PUBLISH-PACKAGE")
-                 reg ns (or (funcall version-fn spec) "latest") nil spec
-                 :skip-existing (not (getf opts :force))))))
+        (apply (psym :cl-repository-packager/publisher "PUBLISH-PACKAGE")
+               reg ns (or (funcall version-fn spec) "latest") nil spec
+               :skip-existing (not (getf opts :force))
+               (flag-args opts '(:strict :third-party))))))
 
 (defun main (&rest argv)
   (setf argv (expand-lisp-command argv))
@@ -454,6 +460,12 @@ exec ros +Q -- $0 "$@"
            (*dry-run* (or *dry-run* (getf opts :dry-run))))
       (handler-case
           (progn
+            (when (string-equal command "lint")
+              (ensure-packager)
+              (uiop:symbol-call :cl-repository-packager/layer-builder :check-source-launchers
+                                (uiop:getcwd) :strict (getf opts :strict)
+                                :third-party (getf opts :third-party))
+              (ros:quit 0))
             ;; Load config early
             (let ((config (load-merged-config (getf opts :config))))
               (when config

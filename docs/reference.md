@@ -361,6 +361,23 @@ Not covered yet: app bundles (`.app`, Windows GUI, AppImage, installers), CCL an
 
 ## Publishing
 
+Run `cl-repo lint` in the project directory to check launchers offline.
+For each extensionless executable in the source package, it looks in the
+same directory for a matching `.cmd`, `.bat`, `.ps1`, `.exe` or `.ros`
+file, ignoring case. For example, `bin/tool.cmd` covers `bin/tool`.
+
+`cl-repo publish` runs the same check before pushing source. Both commands
+warn by default. Use `cl-repo lint --strict` or `cl-repo publish --strict`
+to exit with an error if any launcher is missing a Windows counterpart.
+The check leaves the package contents unchanged.
+
+The check skips Windows, overlay-only publishes, `imports/` trees and
+third-party sources. It recognizes an import's `PKG_QLFILE` path, a Git
+remote named `upstream` or a true `repository.fork` in the local GitHub
+Actions event. An archive or a clone with only `origin` may lack this
+evidence. For those third-party sources, pass `--third-party` to either
+command to skip the check.
+
 Platform overlays are additive. You can publish a pure-Lisp package first, then add platform-specific overlays later (e.g., from CI jobs on different OS/arch runners).
 
 1. **Publish the source-only package** (universal manifest, no overlays):

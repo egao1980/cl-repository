@@ -361,6 +361,22 @@ cl-repo bundle my-app --output out/ --compression
 
 ## 公開
 
+プロジェクトのディレクトリで `cl-repo lint` を実行すると、オフラインでランチャーを確認できます。
+ソースパッケージ内の拡張子のない実行ファイルごとに、同じディレクトリで
+同名の `.cmd`、`.bat`、`.ps1`、`.exe`、`.ros` のいずれかを探します。
+大文字と小文字は区別しません。例えば `bin/tool` には `bin/tool.cmd` が対応します。
+
+`cl-repo publish` もソースを送信する前に同じ確認を行います。
+Windows 用のファイルがない場合、どちらのコマンドも既定では警告を表示します。
+`cl-repo lint --strict` または `cl-repo publish --strict` を使うとエラーで終了します。
+この確認でパッケージの内容は変わりません。
+
+Windows 上、オーバーレイのみの公開、`imports/` 以下のディレクトリ、サードパーティのソースは確認の対象外です。
+`PKG_QLFILE` が `imports/` 以下を指す場合、Git のリモートに `upstream` がある場合、
+またはローカルの GitHub Actions イベントで `repository.fork` が `true` の場合に
+サードパーティと判定します。アーカイブや `origin` しかないクローンでは判定できないことがあります。
+そのようなサードパーティのソースでは、どちらのコマンドにも `--third-party` を付けて確認を省略できます。
+
 Platform overlays は加算的です。先に pure-Lisp パッケージを公開し、後から platform-specific overlays を追加できます（例: 異なる OS/arch runner の CI job）。
 
 1. **ソースのみパッケージを公開**（universal manifest、overlay なし）:

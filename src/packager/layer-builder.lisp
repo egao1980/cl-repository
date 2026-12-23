@@ -4,12 +4,14 @@
   (:import-from :flexi-streams)
   (:import-from :salza2)
   (:import-from :chipz)
+  (:import-from :yason)
   (:import-from :cl-oci/digest #:compute-digest #:format-digest)
   (:import-from :cl-oci/config #:+role-source+ #:+role-native-library+ #:+role-headers+
                 #:+role-documentation+ #:+role-cffi-grovel-output+ #:+role-cffi-wrapper+
                 #:+role-build-script+ #:+role-static-library+)
   (:export #:build-layer-from-directory
            #:build-layer-from-files
+           #:check-source-launchers
            #:layer-result
            #:layer-result-data
            #:layer-result-digest
@@ -46,7 +48,7 @@
     (or (null true)
         (string/= (namestring true) (namestring dir)))))
 
-(defun packable-subdirectory-p (dir)
+(defun packable-subdirectory-p (dir &key quiet)
   "T when the walker should descend into DIR. Directory symlinks are never
    followed: a self-referencing one (trivial-glob's test-fixtures/circular-link)
    recursed until the tar entry name overflowed ustar (cl-repository#133), and
@@ -54,29 +56,30 @@
    extractor skips symlink entries, so the link is left out with a note."
   (cond ((excluded-dir-p dir) nil)
         ((symlinked-directory-p dir)
-         (format *error-output* "~&;; Packager: not following directory symlink ~a~%"
-                 (uiop:native-namestring dir))
+         (unless quiet
+           (format *error-output* "~&;; Packager: not following directory symlink ~a~%"
+                   (uiop:native-namestring dir)))
          nil)
         (t t)))
 
-(defun collect-files (directory &key (strip-prefix directory))
+(defun collect-files (directory &key (strip-prefix directory) quiet)
   "Recursively collect files under DIRECTORY (a truename). Directory symlinks
    are not followed. Returns list of (relative-path . absolute-path)."
   (let ((files nil))
     (uiop:collect-sub*directories
      directory
      (lambda (d) (not (excluded-dir-p d)))
-     #'packable-subdirectory-p
+     (lambda (d) (packable-subdirectory-p d :quiet quiet))
      (lambda (subdir)
        (dolist (f (uiop:directory-files subdir))
          (let ((rel (enough-namestring f strip-prefix)))
            (push (cons rel f) files)))))
     (nreverse files)))
 
-(defun executable-files (paths)
-  "A hash table (EQUAL) of the native namestrings among PATHS whose owner
-   execute bit is set: find(1) -perm -100, in batches. Empty on Windows."
-  (declare (ignorable paths))
+(defun executable-files (paths &key any-execute)
+  "Index regular files by native namestring. Tar uses the owner's execute
+   bit. ANY-EXECUTE checks owner, group and other. Empty on Windows."
+  (declare (ignorable paths any-execute))
   (let ((table (make-hash-table :test 'equal)))
     #-windows
     (loop for rest = (mapcar #'uiop:native-namestring paths) then (nthcdr 200 rest)
@@ -84,13 +87,73 @@
           do (dolist (line (uiop:split-string
                             (uiop:run-program (append (list "find")
                                                       (subseq rest 0 (min 200 (length rest)))
-                                                      (list "-prune" "-type" "f" "-perm" "-100"))
+                                                      (if any-execute
+                                                          '("-prune" "-type" "f"
+                                                            "(" "-perm" "-100" "-o" "-perm" "-010" "-o" "-perm" "-001" ")" "-print0")
+                                                          '("-prune" "-type" "f" "-perm" "-100")))
                                               :output :string :error-output nil
                                               :ignore-error-status t)
-                            :separator '(#\Newline)))
+                            :separator (if any-execute (list (code-char 0)) '(#\Newline))))
                (when (plusp (length line))
                  (setf (gethash line table) t))))
     table))
+
+(defun import-path-p (path)
+  (member "imports" (pathname-directory path) :test #'equal))
+
+(defun github-fork-p (root)
+  "Consult only local Actions metadata for the checkout being published."
+  (let ((event (uiop:getenvp "GITHUB_EVENT_PATH"))
+        (workspace (uiop:getenv-absolute-directory "GITHUB_WORKSPACE")))
+    (when (and event (probe-file event)
+               (or (null workspace) (uiop:subpathp root (truename workspace))))
+      (with-open-file (in event :external-format :utf-8)
+        (let* ((payload (yason:parse in))
+               (repo (and (hash-table-p payload) (gethash "repository" payload))))
+          (and (hash-table-p repo) (eq t (gethash "fork" repo))))))))
+
+(defun third-party-source-p (root)
+  (let ((qlfile (uiop:getenvp "PKG_QLFILE")))
+    (or (import-path-p root)
+        (and qlfile (import-path-p qlfile))
+        (github-fork-p root)
+        (zerop (nth-value 2 (uiop:run-program
+                             '("git" "config" "--local" "--get" "remote.upstream.url")
+                             :directory root :output nil :error-output nil
+                             :ignore-error-status t))))))
+
+(defun missing-windows-launchers (root)
+  (let* ((*excluded-dirs* (cons "imports" *excluded-dirs*))
+         (files (collect-files root :quiet t))
+         (twins (make-hash-table :test 'equal)))
+    (flet ((key (file)
+             (cons (pathname-directory file) (string-downcase (pathname-name file)))))
+      (loop for (nil . file) in files
+            when (member (pathname-type file) '("cmd" "bat" "ps1" "exe" "ros")
+                         :test #'string-equal)
+              do (setf (gethash (key file) twins) t))
+      (let* ((candidates (loop for pair in files
+                               for file = (cdr pair)
+                               unless (or (pathname-type file) (gethash (key file) twins))
+                                 collect pair))
+             (executables (executable-files (mapcar #'cdr candidates) :any-execute t)))
+        (loop for (name . file) in candidates
+              when (gethash (uiop:native-namestring file) executables)
+                collect name)))))
+
+(defun check-source-launchers (directory &key strict third-party)
+  "Warn for extensionless executables without Windows twins and return their
+   sorted relative paths. STRICT signals an error instead. Skip third-party
+   sources and Windows hosts."
+  (unless (or third-party (uiop:os-windows-p))
+    (let ((root (truename (uiop:ensure-directory-pathname directory))))
+      (unless (third-party-source-p root)
+        (let ((missing (sort (missing-windows-launchers root) #'string<)))
+          (when (and strict missing)
+            (error "Missing Windows launchers for ~{~A~^, ~}" missing))
+          (dolist (path missing)
+            (warn "Missing Windows launcher for ~A" path))
+          missing)))))
 
 (defun make-tar-gzip-from-files (file-pairs &key tar-prefix)
   "Create a tar.gz archive from FILE-PAIRS ((relative-path . absolute-path) ...).

@@ -28,6 +28,7 @@
                 #:build-result-blobs #:build-result-manifests
                 #:overlay-result #:overlay-result-blobs #:overlay-result-manifest
                 #:package-spec #:package-spec-name #:package-spec-version
+                #:package-spec-source-dir
                 #:package-spec-provides #:package-spec-depends-on
                 #:package-spec-description)
   (:import-from :cl-repository-packager/manifest-builder
@@ -36,7 +37,7 @@
                 #:build-anchor-manifest #:build-image-index)
   (:import-from :cl-repository-packager/layer-builder
                 #:layer-result #:layer-result-digest #:layer-result-size
-                #:layer-result-role #:layer-result-title)
+                #:layer-result-role #:layer-result-title #:check-source-launchers)
   (:import-from :cl-oci/image-index #:image-index #:image-index-manifests
                 #:image-index-annotations)
   (:import-from :babel #:string-to-octets)
@@ -157,10 +158,12 @@
           (values nil digest))))))
 
 (defun publish-package (registry namespace tag build-result spec
-                        &key skip-catalog skip-existing (force-aliases *force-aliases*))
+                        &key skip-catalog skip-existing (force-aliases *force-aliases*) strict third-party)
   "Publish a build result to an OCI registry with multi-system support.
    NIL for BUILD-RESULT builds SPEC on demand. With SKIP-EXISTING keep a
    versioned tag and its source, adding only missing platform overlays (#429).
+   STRICT makes missing Windows launchers an error before pushing source.
+   THIRD-PARTY exempts the source from this check.
    Pushes full package to primary repo, mounts blobs to secondary repos for
    each non-slash provided system name, creates system-name anchors and referrers.
    Slash secondaries stay in the primary tarball and the provides annotation.
@@ -177,6 +180,7 @@
          (canonical (first provides))
          (force (or force-aliases (%env-true-p "CL_REPO_FORCE_ALIASES")))
          (skipped '())
+         (extending-p nil)
          (primary-repo (format nil "~a/~a" namespace (oci-package-name canonical)))
          (reg (etypecase registry
                 (registry registry)
@@ -184,7 +188,14 @@
     (when (and skip-existing (not *dry-run*) (not (equal tag "latest")))
       (multiple-value-bind (addition digest) (extend-release reg namespace canonical primary-repo tag spec)
         (when digest (return-from publish-package digest))
-        (when addition (setf build-result addition))))
+        (when addition (setf build-result addition extending-p t))))
+    ;; A prebuilt package can publish new source too. Only an extension
+    ;; reuses the existing release's source layer.
+    (unless extending-p
+      (let ((dir (handler-case (package-spec-source-dir spec)
+                   (unbound-slot () nil))))
+        (when dir
+          (check-source-launchers dir :strict strict :third-party third-party))))
     (unless build-result (setf build-result (build-package spec)))
     (when *dry-run*
       (msg "~&[dry-run] Would publish ~a:~a (~d blobs, ~d manifests, provides: ~{~a~^, ~})~%"
@@ -266,9 +277,11 @@
          primary-repo tag (build-result-index-digest build-result) provides)
     (build-result-index-digest build-result)))
 
-(defun publish-full-package (registry-url namespace tag build-result spec &key skip-catalog)
+(defun publish-full-package (registry-url namespace tag build-result spec
+                             &key skip-catalog strict third-party)
   "High-level publish entry point. REGISTRY-URL is a string like \"http://localhost:5050\"."
-  (publish-package registry-url namespace tag build-result spec :skip-catalog skip-catalog))
+  (publish-package registry-url namespace tag build-result spec
+                   :skip-catalog skip-catalog :strict strict :third-party third-party))
 
 (defun system-name-anchor-targets (namespace spec)
   "Package repos that receive a <repo>:latest system-name anchor.
