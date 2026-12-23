@@ -342,18 +342,48 @@
                              (asdf/action:mark-operation-done o c)
                              (call-next-method)))))
 
+#+abcl
+(progn
+  (defvar *loading-archive* nil
+    "The component and private archive for this LOAD-OP, or NIL.")
+
+  (defun snapshot-archive (fasl)
+    "ABCL reads classes lazily, even after LOAD has returned (#443).
+     Keep each generation it loads until JVM exit. The shared archive
+     is then free for another compiler to replace, even on Windows."
+    (let* ((temp (java:jstatic "createTempFile" "java.nio.file.Files"
+                               "cl-repo-" ".abcl"
+                               (java:jnew-array "java.nio.file.attribute.FileAttribute" 0)))
+           (file (java:jcall "toFile" temp))
+           (path (uiop:parse-native-namestring (java:jcall "getAbsolutePath" file))))
+      (java:jcall "deleteOnExit" file)
+      (uiop:copy-file fasl path)
+      ;; ASDF also consults INPUT-FILES when recording the action stamp.
+      (java:jcall "setLastModified" file
+                  (java:jcall "lastModified" (java:jnew "java.io.File" (uiop:native-namestring fasl))))
+      path))
+
+  (defmethod asdf:input-files :around ((o asdf:load-op) (c asdf:cl-source-file))
+    "Only LOAD sees the snapshot. ASDF still plans against the shared file."
+    (let ((files (call-next-method)))
+      (if (eq c (car *loading-archive*))
+          (cons (cdr *loading-archive*) (rest files))
+          files))))
+
 (defmethod asdf:perform :around ((o asdf:load-op) (c asdf:cl-source-file))
   "Load C's fasl while no other image replaces it."
   (let ((fasl (first (asdf:input-files o c))))
     (call-with-fasl-lock
      fasl nil
      (lambda ()
-       #-abcl (call-next-method)
        #+abcl
-       ;; An open ZIP prevents the next compiler's rename on Windows.
-       (unwind-protect (call-next-method)
-         (when (and fasl (string-equal "abcl" (pathname-type fasl)))
-           (sys:remove-zip-cache-entry fasl)))))))
+       (let ((*loading-archive*
+               (when (and fasl (string-equal "abcl" (pathname-type fasl)))
+                 (cons c (snapshot-archive fasl)))))
+         (unwind-protect (call-next-method)
+           (when *loading-archive*
+             (sys:remove-zip-cache-entry (cdr *loading-archive*)))))
+       #-abcl (call-next-method)))))
 
 ;;; A dependency that switches install (cl-repository#431). Fasls are kept
 ;;; by source path, and ASDF compares timestamps only. cl+ssl compiled
