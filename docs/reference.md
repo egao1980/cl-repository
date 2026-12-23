@@ -384,6 +384,8 @@ A package's dependencies are those of its primary system. When a secondary syste
 
 `cl-repo install` and `sync` never remove a version from the store. `cl-repo prune` lists the versions nothing uses any more and how much space they take; `cl-repo prune --delete` removes them.
 
+`prune` also lists compiled files whose source directories have disappeared. It reports cl-repo and plain ASDF caches separately, with sizes. `--delete` removes these files and any directories they leave empty. Missing top-level directories and unavailable volumes under `/Volumes`, `/mnt` or `/media` are skipped. `--dry-run` always prevents deletion.
+
 ```sh
 cl-repo prune                         # list only
 cl-repo prune --lock ../other-project # also keep what that project's lock names
