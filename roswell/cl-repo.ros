@@ -195,6 +195,7 @@ exec ros +Q -- $0 "$@"
   (format t "~&cl-repo - OCI-based Common Lisp package manager~%~%")
   (format t "Usage: cl-repo <command> [options]~%~%")
   (format t "Commands:~%")
+  (format t "  completion <shell>    Print a completion script for bash, zsh, fish or powershell~%")
   (format t "  init [name]           New project in ./<name>/ (or here): .asd, Rove tests, CI workflows~%")
   (format t "                        --template library (default), protocol or app~%")
   (format t "  sync [system]         Install the .asd and qlfile dependencies, from cl-repo.lock when current~%")
@@ -460,6 +461,12 @@ exec ros +Q -- $0 "$@"
            (*dry-run* (or *dry-run* (getf opts :dry-run))))
       (handler-case
           (progn
+            (when (string-equal command "completion")
+              (unless (and (= 2 (length argv)) (= 1 (length cmd-args)))
+                (error "Usage: cl-repo completion <bash|zsh|fish|powershell>"))
+              ;; The checkout launcher also runs over releases predating completion.
+              (write-string (uiop:symbol-call :cl-repo :completion-script (first cmd-args)))
+              (ros:quit 0))
             (when (string-equal command "lint")
               (ensure-packager)
               (uiop:symbol-call :cl-repository-packager/layer-builder :check-source-launchers

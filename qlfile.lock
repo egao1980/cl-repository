@@ -70,6 +70,10 @@
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/rove-fixtures" :ref nil :branch nil :tag nil)
   :version "github-89801a733e3372e50ca7d755d5e5ed857fe8d4ff"))
+("cli-protocol" .
+ (:class qlot/source/github:source-github
+  :initargs (:repos "egao1980/cli-protocol" :ref nil :branch nil :tag nil)
+  :version "github-fd44e6271fdd6f759c00c481c497168bc81c11cb"))
 ("encoding-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/encoding-protocol" :ref nil :branch nil :tag nil)

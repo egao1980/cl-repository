@@ -9,6 +9,7 @@
 - [Клиент через oras](#клиент-через-oras)
 - [Другие Lisp: CCL](#другие-lisp-ccl)
 - [Команды](#команды)
+- [Автодополнение в оболочке](#автодополнение-в-оболочке)
 - [Проекты](#проекты)
 - [Sync и хранилище](#sync-и-хранилище)
 - [Lock-файл](#lock-файл)
@@ -197,6 +198,7 @@ cl-repo version --bump patch
 cl-repo install alexandria
 cl-repo info cffi:latest
 cl-repo prune
+cl-repo completion bash
 ```
 
 `cl-repo --help` показывает все команды и опции. Кроме перечисленных выше: `load <names…>` (поставить, если нужно, и загрузить), `update` (все установленные системы), `list` (`--remote` спрашивает реестры), `search <query>`, `lock` (в проекте: sync, затем `cl-repo.lock` из замыкания его зависимостей; вне проекта lock всех установленных систем), `restore` (заново поставить все записи `cl-repo.lock`, актуален он или нет), `verify [name]` (сверить установленные системы с их файловыми манифестами), `config init` и `config show` (`cl-repo.conf`). `--registry <url>` и `--namespace <ns>` выбирают другой реестр (по умолчанию `https://ghcr.io` / `egao1980/cl-systems`). В `cl-repo --help` есть также `--quiet`, `--dry-run` и опции политики источников для `load` (`--with`, `--deny`, `--source`, …).
@@ -204,6 +206,34 @@ cl-repo prune
 `sync`, `test` и `grovel` принимают систему позиционным именем или через `--system NAME`. В каталоге с несколькими `.asd` команда `cl-repo test cl-oci-client` делает sync и тесты только этой системы.
 
 `install` принимает имя, `name:version` или полную ссылку. `name:latest` (и `latest` в любом регистре, или `:latest` из Lisp) идёт по якорю имени системы к релизу, на который он указывает, так же как голое имя. `info` печатает image index релиза. Для якоря имени системы (`cl-repo info cffi-toolchain:latest`) он печатает имя системы, `alias-for` и версию из якоря, а затем этот релиз. `install` ставит и замыкание зависимостей поставленного (его `:depends-on`, без тестов) и ничего не загружает; `--no-deps` ставит только названные пакеты (до 0.33.0 это было поведением по умолчанию, #413). `load` ставит то же самое, затем загружает системы в процесс самого клиента.
+
+## Автодополнение в оболочке
+
+Сгенерируйте скрипт для своей оболочки. Для Bash или Zsh сохраните файл и добавьте строку `source` в `~/.bashrc` или `~/.zshrc` соответственно. В Zsh перед загрузкой файла выполните `autoload -Uz compinit && compinit`. Fish загружает файл автоматически. В PowerShell добавьте строку, начинающуюся с точки, в `$PROFILE`.
+
+```bash
+cl-repo completion bash > ~/.cl-repo.bash
+source ~/.cl-repo.bash
+```
+
+```zsh
+cl-repo completion zsh > ~/.cl-repo.zsh
+source ~/.cl-repo.zsh
+```
+
+```fish
+mkdir -p "$__fish_config_dir/completions"
+cl-repo completion fish > "$__fish_config_dir/completions/cl-repo.fish"
+```
+
+```powershell
+cl-repo completion powershell > "$HOME/cl-repo.ps1"
+. "$HOME/cl-repo.ps1"
+```
+
+Скрипт содержит список установленных на момент генерации систем для `install`, `info` и `load`. Генератор читает только локальные имена. Он пропускает имена, которые начинаются с `-` или содержат символы, кроме латинских букв ASCII, цифр и `._+-/`. После установки систем или обновления клиента повторите команду генерации и откройте новую оболочку.
+
+В Lisp вызов `(cl-repo:completion-script :bash :systems nil)` возвращает скрипт без имён систем. Чтобы задать варианты, передайте список строк. Если опустить `:systems`, генератор возьмёт локальный список.
 
 ## Новые проекты
 

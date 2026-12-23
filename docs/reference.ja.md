@@ -9,6 +9,7 @@
 - [oras でクライアントを入れる](#oras-でクライアントを入れる)
 - [他の Lisp: CCL](#他の-lisp-ccl)
 - [コマンド](#コマンド)
+- [シェル補完](#シェル補完)
 - [プロジェクト](#プロジェクト)
 - [sync とストア](#sync-とストア)
 - [lock ファイル](#lock-ファイル)
@@ -197,6 +198,7 @@ cl-repo version --bump patch
 cl-repo install alexandria
 cl-repo info cffi:latest
 cl-repo prune
+cl-repo completion bash
 ```
 
 `cl-repo --help` で全コマンドとオプションを表示する。上にないもの: `load <names…>`（必要ならインストールしてロード）、`update`（インストール済みの全システム）、`list`（`--remote` で registry に問い合わせ）、`search <query>`、`lock`（プロジェクト内では sync してから依存関係の閉包で `cl-repo.lock` を書く。プロジェクト外ではインストール済みの全システムの lock）、`restore`（最新かどうかに関係なく `cl-repo.lock` の全エントリを入れる）、`verify [name]`（インストール済みのシステムをファイルマニフェストと照合）、`config init` と `config show`（`cl-repo.conf`）。`--registry <url>` と `--namespace <ns>` で別の registry を選ぶ（既定は `https://ghcr.io` / `egao1980/cl-systems`）。`cl-repo --help` には `--quiet`、`--dry-run`、`load` のソースポリシー用オプション（`--with`、`--deny`、`--source` など）もある。
@@ -204,6 +206,34 @@ cl-repo prune
 `sync`、`test`、`grovel` はシステムを位置引数か `--system NAME` で受け取る。`.asd` が複数あるディレクトリで `cl-repo test cl-oci-client` を実行すると、そのシステムだけを sync してテストする。
 
 `install` は名前、`name:version`、完全な参照を受け取る。`name:latest`（大文字小文字を問わない `latest`、Lisp からは `:latest`）は、名前だけの指定と同じく、システム名アンカーをたどってそれが指すリリースを選ぶ。`info` はリリースの image index を表示する。システム名アンカー（`cl-repo info cffi-toolchain:latest`）では、アンカーのシステム名、`alias-for`、バージョンを表示し、続けてそのリリースを表示する。 `install` はインストールしたものの依存関係の閉包（`:depends-on`、テストは含まない）も入れ、何もロードしない。`--no-deps` は指定したパッケージだけを入れる（0.33.0 より前はこれが既定、#413）。`load` は同じものを入れてから、クライアント自身のプロセスにシステムをロードする。
+
+## シェル補完
+
+お使いのシェル用のスクリプトを生成します。Bash では `~/.bashrc`、Zsh では `~/.zshrc` に、保存したファイルを読み込む `source` 行を追加します。Zsh では読み込む前に `autoload -Uz compinit && compinit` を実行します。Fish はファイルを自動で読み込みます。PowerShell ではドットで始まる行を `$PROFILE` に追加します。
+
+```bash
+cl-repo completion bash > ~/.cl-repo.bash
+source ~/.cl-repo.bash
+```
+
+```zsh
+cl-repo completion zsh > ~/.cl-repo.zsh
+source ~/.cl-repo.zsh
+```
+
+```fish
+mkdir -p "$__fish_config_dir/completions"
+cl-repo completion fish > "$__fish_config_dir/completions/cl-repo.fish"
+```
+
+```powershell
+cl-repo completion powershell > "$HOME/cl-repo.ps1"
+. "$HOME/cl-repo.ps1"
+```
+
+スクリプトには、生成時にインストールされているシステムの名前が `install`、`info`、`load` の補完候補として含まれます。生成時に参照するのはローカルの名前だけです。先頭が `-` の名前や、ASCII 英数字と `._+-/` 以外の文字を含む名前は除外されます。システムのインストール後やクライアントの更新後は、生成コマンドを再実行して新しいシェルを開いてください。
+
+Lisp で `(cl-repo:completion-script :bash :systems nil)` を呼び出すと、システム名を含まないスクリプトが返ります。補完候補を指定するには文字列のリストを渡します。`:systems` を省略するとローカルの一覧を使います。
 
 ## 新しいプロジェクト
 
