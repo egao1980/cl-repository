@@ -78,14 +78,17 @@ exec ros +Q -- $0 "$@"
       ;; project image (#463), with a directory per Lisp build (#408).
       (unless (or (member :quicklisp *features*)
                   (uiop:getenvp "ASDF_OUTPUT_TRANSLATIONS"))
-        (let ((key (and *load-pathname* (merge-pathnames "fasl-key.lisp" *load-pathname*))))
-          (if (and key (probe-file key))
-              (progn
-                (load key :verbose nil :print nil)
-                (uiop:symbol-call :cl-repo-fasl-key :initialize-client-output-translations))
+        (let* ((key (and *load-pathname* (merge-pathnames "fasl-key.lisp" *load-pathname*)))
+               ;; A newer launcher can run beside an older installed client.
+               (init (and key (probe-file key) (load key :verbose nil :print nil)
+                          (find-symbol "INITIALIZE-CLIENT-OUTPUT-TRANSLATIONS" "CL-REPO-FASL-KEY"))))
+          (if (and init (fboundp init))
+              (funcall init)
               (asdf:initialize-output-translations
                `(:output-translations
-                 (t (,(uiop:xdg-cache-home "common-lisp" "cl-repo" :implementation)
+                 (t (,(if (find-package "CL-REPO-FASL-KEY")
+                          (uiop:symbol-call :cl-repo-fasl-key :fasl-root)
+                          (uiop:xdg-cache-home "common-lisp" "cl-repo" :implementation))
                      :**/ :*.*.*))
                  :inherit-configuration)))))
       ;; A lock per fasl in that root, so parallel cl-repo images do not
