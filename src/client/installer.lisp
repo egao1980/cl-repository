@@ -19,7 +19,10 @@
   (:import-from :cl-oci/serialization #:from-json)
   (:import-from :cl-oci/annotations #:+ann-title+ #:+ann-version+ #:+cl-alias-for+)
   (:import-from :yason)
+  (:import-from :cl-repository-client/target-lisps
+                #:*install-target* #:target-features #:target-family)
   (:import-from :cl-repository-client/platform-resolver
+                #:features-os #:features-arch #:detect-local-platform
                 #:resolve-manifests #:index-platforms #:missing-platform-overlay)
   (:import-from :cl-repository-client/integrity #:record-file-manifest)
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file)
@@ -77,7 +80,31 @@
                    (or (uiop:getenv-absolute-directory "XDG_DATA_HOME")
                        (merge-pathnames ".local/share/" (user-homedir-pathname)))))
 
-(defun systems-root () (or *systems-root* (default-systems-root)))
+(defun install-platform ()
+  "Return the platform to install for and whether it needs its own store."
+  (multiple-value-bind (os arch implementation) (detect-local-platform)
+    (let* ((features (and *install-target* (target-features *install-target*)))
+           (target-os (or (features-os features) os))
+           (target-arch (or (features-arch features) arch)))
+      (if (and *install-target* (or (not (equal target-os os)) (not (equal target-arch arch))))
+          (let ((family (target-family *install-target*)))
+            (unless (and (plusp (length family))
+                         (every (lambda (c) (or (alphanumericp c) (find c "-_"))) family))
+              (error "Invalid Lisp family ~s" family))
+            (values target-os target-arch family t))
+          (values os arch implementation nil)))))
+
+(defun systems-root ()
+  ;; A foreign tree must be outside the default ASDF :tree. Keep its
+  ;; staging directories, aliases and digest cache separate too.
+  (let ((root (or *systems-root* (default-systems-root))))
+    (if *install-target*
+        (multiple-value-bind (os arch implementation foreign) (install-platform)
+          (if foreign
+              (merge-pathnames (format nil "targets/~a-~a-~a/systems/" os arch implementation)
+                               (uiop:pathname-parent-directory-pathname root))
+              root))
+        root)))
 
 (defun safe-path-component-p (string)
   "T when STRING is safe to use as a single directory component under
@@ -382,16 +409,23 @@
          tag)
         (t "latest")))
 
+(defun install-manifests (index)
+  "Resolve the overlay stack and report missing platforms for the same target."
+  (multiple-value-bind (os arch implementation) (install-platform)
+    (multiple-value-bind (source overlays)
+        (resolve-manifests index :overlay *requested-overlay*
+                                 :os os :arch arch :implementation implementation)
+      (values source overlays os arch))))
+
 (defun install-from-index (registry repository index registry-url &key tag index-digest)
   "Install from an image index - resolve platform and pull appropriate manifests.
    *REQUESTED-OVERLAY* names an opt-in overlay (cuda) placed on top of the automatic stack."
-  (multiple-value-bind (universal-desc overlay-descs)
-      (resolve-manifests index :overlay *requested-overlay*)
+  (multiple-value-bind (universal-desc overlay-descs os arch) (install-manifests index)
     (let* ((source-digest (when universal-desc
                             (format-digest (descriptor-digest universal-desc))))
            (overlay-digests (mapcar (lambda (desc)
-                                       (format-digest (descriptor-digest desc)))
-                                     overlay-descs))
+                                      (format-digest (descriptor-digest desc)))
+                                    overlay-descs))
            ;; Top of the stack is the most specific overlay. Single-slot readers
            ;; still see that digest; the lock records the whole stack.
            (overlay-digest (car (last overlay-digests)))
@@ -456,7 +490,7 @@
       (when config
         (setf dropped (drop-stale-provides-links name (config-provides config)))
         (create-provides-symlinks name (config-provides config)))
-      (let ((missing (missing-platform-overlay index overlay-descs)))
+      (let ((missing (missing-platform-overlay index overlay-descs :os os :arch arch)))
         (when missing
           (msg "~&; cl-repo: ~a ~a has no overlay for ~a (it has ~{~a~^, ~}): ~
                 its native libraries come from the system~%"

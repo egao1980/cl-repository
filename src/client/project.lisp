@@ -32,7 +32,7 @@
                 #:client-copies-over-replaced #:lockfile-entry-unavailable)
   (:import-from :cl-repository-client/target-lisps
                 #:lisp-spec-family #:lisp-spec-version #:running-lisp-p #:running-lisp-family
-                #:*target-lisps* #:run-targets #:target-families #:command-roswell-lisp
+                #:*target-lisps* #:*install-target* #:run-targets #:target-families #:command-roswell-lisp
                 #:make-target #:target-family #:target-features #:target-systems)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form
@@ -1271,6 +1271,7 @@ install tree, since the project's .asd is read in this image."
       (error 'not-a-project :directory dir))
     (let* ((outer (null *sync-stack*))
            (run (if outer (run-targets (test-lisp-spec lisp)) *target-lisps*))
+           (*install-target* (if outer (second run) *install-target*))
            (*use-lockfile* (and *use-lockfile* lock))
            (installs '())
            ;; the lock is written from the closure; no install adds to it
@@ -1855,6 +1856,7 @@ install tree, since the project's .asd is read in this image."
                         (foreign (ros-test-image-command foreign))
                         (t (test-image-command))))
          (*test-image-lisp* (and command foreign))
+         (*install-target* (second (run-targets *test-image-lisp*)))
          (checkout (list (uiop:ensure-directory-pathname directory)))
          (*use-lockfile* (and *use-lockfile* lock)))
     (when (and foreign (not command))
@@ -2076,16 +2078,18 @@ install tree, since the project's .asd is read in this image."
    command's, for stdio servers (ACP, MCP) started this way (#130)."
   (when (or (zerop (length (first argv))) (uiop:string-prefix-p "-" (first argv)))
     (error "cl-repo: run requires a command after -- (for example, cl-repo run -- sbcl --noinform)"))
-  (let ((*standard-output* *error-output*))
-    (cmd-sync :directory directory :system system :overlay overlay
-              ;; `ros -L ecl/26.5.5 ...` runs the project on ECL (#469)
-              :lisp (command-roswell-lisp argv)))
-  (drop-own-sbcl-home)
-  (let* ((form (run-startup-form directory))
-         (args (lisp-startup (first argv) form (rest argv)))
-         (code (run-foreground-command (cons (first argv) args))))
-    (unless (zerop code)
-      (uiop:quit code))))
+  (let* ((spec (command-roswell-lisp argv))
+         (*install-target* (second (run-targets (test-lisp-spec spec)))))
+    (let ((*standard-output* *error-output*))
+      (cmd-sync :directory directory :system system :overlay overlay
+                ;; `ros -L ecl/26.5.5 ...` runs the project on ECL (#469)
+                :lisp spec))
+    (drop-own-sbcl-home)
+    (let* ((form (run-startup-form directory))
+           (args (lisp-startup (first argv) form (rest argv)))
+           (code (run-foreground-command (cons (first argv) args))))
+      (unless (zerop code)
+        (uiop:quit code)))))
 
 (defparameter *lisp-commands* '("ros" "sbcl" "ccl" "ecl" "abcl")
   "Commands that `cl-repo <lisp> …` runs as `cl-repo run -- <lisp> …`.")

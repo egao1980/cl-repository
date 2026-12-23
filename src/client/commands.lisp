@@ -1,7 +1,7 @@
 (defpackage :cl-repository-client/commands
   (:use :cl)
   (:import-from :cl-oci/runtime #:*quiet* #:*dry-run* #:msg)
-  (:import-from :cl-repository-client/target-lisps #:*target-lisps* #:run-targets)
+  (:import-from :cl-repository-client/target-lisps #:*target-lisps* #:*install-target* #:run-targets)
   (:import-from :cl-oci-client/registry #:parse-reference #:registry
                 #:registry-request)
   (:import-from :cl-repository-client/registry-auth #:pull-registry)
@@ -83,7 +83,9 @@
    The index digest of each install is recorded (RECORD-INSTALLED-DIGEST), so
    a lock written later locks it by digest: a package whose .asd has no
    :version is installed as \"latest\", which need not be a tag (#163)."
-  (let ((*target-lisps* (if (stringp lisp) (run-targets lisp) *target-lisps*)))
+  (let* ((*target-lisps* (if (stringp lisp) (run-targets lisp) *target-lisps*))
+         (*install-target*
+           (if (stringp lisp) (second *target-lisps*) *install-target*)))
     (call-with-policy-overrides
      sources deny allow default-source
      (lambda ()

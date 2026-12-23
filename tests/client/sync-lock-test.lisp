@@ -2440,3 +2440,27 @@
                "USE-RUNNING-LISP: the running Lisp alone"))
       (cl-repository-client/target-lisps:clear-lisp-features-cache)
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(deftest issue-306-target-sync-keeps-the-host-store-intact
+  (with-fake-lisp (dir)
+    (let* ((arch (if (equal "amd64" (cl-repository-client/platform-resolver:detect-local-arch))
+                     :arm64 :x86-64))
+           (cl-repository-client/target-lisps:*lisp-probe-function*
+             (lambda (spec)
+               (let ((probe (fake-lisp-features spec)))
+                 (list :features (list* :linux arch (getf probe :features))
+                       :systems (getf probe :systems)))))
+           (local (system-install-path "cl-repo-lk-a" "1.0"))
+           (other nil))
+      (sync dir :lisp :local)
+      (with-stubs ((cl-repository-client/installer:install-system
+                    (lambda (url repo tag &rest keys)
+                      (when (equal (repository-name repo) "cl-repo-lk-a")
+                        (setf other (system-install-path "cl-repo-lk-a" tag)))
+                      (apply #'fake-install url repo tag keys))))
+        (sync dir :lisp "fakelisp/1.0"))
+      (ok (and other (probe-file other) (not (uiop:pathname-equal other local)))
+          "the target has its own install of the same package version")
+      (ok (probe-file local) "the running Lisp keeps its original copy")
+      (ok (quiet-p (sync dir :lisp "fakelisp/1.0" :locked t)) "reuse the target store")
+      (ok (quiet-p (sync dir :lisp :local :locked t)) "reuse the local store"))))
