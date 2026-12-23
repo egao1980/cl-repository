@@ -73,6 +73,11 @@ jobs:
         env:
           CL_REPO_HTTP_BACKEND: async
         run: |
+          # The Qlot checkout builds the libuv bindings from source.
+          if [[ ! -f /usr/include/uv.h ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libuv1-dev
+          fi
           qlot exec ros -e '(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (format *error-output* "~&UNHANDLED: ~A~%" c) (uiop:quit 1)))' \
             -e '(asdf:load-system "cl-oci-client")' \
             -e '(cl-oci-client/http:ensure-http-backend)' \

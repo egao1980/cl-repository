@@ -259,12 +259,13 @@
 
 (deftest installed-tests-can-resolve-their-shared-support
   "Keep the test support system in the cl-oci release without publishing the suites."
-  (let* ((spec (auto-package-spec "cl-oci"))
-         (names (filter-publish-provides
-                 "cl-oci" (cl-repository-packager/build-matrix:package-spec-provides spec))))
-    (ok (equal "cl-oci" (first names)))
-    (ok (member "cl-repository-test-support" names :test #'string=))
-    (ok (notany #'test-system-name-p names))))
+  (with-asdf-state ()
+    (let* ((spec (auto-package-spec "cl-oci"))
+           (names (filter-publish-provides
+                   "cl-oci" (cl-repository-packager/build-matrix:package-spec-provides spec))))
+      (ok (equal "cl-oci" (first names)))
+      (ok (member "cl-repository-test-support" names :test #'string=))
+      (ok (notany #'test-system-name-p names)))))
 
 (deftest auto-package-spec-puts-system-first-among-siblings
   (let ((dir (uiop:ensure-directory-pathname
