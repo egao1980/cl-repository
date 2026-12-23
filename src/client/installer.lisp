@@ -81,29 +81,25 @@
                        (merge-pathnames ".local/share/" (user-homedir-pathname)))))
 
 (defun install-platform ()
-  "Return the platform to install for and whether it needs its own store."
-  (multiple-value-bind (os arch implementation) (detect-local-platform)
-    (let* ((features (and *install-target* (target-features *install-target*)))
-           (target-os (or (features-os features) os))
-           (target-arch (or (features-arch features) arch)))
-      (if (and *install-target* (or (not (equal target-os os)) (not (equal target-arch arch))))
-          (let ((family (target-family *install-target*)))
-            (unless (and (plusp (length family))
-                         (every (lambda (c) (or (alphanumericp c) (find c "-_"))) family))
-              (error "Invalid Lisp family ~s" family))
-            (values target-os target-arch family t))
-          (values os arch implementation nil)))))
+  "The requested Lisp determines both the store and the native manifest."
+  (unless *install-target*
+    (return-from install-platform (detect-local-platform)))
+  (let ((features (target-features *install-target*))
+        (family (target-family *install-target*)))
+    (unless (and (plusp (length family))
+                 (every (lambda (c) (or (alphanumericp c) (find c "-_"))) family))
+      (error "Invalid Lisp family ~s" family))
+    (multiple-value-bind (os arch) (detect-local-platform)
+      (values (or (features-os features) os) (or (features-arch features) arch) family))))
 
 (defun systems-root ()
-  ;; A foreign tree must be outside the default ASDF :tree. Keep its
-  ;; staging directories, aliases and digest cache separate too.
+  ;; Keep the target outside the default ASDF :tree, with its own staging
+  ;; directories, aliases and digest cache.
   (let ((root (or *systems-root* (default-systems-root))))
     (if *install-target*
-        (multiple-value-bind (os arch implementation foreign) (install-platform)
-          (if foreign
-              (merge-pathnames (format nil "targets/~a-~a-~a/systems/" os arch implementation)
-                               (uiop:pathname-parent-directory-pathname root))
-              root))
+        (multiple-value-bind (os arch implementation) (install-platform)
+          (merge-pathnames (format nil "targets/~a-~a-~a/systems/" os arch implementation)
+                           (uiop:pathname-parent-directory-pathname root)))
         root)))
 
 (defun safe-path-component-p (string)
