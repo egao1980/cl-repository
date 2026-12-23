@@ -142,10 +142,14 @@
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-encoding-zstd" :ref nil :branch nil :tag nil)
   :version "github-fe408482f48ddf8937693344828c9d85b50b27df"))
+("io-protocol" .
+ (:class qlot/source/github:source-github
+  :initargs (:repos "egao1980/io-protocol" :ref nil :branch nil :tag nil)
+  :version "github-c7933774fefb07d5adcc3555e3251cfd59c056fd"))
 ("http-backend-dexador" .
  (:class qlot/source/github:source-github
-  :initargs (:repos "egao1980/http-backend-dexador" :ref "15582a64080a9ee23f20bcf5f8aeca2782d24184" :branch nil :tag nil)
-  :version "github-15582a64080a9ee23f20bcf5f8aeca2782d24184"))
+  :initargs (:repos "egao1980/http-backend-dexador" :ref nil :branch nil :tag nil)
+  :version "github-fba476166212226354a0df68a81174ccca7c705a"))
 ("cl-stack-ssl" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cl-stack-ssl" :ref nil :branch nil :tag nil)

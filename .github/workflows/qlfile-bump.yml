@@ -36,7 +36,7 @@ jobs:
 
       - name: Update qlfile.lock
         run: |
-          command -v qlot >/dev/null || ros install qlot
+          source .github/actions/setup-roswell/qlot.sh
           # A fresh resolve: install with no lock takes every source's head and
           # writes a new lock. (qlot update fails with RMDIR "Not a directory"
           # on the quicklisp dist here; run 50850000162.)

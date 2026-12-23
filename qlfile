@@ -4,7 +4,7 @@ github egao1980/cl-stack-pathlib # dev-only
 # cl-stack-pathlib HEAD (CAS write locks, #51) depends on atomic-protocol
 github egao1980/atomic-protocol # dev-only
 ql babel
-# dexador: the egao1980 fork, 0.9.16.2; http-backend-dexador 0.2.7 requires it
+# http-backend-dexador 0.3.4 requires the egao1980 fork of dexador (0.9.16.8).
 github egao1980/dexador
 ql quri
 # salza2 2.1. Qlot locks the release date as the dist date, but
@@ -48,9 +48,9 @@ github egao1980/cl-stack-brotli
 github egao1980/http-encoding-brotli
 github egao1980/cl-stack-zstd
 github egao1980/http-encoding-zstd
-# 0.2.11: qlot cannot read 0.3.0's (:feature … (:version …)) dependency, so it
-# installs none of dexador's dependencies (fast-http, …; #467)
-github egao1980/http-backend-dexador :ref 15582a64080a9ee23f20bcf5f8aeca2782d24184
+# io-socket provides the timeout watchdog for http-backend-dexador.
+github egao1980/io-protocol
+github egao1980/http-backend-dexador
 github egao1980/cl-stack-ssl
 # cl-stack async HTTP: the client's default backend (http-backend-async on
 # event-backend-libuv). setup-client seeds these and pulls the libuv overlay.

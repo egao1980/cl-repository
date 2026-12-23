@@ -63,8 +63,14 @@ jobs:
 
       - name: Install dependencies
         run: |
-          command -v qlot >/dev/null || ros install qlot
+          source .github/actions/setup-roswell/qlot.sh
           qlot install
+
+      - name: Load the versioned Dexador backend from Qlot (#473)
+        if: matrix.system == 'cl-oci-client'
+        run: |
+          qlot exec ros -e '(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (format *error-output* "~&UNHANDLED: ~A~%" c) (uiop:quit 1)))' \
+            -e '(asdf:load-system "http-backend-dexador" :version "0.3.0")' -q
 
       # A normal request silently falls back to Dexador on a missing
       # dependency. Check the default backend in the same Qlot tree (#447).
@@ -109,7 +115,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          command -v qlot >/dev/null || ros install qlot
+          source .github/actions/setup-roswell/qlot.sh
           qlot install
 
       - name: Run integration tests
@@ -133,7 +139,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          command -v qlot >/dev/null || ros install qlot
+          source .github/actions/setup-roswell/qlot.sh
           qlot install
 
       - name: Install OCICL
