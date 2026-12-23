@@ -49,6 +49,8 @@ The client is an ordinary OCI image, so `oras` can fetch it without `install.sh`
 
 **The image.** `ghcr.io/egao1980/cl-repository/cl-repository-client` is public: pulls need no login. Each release is a tag named after its version. `latest` is a small anchor that holds no files; its `org.opencontainers.image.version` annotation names the newest release. A release is an image index with one manifest, for every platform, and one layer, `cl-oci-<version>.tar.gz`. The layer unpacks to `cl-oci-<version>/`: the `.asd` files of `cl-oci`, `cl-oci-client`, `cl-repository-client`, `cl-repository-packager` and `cl-repository-ql-exporter`, their source, the `roswell/` launcher and a `qlfile` that lists the client's dependencies. The dependencies (about 50 packages) are not in the image. They are separate packages in `ghcr.io/egao1980/cl-systems`.
 
+`client-dependencies.txt` records the ASDF dependency versions used at publication. If several releases are installed side by side, the launcher and the client prefer the recorded version when present. Otherwise they use the newest available release. This preference applies only within the client tree.
+
 ```sh
 IMAGE=ghcr.io/egao1980/cl-repository/cl-repository-client
 oras repo tags $IMAGE                                                  # every release, and latest

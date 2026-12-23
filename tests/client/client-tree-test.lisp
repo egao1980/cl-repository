@@ -145,6 +145,35 @@
                 "a project checkout still shadows the client tree"))
         (uiop:delete-directory-tree project :validate t :if-does-not-exist :ignore)))))
 
+(deftest issue-214-published-client-prefers-its-dependencies
+  (with-client-tree (dest)
+    (with-fixture (put cl-repository-test-support/fixtures:environment)
+      (let* ((client (merge-pathnames "cl-oci-0.34.26/" dest))
+             (snapshot (merge-pathnames "client-dependencies.txt" client))
+             (name "dep-214")
+             (tested (merge-pathnames "dep-214-1.1/" dest))
+             (later (merge-pathnames "dep-214-1.2/" dest))
+             (asd (merge-pathnames "dep-214.asd" tested)))
+        (%write-asd client "cl-oci" "0.34.26")
+        (%write-asd (merge-pathnames "dep-214-1.0/" dest) name "1.0")
+        (%write-asd tested name "1.1")
+        (%write-asd later name "1.2")
+        (funcall put "CL_REPOSITORY_CLIENT_DIR" (uiop:native-namestring client))
+        (%registry client dest)
+        (flet ((record (version)
+                 (with-open-file (out snapshot :direction :output :if-exists :supersede)
+                   (format out "~A ~A~%" name version))))
+          (record "1.1")
+          (let ((copies (install-client-tree-search dest :keep (list client))))
+            (ok (equal (%true asd) (%true (cdr (assoc name copies :test #'equal))))))
+          (refresh-own-copies (merge-pathnames "no-systems/" dest) nil dest)
+          (ok (equal (%true asd) (%true (registry-search name))))
+          (record "1.10")
+          (let ((copies (client-tree-copies dest :keep (list client))))
+            (ok (equal (%true (merge-pathnames "dep-214.asd" later))
+                       (%true (cdr (assoc name copies :test #'equal))))
+                "an absent version falls back to the newest present")))))))
+
 (deftest issue-233-own-copies-do-not-redirect-a-pinned-primary
   "REFRESH-OWN-COPIES put OWN-COPY-SEARCH in front of PINNED-SYSTEM-SEARCH:
    a pinned primary that *OWN-COPIES* mapped elsewhere resolved to that file."

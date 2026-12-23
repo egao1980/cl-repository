@@ -49,6 +49,8 @@ Quicklisp отлично подходит для старта с библиот�
 
 **Образ.** `ghcr.io/egao1980/cl-repository/cl-repository-client` — публичный пакет, для pull вход не нужен. У каждого релиза есть тег с номером версии. `latest` — маленький якорь без файлов; его аннотация `org.opencontainers.image.version` называет новейший релиз. Релиз — это image index с одним манифестом для всех платформ и одним слоем, `cl-oci-<version>.tar.gz`. Слой распаковывается в `cl-oci-<version>/`: там `.asd` и исходники `cl-oci`, `cl-oci-client`, `cl-repository-client`, `cl-repository-packager` и `cl-repository-ql-exporter`, лаунчер в `roswell/` и `qlfile` со списком зависимостей клиента. Самих зависимостей (около 50 пакетов) в образе нет. Это отдельные пакеты в `ghcr.io/egao1980/cl-systems`.
 
+В `client-dependencies.txt` записываются версии зависимостей ASDF на момент публикации. Если рядом установлено несколько версий, лаунчер и клиент выбирают указанную версию, а при её отсутствии — самую новую из доступных. Это правило действует только в дереве клиента.
+
 ```sh
 IMAGE=ghcr.io/egao1980/cl-repository/cl-repository-client
 oras repo tags $IMAGE                                                  # все релизы и latest

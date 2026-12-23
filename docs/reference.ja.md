@@ -49,6 +49,8 @@ qlot を使っている場合、`cl-repo` も「プロジェクト単位で依�
 
 **イメージ。** `ghcr.io/egao1980/cl-repository/cl-repository-client` は公開パッケージで、pull にログインは要らない。リリースごとにバージョン名のタグがある。`latest` はファイルを持たない小さなアンカーで、`org.opencontainers.image.version` アノテーションが最新のリリースを指す。リリースは image index で、全プラットフォーム共通のマニフェストが 1 つ、レイヤーが 1 つ（`cl-oci-<version>.tar.gz`）。レイヤーを展開すると `cl-oci-<version>/` になり、`cl-oci`、`cl-oci-client`、`cl-repository-client`、`cl-repository-packager`、`cl-repository-ql-exporter` の `.asd` とソース、`roswell/` のランチャー、クライアントの依存を並べた `qlfile` が入っている。依存（約 50 パッケージ）はイメージに入っていない。`ghcr.io/egao1980/cl-systems` の別パッケージである。
 
+`client-dependencies.txt` には公開時の ASDF 依存パッケージのバージョンを記録します。複数のリリースが共存する場合、ランチャーとクライアントは記録されたバージョンを優先し、見つからなければ利用可能な最新版を選びます。この規則はクライアントツリー内だけで適用されます。
+
 ```sh
 IMAGE=ghcr.io/egao1980/cl-repository/cl-repository-client
 oras repo tags $IMAGE                                                  # すべてのリリースと latest
