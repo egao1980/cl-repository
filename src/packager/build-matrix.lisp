@@ -16,6 +16,8 @@
   (:import-from :cl-repository-packager/manifest-builder
                 #:build-config-blob #:build-manifest-for-layers #:build-image-index
                 #:built-manifest #:built-manifest-descriptor)
+  (:import-from :cl-oci/image-index)
+  (:import-from :cl-oci/descriptor)
   (:export #:package-spec
            #:define-package-spec
            #:package-spec-name
@@ -28,6 +30,7 @@
            #:package-spec-provides
            #:package-spec-overlays
            #:overlay-spec
+           #:overlay-key
            #:overlay-spec-os
            #:overlay-spec-arch
            #:overlay-spec-os-version
@@ -352,79 +355,85 @@
                   :build-requires ',(getf args :build-requires)
                   :overlays (mapcar #'parse-overlay-spec ',(getf args :overlays))))
 
-(defun build-package (spec)
-  "Build a complete OCI package from SPEC. Returns a BUILD-RESULT."
+(defun build-package (spec &key (overlays (package-spec-overlays spec)) existing-index source-layer)
+  "Build a package, or extend EXISTING-INDEX with OVERLAYS using the
+   published SOURCE-LAYER. Only new blobs and manifests need uploading."
+  (when (and existing-index (null source-layer))
+    (error "Extending a release requires its published source layer."))
   (let ((all-blobs nil)
         (all-manifests nil)
-        (manifest-descriptors nil)
-        (ann (make-annotations spec)))
+        (manifest-descriptors (when existing-index
+                                (reverse (cl-oci/image-index:image-index-manifests existing-index))))
+        (ann (if existing-index (cl-oci/image-index:image-index-annotations existing-index)
+                 (make-annotations spec))))
     ;; 1. Build source layer (with OCICL-compatible root directory prefix)
     (let* ((tar-prefix (format nil "~a-~a/"
                                (package-spec-name spec)
                                (or (package-spec-version spec) "latest")))
-           (source-layer (build-layer-from-directory
-                          (package-spec-source-dir spec) +role-source+
-                          :tar-prefix tar-prefix)))
-      (setf (layer-result-title source-layer)
-            (format nil "~a-~a.tar.gz"
-                    (package-spec-name spec)
-                    (or (package-spec-version spec) "latest")))
-      (push (cons (layer-result-digest source-layer) (layer-result-data source-layer)) all-blobs)
-      ;; 2. Build universal config + manifest
-      (multiple-value-bind (cfg-octets cfg-digest cfg-size)
-          (build-config-blob (package-spec-name spec)
-                             :version (package-spec-version spec)
-                             :depends-on (package-spec-depends-on spec)
-                             :provides (package-spec-provides spec)
-                             :layers (list source-layer)
-                             :cffi-libraries (package-spec-cffi-libraries spec)
-                             :grovel-systems (package-spec-grovel-systems spec)
-                             :build-requires (package-spec-build-requires spec))
-        (push (cons cfg-digest cfg-octets) all-blobs)
-        (let ((bm (build-manifest-for-layers cfg-octets cfg-digest cfg-size
-                                             (list source-layer)
-                                             :annotations ann)))
-          (push bm all-manifests)
-          (push (built-manifest-descriptor bm) manifest-descriptors)))
+           (source-layer (or source-layer (build-layer-from-directory
+                                           (package-spec-source-dir spec) +role-source+
+                                           :tar-prefix tar-prefix))))
+      (unless existing-index
+        (setf (layer-result-title source-layer)
+              (format nil "~a-~a.tar.gz"
+                      (package-spec-name spec)
+                      (or (package-spec-version spec) "latest")))
+        (push (cons (layer-result-digest source-layer) (layer-result-data source-layer)) all-blobs)
+        ;; 2. Build universal config + manifest
+        (multiple-value-bind (cfg-octets cfg-digest cfg-size)
+            (build-config-blob (package-spec-name spec)
+                               :version (package-spec-version spec)
+                               :depends-on (package-spec-depends-on spec)
+                               :provides (package-spec-provides spec)
+                               :layers (list source-layer)
+                               :cffi-libraries (package-spec-cffi-libraries spec)
+                               :grovel-systems (package-spec-grovel-systems spec)
+                               :build-requires (package-spec-build-requires spec))
+          (push (cons cfg-digest cfg-octets) all-blobs)
+          (let ((bm (build-manifest-for-layers cfg-octets cfg-digest cfg-size
+                                               (list source-layer)
+                                               :annotations ann)))
+            (push bm all-manifests)
+            (push (built-manifest-descriptor bm) manifest-descriptors))))
       ;; 3. Build overlay manifests for each platform
       ;; Each overlay includes the source layer so that standard OCI clients
       ;; (oras pull --platform linux/amd64) get a complete, self-contained artifact.
       ;; The source blob is content-addressable -- the registry stores it once.
-      (dolist (overlay (package-spec-overlays spec))
+      (dolist (overlay overlays)
         (let ((ready (remove nil
                              (mapcar (lambda (layer)
                                        (materialize-overlay-layer
                                         layer :source-dir (package-spec-source-dir spec)))
                                      (effective-overlay-layers overlay)))))
           (when ready
-          (let ((overlay-layers nil)
-                (plat (overlay-platform overlay)))
-          ;; Source layer first (same blob as universal, deduped by registry)
-          (push source-layer overlay-layers)
-          ;; Overlay layers from unified spec (including legacy native-path fallback)
-          (dolist (overlay-layer ready)
-            (let ((layer (build-layer-from-overlay-layer
-                          overlay-layer tar-prefix
-                          :source-dir (package-spec-source-dir spec))))
-              (push layer overlay-layers)
-              (push (cons (layer-result-digest layer) (layer-result-data layer)) all-blobs)))
-          ;; Build overlay config + manifest
-          (setf overlay-layers (nreverse overlay-layers))
-          (multiple-value-bind (cfg-octets cfg-digest cfg-size)
-              (build-config-blob (package-spec-name spec)
-                                 :version (package-spec-version spec)
-                                 :depends-on (package-spec-depends-on spec)
-                                 :provides (package-spec-provides spec)
-                                 :layers overlay-layers
-                                 :cffi-libraries (package-spec-cffi-libraries spec))
-            (push (cons cfg-digest cfg-octets) all-blobs)
-            (let ((bm (build-manifest-for-layers cfg-octets cfg-digest cfg-size
-                                                 overlay-layers
-                                                 :annotations (make-overlay-annotations
-                                                               overlay overlay-layers)
-                                                 :platform plat)))
-              (push bm all-manifests)
-              (push (built-manifest-descriptor bm) manifest-descriptors)))))))
+            (let ((overlay-layers nil)
+                  (plat (overlay-platform overlay)))
+              ;; Source layer first (same blob as universal, deduped by registry)
+              (push source-layer overlay-layers)
+              ;; Overlay layers from unified spec (including legacy native-path fallback)
+              (dolist (overlay-layer ready)
+                (let ((layer (build-layer-from-overlay-layer
+                              overlay-layer tar-prefix
+                              :source-dir (package-spec-source-dir spec))))
+                  (push layer overlay-layers)
+                  (push (cons (layer-result-digest layer) (layer-result-data layer)) all-blobs)))
+              ;; Build overlay config + manifest
+              (setf overlay-layers (nreverse overlay-layers))
+              (multiple-value-bind (cfg-octets cfg-digest cfg-size)
+                  (build-config-blob (package-spec-name spec)
+                                     :version (package-spec-version spec)
+                                     :depends-on (package-spec-depends-on spec)
+                                     :provides (package-spec-provides spec)
+                                     :layers overlay-layers
+                                     :cffi-libraries (package-spec-cffi-libraries spec))
+                (push (cons cfg-digest cfg-octets) all-blobs)
+                (let ((bm (build-manifest-for-layers cfg-octets cfg-digest cfg-size
+                                                     overlay-layers
+                                                     :annotations (make-overlay-annotations
+                                                                   overlay overlay-layers)
+                                                     :platform plat)))
+                  (push bm all-manifests)
+                  (push (built-manifest-descriptor bm) manifest-descriptors)))))))
       ;; 4. Build Image Index
       (multiple-value-bind (idx-json idx-digest idx-size)
           (build-image-index (nreverse manifest-descriptors) :annotations ann)
@@ -470,3 +479,20 @@
           (make-instance 'overlay-result
                          :blobs (nreverse blobs)
                          :manifest bm))))))
+
+(defun overlay-key (overlay)
+  "The platform, implementation and flavour of a spec or published descriptor.
+   The generated default name follows MAKE-OVERLAY-ANNOTATIONS."
+  (multiple-value-bind (platform annotations)
+      (etypecase overlay
+        (overlay-spec
+         (values (overlay-platform overlay) (make-overlay-annotations overlay nil)))
+        (cl-oci/descriptor:descriptor
+         (values (cl-oci/descriptor:descriptor-platform overlay)
+                 (cl-oci/descriptor:descriptor-annotations overlay))))
+    (list (when platform (cl-oci/platform:platform-os platform))
+          (when platform (cl-oci/platform:platform-architecture platform))
+          (when platform (cl-oci/platform:platform-os-version platform))
+          (when platform (cl-oci/platform:platform-variant platform))
+          (when annotations (gethash +cl-implementation+ annotations))
+          (when annotations (gethash +cl-overlay-name+ annotations)))))

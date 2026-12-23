@@ -86,6 +86,11 @@ on:
         required: false
         type: string
         default: "latest"
+      force:
+        description: Replace the entire version even when already published
+        required: false
+        type: boolean
+        default: false
       skip-catalog:
         description: Skip shared namespace catalog write
         required: false
@@ -315,6 +320,7 @@ jobs:
           PKG_PROVIDES: ${{ inputs.provides }}
           PKG_CFFI_LIBS: ${{ inputs.cffi-libraries }}
           SKIP_CATALOG: ${{ inputs.skip-catalog }}
+          FORCE_PUBLISH: ${{ inputs.force }}
           PACKAGER_VERSION: ${{ inputs.packager-tag }}
         run: |
           REGISTRY="${{ inputs.registry }}"

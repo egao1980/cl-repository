@@ -99,6 +99,7 @@ cl-repo install cffi:0.24.1          # 名前とバージョンでパッケー�
 cl-repo publish                      # ソースと、ファイルがそろった overlay をすべて
 cl-repo add-overlay --os linux --arch amd64   # overlay を .asd に記録（ファイルを編集するだけ）
 cl-repo publish --overlay            # このマシンに合う overlay
+cl-repo publish --force              # 公開済みバージョンのソースと overlay を置き換える
 ```
 
 ビルドしたライブラリは `lib/<key>/`、grovel 出力は `grovel/<key>/` に置きます。`cl-repo grovel` は sync してシステムをロードし、grovel overlay を書きます。既定以外の registry へは `--registry` / `--namespace` で同じように公開できます。詳細: [docs/reference.ja.md](docs/reference.ja.md#公開)。

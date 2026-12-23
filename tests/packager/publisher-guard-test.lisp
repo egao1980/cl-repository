@@ -207,3 +207,59 @@
    (lambda (reg backend)
      (publish reg "cl+ssl" "1.0.0" "cl+ssl")
      (ok (equal "cl-plus-ssl" (stored-alias backend "ns/cl-plus-ssl"))))))
+
+(deftest issue-429-repeat-publish-preserves-existing-platforms
+  (rove-fixtures:with-fixture (dir cl-repository-test-support/fixtures:scratch-directory)
+    (let* ((file (merge-pathnames "native.bin" dir))
+           (spec (spec "demo" "1.0")))
+      (setf (cl-repository-packager/build-matrix:package-spec-source-dir spec) dir)
+      (with-open-file (out file :direction :output)
+        (write-line "original" out))
+      (call-with-registry
+       (lambda (reg backend)
+         (labels ((overlay (arch &optional name lisp)
+                    (make-instance 'cl-repository-packager/build-matrix:overlay-spec
+                                   :os "linux" :arch arch :name name :lisp lisp
+                                   :native-paths (list (namestring file))))
+                  (send (overlays &optional force)
+                    (setf (cl-repository-packager/build-matrix:package-spec-overlays spec) overlays
+                          (scripted-requests backend) nil)
+                    (publish-package reg "ns" "1.0" nil spec :skip-catalog t :skip-existing (not force)))
+                  (writes ()
+                    (count :put (scripted-requests backend) :key #'first))
+                  (digests ()
+                    (mapcar (lambda (d) (cl-oci/digest:format-digest (cl-oci/descriptor:descriptor-digest d)))
+                            (cl-oci/image-index:image-index-manifests
+                             (cl-oci-client/pull:pull-manifest reg "ns/demo" "1.0")))))
+           (let* ((base (list (overlay "amd64")))
+                  (all (append base (list (overlay "arm64") (overlay "amd64" "gpu")
+                                          (overlay "amd64" nil "ecl"))))
+                  (first (send base))
+                  (old (digests)))
+             (ok (= 2 (length old)))
+             (with-open-file (out file :direction :output :if-exists :supersede)
+               (write-line "rebuilt" out))
+             (ok (equal first (send base)))
+             (ok (zerop (writes)) "repeating a native publish does not PUT")
+             (ok (equal first (send nil)))
+             (ok (zerop (writes)) "source-only CLI publish keeps existing releases")
+             (send all)
+             (ok (= 5 (length (digests))))
+             (ok (equal old (subseq (digests) 0 2)) "keep original source and platform")
+             (send all)
+             (ok (zerop (writes)))
+             (let ((single (cl-repository-packager/build-matrix:build-overlay
+                            "demo" (first base) :version "1.0")))
+               (cl-repository-packager/publisher:publish-overlay
+                reg "ns" "demo" "1.0" single :skip-existing t)
+               (ok (zerop (writes)) "repeating --overlay skips the upload")
+               (cl-repository-packager/publisher:publish-overlay reg "ns" "demo" "1.0" single)
+               (ok (= 5 (length (digests))) "a forced overlay replaces its previous descriptor"))
+             (let ((generic (cl-repository-packager/build-matrix:build-overlay
+                             "demo" (make-instance 'cl-repository-packager/build-matrix:overlay-spec
+                                                   :native-paths (list (namestring file)))
+                             :version "1.0")))
+               (cl-repository-packager/publisher:publish-overlay reg "ns" "demo" "1.0" generic)
+               (ok (equal (first old) (first (digests))) "an unqualified overlay cannot replace the universal manifest"))
+             (send all t)
+             (ok (plusp (writes)) "force rebuilds the release"))))))))

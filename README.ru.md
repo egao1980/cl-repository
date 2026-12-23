@@ -99,6 +99,7 @@ cl-repo install cffi:0.24.1          # поставить пакет по име
 cl-repo publish                      # исходники и каждый overlay, чьи файлы есть
 cl-repo add-overlay --os linux --arch amd64   # записать overlay в .asd (только правит файл)
 cl-repo publish --overlay            # overlay, подходящий этой машине
+cl-repo publish --force              # заменить опубликованную версию вместе с исходниками и overlay
 ```
 
 Собранные библиотеки кладите в `lib/<key>/`, результат grovel — в `grovel/<key>/`. `cl-repo grovel` делает sync, загружает систему и пишет grovel-overlay. С `--registry` / `--namespace` публикация в другой реестр идёт так же. Подробности: [docs/reference.ru.md](docs/reference.ru.md#публикация).
