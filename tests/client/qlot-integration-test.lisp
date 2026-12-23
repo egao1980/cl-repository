@@ -10,6 +10,9 @@
 (in-package :cl-repository-client/tests/qlot-integration-test)
 
 (deftest parse-qlot-line-basic-cases
+  (ok (null (parse-qlot-line "QL :ALL :LATEST # default distribution")))
+  (ok (null (parse-qlot-line "ql :all")))
+  (ok (signals (parse-qlot-line "ql :all 2021-10-20")))
   (let ((ql (parse-qlot-line "ql alexandria")))
     (ok (eq (qlot-entry-kind ql) :ql))
     (ok (string= (qlot-entry-name ql) "alexandria"))
@@ -44,7 +47,7 @@
     (unwind-protect
          (progn
            (with-open-file (stream path :direction :output :if-exists :supersede)
-             (format stream "ql alexandria~%")
+             (format stream "ql :all :latest~%ql alexandria~%")
              (format stream "github fukamachi/sxql main~%"))
            (let ((entries (read-qlfile path)))
              (ok (= (length entries) 2)))
