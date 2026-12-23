@@ -49,6 +49,29 @@
       (walk root))
     (sort files #'string<)))
 
+(defun index-installed-asds (dir files)
+  "Reuse the manifest walk. ASDF stops at this per-version cache, including
+   in fresh images. Keep paths relative so staging can be renamed intact."
+  (let* ((name ".cl-source-registry.cache")
+         (cache (merge-pathnames name dir))
+         (excluded (list* ".qlot" ".cl-repository"
+                          asdf/source-registry:*default-source-registry-exclusions*))
+         (asds (loop for file in files
+                     when (uiop:string-suffix-p file ".asd")
+                       unless (intersection (pathname-directory (pathname file)) excluded :test #'equal)
+                         collect (uiop:unix-namestring (pathname file)))))
+    (cond
+      (asds
+       (with-atomic-output-file (s cache)
+         (with-standard-io-syntax
+             (write (cons :source-registry-cache asds) :stream s)
+           (terpri s)))
+       (adjoin name files :test #'string=))
+      ((member name files :test #'string=)
+       (uiop:delete-file-if-exists cache)
+       (remove name files :test #'string=))
+      (t files))))
+
 (defun record-file-manifest (install-dir)
   "Record SHA-256 digests of all files in INSTALL-DIR to a manifest file.
    Called after system extraction is complete. Temp files a failed or older
@@ -57,7 +80,7 @@
   (remove-stale-temp-files install-dir)
   (let* ((dir (uiop:ensure-directory-pathname install-dir))
          (manifest-path (merge-pathnames *manifest-filename* dir))
-         (files (collect-files dir))
+         (files (index-installed-asds dir (collect-files dir)))
          (entries (mapcar (lambda (rel)
                             (cons rel (hash-file (merge-pathnames rel dir))))
                           files)))
