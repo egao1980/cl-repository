@@ -67,7 +67,9 @@ main() {
     install_ccl_roswell "${native}"
     export PATH="${native}/bin:${PATH}"
   fi
-  printf 'ros: %s (%s)\n' "$(command -v ros)" "$(ros version 2>&1 | head -1)"
+  # Even "ros version" bootstraps a default SBCL in a new Roswell home.
+  # The next step removes the downloaded impls to select system SBCL.
+  printf 'ros: %s\n' "$(command -v ros)"
   printf 'sbcl: %s\n' "$(command -v sbcl)"
   if [[ -n "${GITHUB_PATH:-}" ]]; then
     # GITHUB_PATH prepends. The private prefix wins over both caches and brew.

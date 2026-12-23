@@ -68,7 +68,8 @@ mac_job() (
   }
   install_ccl_roswell() {
     mkdir -p "$1/bin"
-    cp "${work}/d/ros" "$1/bin/ros"
+    printf '#!/bin/sh\necho "$*" >> "$RUNNER_TEMP/ros-started"\n' > "$1/bin/ros"
+    chmod +x "$1/bin/ros"
   }
   main >/dev/null
   tail -1 "${GITHUB_PATH}"
@@ -77,6 +78,8 @@ check "hosted arm64 CCL selects native-capable ros ahead of the bottle" "${work}
   "$(mac_job github-hosted ARM64 ccl-bin/1.14 d)"
 check "hosted arm64 CCL cold install" "${work}/roswell-ccl/bin" \
   "$(mac_job github-hosted ARM64 ccl-bin/1.14 e)"
+check "no implicit sbcl-bin install before system SBCL setup" "no" \
+  "$(if [[ -f "${work}/ros-started" ]]; then echo yes; else echo no; fi)"
 check "shared Mac keeps its Roswell" /brew/bin "$(mac_job self-hosted ARM64 ccl-bin/1.14 d)"
 check "Intel CCL keeps the bottle" /brew/bin "$(mac_job github-hosted X64 ccl-bin/1.14 d)"
 check "SBCL-only jobs keep the bottle" /brew/bin "$(mac_job github-hosted ARM64 '' d)"
