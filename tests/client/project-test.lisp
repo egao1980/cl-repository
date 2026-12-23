@@ -2326,3 +2326,14 @@
   (ok (search "exit code 1)" (princ-to-string
                               (make-condition 'cl-repository-client/project:tests-failed
                                               :system "x" :exit-code 1)))))
+
+(deftest run-needs-a-program-before-its-options
+  "Report an empty launch prefix before syncing or executing a Lisp flag (#450)."
+  (let ((dir (%scratch-dir "450")))
+    (unwind-protect
+         (dolist (argv '(nil ("") ("--noinform" "--non-interactive")))
+           (let ((message (handler-case
+                              (cl-repository-client/project:cmd-run argv :directory dir)
+                            (error (e) (princ-to-string e)))))
+             (ok (search "run requires a command" message) message)))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
