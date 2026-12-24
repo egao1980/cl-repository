@@ -187,6 +187,11 @@ jobs:
         shell: bash
         run: bash tests/setup-client/prebuilt-test.sh
 
+      - name: native publish keeps the execute bit (#536)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash tests/ci/arrange-native-artifacts-test.sh
+
       - name: Transfer dependencies between two runner homes
         if: runner.os != 'Windows'
         run: python3 tests/setup-client/dep-cache-test.py
