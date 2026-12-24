@@ -134,17 +134,37 @@
 
 (defun installed-index-digest (dir)
   "The index digest the install directory DIR was installed from, or NIL when
-   DIR records none (installed by a client before 0.27.56)."
+   DIR records none (installed by a client before 0.27.56). Another process
+   may be replacing the file (a rename over it): a read that finds it gone
+   or locked is tried again a few times before the answer is NIL (#525)."
   (let ((file (merge-pathnames +installed-digest-file+ (uiop:ensure-directory-pathname dir))))
-    (when (probe-file file)
-      (let ((text (string-trim '(#\Space #\Tab #\Newline #\Return)
-                               (uiop:read-file-string file))))
-        (and (plusp (length text)) text)))))
+    (loop for attempt from 1
+          do (handler-case
+                 (return
+                  (with-open-file (in file :if-does-not-exist nil)
+                    (when in
+                      (let ((text (string-trim '(#\Space #\Tab #\Newline #\Return)
+                                               (or (read-line in nil) ""))))
+                        (and (plusp (length text)) text)))))
+               (file-error (e)
+                 (when (>= attempt 5)
+                   (error e))
+                 (sleep 0.1))))))
 
 (defun record-installed-index-digest (dir digest)
-  (with-atomic-output-file
-      (out (merge-pathnames +installed-digest-file+ (uiop:ensure-directory-pathname dir)))
-    (write-string digest out)))
+  "Record DIGEST in DIR's +INSTALLED-DIGEST-FILE+. A DIR that records it
+   already is left alone, and a write that fails while another process
+   records the same digest counts as done: two installs of one package into
+   the shared store write the same file at once, and on Windows one of them
+   failed with the file missing (#525)."
+  (unless (equal digest (installed-index-digest dir))
+    (handler-case
+        (with-atomic-output-file
+            (out (merge-pathnames +installed-digest-file+ (uiop:ensure-directory-pathname dir)))
+          (write-string digest out))
+      (file-error (e)
+        (unless (equal digest (installed-index-digest dir))
+          (error e))))))
 
 ;;; #283: a tree that is not the image of its tag any more is installed
 ;;; again beside the old one and swapped in. Emptying it in place (#226)

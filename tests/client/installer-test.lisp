@@ -454,6 +454,38 @@
                        :test #'string=))
           "verify does not count it as a file of the system"))))
 
+#-windows
+(deftest issue-525-a-digest-another-install-recorded-is-not-written-again
+  "#525: two installs of one package into the shared store both recorded
+   its digest at the end, and one failed on the other's file. A tree that
+   records the digest already is left alone: here its directory is read-only,
+   and recording the same digest still succeeds; another digest is written."
+  (with-temp-systems-root (root)
+    (let* ((dir (system-install-path "dissect" "1.0.0"))
+           (file (merge-pathnames ".cl-repo-digest" dir)))
+      (ensure-directories-exist dir)
+      (cl-repository-client/installer::record-installed-index-digest dir "sha256:one")
+      (let ((date (file-write-date file)))
+        (unwind-protect
+             (progn
+               (uiop:run-program (list "chmod" "555" (uiop:native-namestring dir)))
+               (ok (null (handler-case
+                             (progn (cl-repository-client/installer::record-installed-index-digest
+                                     dir "sha256:one")
+                               nil)
+                           (error (e) (princ-to-string e))))
+                   "the same digest: nothing to write")
+               (ok (= date (file-write-date file)) "the file is untouched")
+               (ok (handler-case
+                       (progn (cl-repository-client/installer::record-installed-index-digest
+                               dir "sha256:two")
+                         nil)
+                     (file-error () t))
+                   "another digest is written (and fails here, read-only)"))
+          (uiop:run-program (list "chmod" "755" (uiop:native-namestring dir))))
+        (cl-repository-client/installer::record-installed-index-digest dir "sha256:two")
+        (ok (equal "sha256:two" (cl-repository-client/installer:installed-index-digest dir)))))))
+
 (defun %install-into (name version digest files &key fail)
   "CALL-WITH-INSTALL-DIRECTORY writing FILES (names) as the extraction
    would; FAIL signals before it returns. → the directory written to."
