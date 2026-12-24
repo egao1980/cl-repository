@@ -15,6 +15,29 @@ ROOT="${1:-.}"
 ART="${2:-native-artifacts}"
 PLATFORMS_FILE="${3:-/tmp/platforms.txt}"
 
+# actions/upload-artifact and download-artifact drop file modes, and the
+# packager keeps the mode it finds: a helper executable beside a library
+# (cl-stack-webview-helper) was published without its execute bit
+# (cl-repository#536). Every ELF or Mach-O file and every #! script gets
+# +x again; libraries are 755 as their build leaves them anyway.
+executable_file_p() {
+  local magic
+  magic=$(od -An -N4 -tx1 "$1" 2>/dev/null | tr -d ' \n')
+  case "$magic" in
+    7f454c46|feedface|feedfacf|cefaedfe|cffaedfe|cafebabe|2321*) return 0 ;;
+  esac
+  return 1
+}
+
+restore_modes() {
+  local f
+  while IFS= read -r -d '' f; do
+    if executable_file_p "$f"; then
+      chmod +x "$f"
+    fi
+  done < <(find "$1" -type f -print0)
+}
+
 cd "$ROOT"
 : > "$PLATFORMS_FILE"
 mkdir -p lib
@@ -42,6 +65,9 @@ for dir in "$ART"/native-*; do
     mkdir -p "$gdest"
     cp -a "$dir/grovel"/. "$gdest/"
   fi
+
+  restore_modes "$target"
+  [ ! -d "grovel/${os}-${arch}" ] || restore_modes "grovel/${os}-${arch}"
 
   if [ -z "$(find "$target" \( -type f -o -type l \) -print -quit 2>/dev/null)" ]; then
     echo "error: no native files under ${target} (from ${dir})" >&2

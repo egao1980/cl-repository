@@ -187,6 +187,11 @@ jobs:
         shell: bash
         run: bash tests/setup-client/prebuilt-test.sh
 
+      - name: native publish keeps the execute bit (#536)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash tests/ci/arrange-native-artifacts-test.sh
+
       - name: Transfer dependencies between two runner homes
         if: runner.os != 'Windows'
         run: python3 tests/setup-client/dep-cache-test.py
@@ -249,14 +254,14 @@ jobs:
             # SBCL on a self-hosted Mac, #533) compiles once into its own
             # _fasl/<key>/. A shipped key that compiles is the failure.
             if [[ "$(fasl_keys)" == "${shipped}" ]]; then
-              grep "; compiling file" "${log}" | head -20
+              grep -m 20 "; compiling file" "${log}"
               echo "::error::the prebuilt client compiled (shipped fasls: ${shipped})"
               exit 1
             fi
             echo "::notice::this Lisp has no prebuilt fasls (shipped: ${shipped}); compiled once into _fasl/"
             load_client "${log}.2"
             if grep -q "; compiling file" "${log}.2"; then
-              grep "; compiling file" "${log}.2" | head -20
+              grep -m 20 "; compiling file" "${log}.2"
               echo "::error::the prebuilt client compiled again on a second load"
               exit 1
             fi

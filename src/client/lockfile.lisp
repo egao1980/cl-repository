@@ -43,34 +43,31 @@
 (defun lockfile-path (&optional (directory (uiop:getcwd)))
   (merge-pathnames "cl-repo.lock" directory))
 
+(defparameter *entry-fields*
+  '((:system lockfile-entry-system :always)
+    (:version lockfile-entry-version :always)
+    (:index-digest lockfile-entry-index-digest :always)
+    (:registry lockfile-entry-registry :always)
+    (:source-digest lockfile-entry-source-digest)
+    (:overlay-digest lockfile-entry-overlay-digest)
+    (:overlay-digests lockfile-entry-overlay-digests)
+    (:client-tree lockfile-entry-client-tree :flag)
+    (:lisps lockfile-entry-lisps))
+  "A lock entry's plist key (also its initarg), reader and how it is
+   written, in file order: :ALWAYS, :FLAG (T when true), else only when
+   set. A new slot is one line here.")
+
 (defun entry-to-plist (entry)
-  (let ((plist (list :system (lockfile-entry-system entry)
-                     :version (lockfile-entry-version entry)
-                     :index-digest (lockfile-entry-index-digest entry)
-                     :registry (lockfile-entry-registry entry))))
-    (when (lockfile-entry-source-digest entry)
-      (setf plist (append plist (list :source-digest (lockfile-entry-source-digest entry)))))
-    (when (lockfile-entry-overlay-digest entry)
-      (setf plist (append plist (list :overlay-digest (lockfile-entry-overlay-digest entry)))))
-    (when (lockfile-entry-overlay-digests entry)
-      (setf plist (append plist (list :overlay-digests (lockfile-entry-overlay-digests entry)))))
-    (when (lockfile-entry-client-tree entry)
-      (setf plist (append plist (list :client-tree t))))
-    (when (lockfile-entry-lisps entry)
-      (setf plist (append plist (list :lisps (lockfile-entry-lisps entry)))))
-    plist))
+  (loop for (key reader how) in *entry-fields*
+        for value = (funcall reader entry)
+        when (or (eq how :always) value)
+          append (list key (if (eq how :flag) t value))))
 
 (defun plist-to-entry (plist)
-  (make-instance 'lockfile-entry
-                 :system (getf plist :system)
-                 :version (getf plist :version)
-                 :index-digest (getf plist :index-digest)
-                 :source-digest (getf plist :source-digest)
-                 :overlay-digest (getf plist :overlay-digest)
-                 :overlay-digests (getf plist :overlay-digests)
-                 :registry (getf plist :registry)
-                 :client-tree (and (getf plist :client-tree) t)
-                 :lisps (getf plist :lisps)))
+  (apply #'make-instance 'lockfile-entry
+         (loop for (key nil how) in *entry-fields*
+               for value = (getf plist key)
+               append (list key (if (eq how :flag) (and value t) value)))))
 
 (defun read-lockfile (&optional (path (lockfile-path)))
   "Read a lockfile, returning a list of LOCKFILE-ENTRY objects."

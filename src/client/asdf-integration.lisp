@@ -103,16 +103,27 @@
          (probe-file (merge-pathnames "roswell/fasl-lock.lisp"
                                       (asdf:system-source-directory system))))))
 
-(defun fasl-lock-form ()
+(defun fasl-lock-form (&optional own-directories)
   "A form, readable before ASDF is loaded and run once it is, that loads
    roswell/fasl-lock.lisp into the image: its compiles and loads of the shared
    fasl root then hold a lock per fasl, so parallel cl-repo images do not
-   delete each other's fasls mid-load (#162). NIL when this client has no
-   such file."
+   delete each other's fasls mid-load (#162). With OWN-DIRECTORIES (the
+   project's), every other file the image has loaded is settled: what other
+   images do to its fasl or dependency record no longer compiles it again
+   (#531). NIL when this client has no such file."
   (let ((file (fasl-lock-source)))
     (when file
-      `(unless (find-package "CL-REPO-FASL-LOCK")
-         (load ,(namestring file) :verbose nil :print nil)))))
+      `(progn
+         (unless (find-package "CL-REPO-FASL-LOCK")
+           (load ,(namestring file) :verbose nil :print nil))
+         ,@(when own-directories
+             `((setf (symbol-value (find-symbol "*OWN-DIRECTORIES*" "CL-REPO-FASL-LOCK"))
+                     ',(mapcar (lambda (dir)
+                                 ;; absolute and resolved, as ASDF names the files it loads
+                                 (let ((dir (uiop:ensure-directory-pathname
+                                             (merge-pathnames dir (uiop:getcwd)))))
+                                   (namestring (or (probe-file dir) dir))))
+                               own-directories))))))))
 
 (defun abcl-jna-source ()
   "roswell/abcl-jna.lisp of the cl-repository-client this image runs, or NIL."

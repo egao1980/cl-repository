@@ -48,7 +48,7 @@
                 #:load-merged-config #:config-value)
   (:import-from :cl-repository-client/source-policy
                 #:*source-policy* #:*source-rules* #:*default-source*
-                #:apply-source-config #:call-with-policy-overrides
+                #:apply-source-config #:with-policy-overrides
                 #:source-for #:ql-allowed-p #:oci-allowed-p #:system-denied-p)
   (:import-from :cl-oci/system-names #:oci-package-name #:asdf-primary-system-name)
   (:import-from :babel #:octets-to-string)
@@ -362,69 +362,70 @@
    ASDF source registry for a fresh image. It never loads the installed systems."
   (ecase for-image ((:current :fresh)))
   (ensure-config-loaded config-path)
-  (call-with-policy-overrides
-   sources deny allow default-source
-   (lambda ()
-     (let* ((*quiet* (or *quiet* silent))
-            ;; one registry cache for every resolution of this install
-            (*resolution-cache* (or *resolution-cache* (make-resolution-cache)))
-            (*pull-cache* (or *pull-cache* (make-hash-table :test 'equal)))
-            (system-list (mapcar (lambda (s) (string-downcase (string s)))
-                                 (if (listp systems) systems (list systems)))))
-       (when (eq for-image :fresh)
-         (return-from ensure-systems
-           (values system-list (fresh-image-registry system-list version minimum with))))
-       (ensure-snapshot)
-       (load-digest-cache)
-       (let ((plan (compute-install-plan system-list :version version :force force
-                                                     :with with :minimum minimum)))
-         (dolist (entry plan)
-           (let* ((name (car entry))
-                  ;; MINIMUM is what SYSTEMS were asked for at. The rest of
-                  ;; the plan is installed at the version resolved: an
-                  ;; installed compression-protocol 0.3.0 is not "new
-                  ;; enough" for a plan that upgrades it to 0.4.0 because
-                  ;; it is above http-encoding-snappy's minimum 0.1.1 (#149).
-                  (minimum (and (member name system-list
-                                        :key #'asdf-primary-system-name :test #'string=)
-                                minimum))
-                  (ver (if minimum nil (cdr entry))))
-             (when (and minimum (not force) (system-already-installed-p name)
-                        (installed-new-enough-p name nil minimum))
-               ;; installed and new enough, but maybe not what the registry
-               ;; resolves (an older locked copy): prefer it
-               (prefer-installed-version name (installed-system-version name)))
-             (cond
-               ((system-denied-p name))
-               ((and (not force)
-                     (system-already-installed-p name)
-                     (installed-new-enough-p name (or ver version) minimum))
-                ;; installed, maybe by another process since this image
-                ;; scanned the store: then only a full scan finds it
-                ;; A client copy is findable too, but it can be older
-                ;; than the version the other process just installed (#434).
-                (unless (installed-package (registry-search (asdf-primary-system-name name)))
-                  (mark-source-registry-stale)))
-               (t
-                (let ((result (ensure-system-installed name :version (or ver version)
-                                                            :minimum minimum)))
-                  (when result
-                    ;; first: the preference it sets is part of the registry
-                    (record-lockfile-entry result)
-                    ;; its new directory alone, or the whole store when only
-                    ;; that gives a full scan's answer (#299)
-                    (note-installed-system result)
-                    (when (install-result-index-digest result)
-                      (record-installed-digest (install-result-index-digest result)
-                                               (install-result-path result)))))))))
-         ;; QL only after all OCI pulls — loading cffi/cl+ssl mid-flight breaks HTTPS.
-         (when *missing-deps-accumulator*
-           (try-quicklisp-fallback *missing-deps-accumulator*)
-           (mark-source-registry-stale))
-         ;; one full scan for the batch, when the registry is not yet what
-         ;; a full scan gives (#299)
-         (settle-source-registry)
-         system-list)))))
+  (with-policy-overrides (:sources sources :deny deny :allow allow :default-source default-source)
+       (let* ((*quiet* (or *quiet* silent))
+              ;; one registry cache for every resolution of this install
+              (*resolution-cache* (or *resolution-cache* (make-resolution-cache)))
+              (*pull-cache* (or *pull-cache* (make-hash-table :test 'equal)))
+              (system-list (mapcar (lambda (s) (string-downcase (string s)))
+                                   (if (listp systems) systems (list systems)))))
+         (when (eq for-image :fresh)
+           (return-from ensure-systems
+             (values system-list (fresh-image-registry system-list version minimum with))))
+         (ensure-snapshot)
+         (load-digest-cache)
+         (let ((plan (compute-install-plan system-list :version version :force force
+                                                       :with with :minimum minimum)))
+           (dolist (entry plan)
+             (let* ((name (car entry))
+                    ;; MINIMUM is what SYSTEMS were asked for at. The rest of
+                    ;; the plan is installed at the version resolved: an
+                    ;; installed compression-protocol 0.3.0 is not "new
+                    ;; enough" for a plan that upgrades it to 0.4.0 because
+                    ;; it is above http-encoding-snappy's minimum 0.1.1 (#149).
+                    (minimum (and (member name system-list
+                                          :key #'asdf-primary-system-name :test #'string=)
+                                  minimum))
+                    (ver (if minimum nil (cdr entry)))
+                    (force (and force (member name system-list
+                                              :key #'asdf-primary-system-name :test #'string=)
+                                t)))
+               (when (and minimum (not force) (system-already-installed-p name)
+                          (installed-new-enough-p name nil minimum))
+                 ;; installed and new enough, but maybe not what the registry
+                 ;; resolves (an older locked copy): prefer it
+                 (prefer-installed-version name (installed-system-version name)))
+               (cond
+                 ((system-denied-p name))
+                 ((and (not force)
+                       (system-already-installed-p name)
+                       (installed-new-enough-p name (or ver version) minimum))
+                  ;; installed, maybe by another process since this image
+                  ;; scanned the store: then only a full scan finds it
+                  ;; A client copy is findable too, but it can be older
+                  ;; than the version the other process just installed (#434).
+                  (unless (installed-package (registry-search (asdf-primary-system-name name)))
+                    (mark-source-registry-stale)))
+                 (t
+                  (let ((result (ensure-system-installed name :version (or ver version)
+                                                              :minimum minimum)))
+                    (when result
+                      ;; first: the preference it sets is part of the registry
+                      (record-lockfile-entry result)
+                      ;; its new directory alone, or the whole store when only
+                      ;; that gives a full scan's answer (#299)
+                      (note-installed-system result)
+                      (when (install-result-index-digest result)
+                        (record-installed-digest (install-result-index-digest result)
+                                                 (install-result-path result)))))))))
+           ;; QL only after all OCI pulls — loading cffi/cl+ssl mid-flight breaks HTTPS.
+           (when *missing-deps-accumulator*
+             (try-quicklisp-fallback *missing-deps-accumulator*)
+             (mark-source-registry-stale))
+           ;; one full scan for the batch, when the registry is not yet what
+           ;; a full scan gives (#299)
+           (settle-source-registry)
+           system-list))))
 
 (defun asdf-dep-name (dep)
   "Normalize an ASDF :depends-on entry to a downcased system name, or NIL if skipped."
@@ -1076,7 +1077,8 @@
           (ignore-errors (asdf:clear-system e)))))
     ;; One pass only sees the SUT asd. After installing a package-inferred
     ;; system (rove → rove/core/assertion → dissect), re-walk until fixpoint.
-    (let ((prev nil))
+    (let ((prev nil)
+          (rescanned nil))
       (loop
         (multiple-value-bind (targets minimums closure)
             (collect-missing-asdf-deps local-roots extras)
@@ -1090,29 +1092,41 @@
                   unless (member package targets :test #'string=)
                     do (setf targets (append targets (list package)))
                        (push (cons package newer) minimums)))
-          (when (or (null targets)
-                    (equal (sort (copy-list targets) #'string<)
-                           (sort (copy-list prev) #'string<)))
-            (when targets
-              (error (make-unsatisfied-dependencies targets minimums)))
-            (return))
-          (msg "~&; cl-repo: ensure deps for local ~a → ~{~a~^, ~}~%" name targets)
-          (dolist (target targets)
-            (ensure-systems (list target)
-                            :silent silent :version version :force force
-                            :minimum (cdr (assoc target minimums :test #'string=))
-                            :sources sources :deny deny :allow allow
-                            :default-source default-source
-                            :config-path config-path)
-            ;; Clearing drops a stale FIND-SYSTEM answer so the new .asd is
-            ;; read. A system this image runs keeps its registration:
-            ;; cleared, it is no longer COMPONENT-LOADED-P, so
-            ;; LOADED-COPY-SATISFIED-P stops counting the copy just
-            ;; installed, FIND-SYSTEM finds the older client copy again, and
-            ;; the next pass fails with "not in the registry" (#115).
-            (unless (or (pinned-system-p target) (asdf:component-loaded-p target))
-              (ignore-errors (asdf:clear-system target))))
-          (setf prev targets))))
+          (cond
+            ((null targets) (return))
+            ((equal (sort (copy-list targets) #'string<)
+                    (sort (copy-list prev) #'string<))
+             (unless (and (not rescanned)
+                          (some (lambda (target)
+                                  (system-already-installed-p (asdf-primary-system-name target)))
+                                targets))
+               (error (make-unsatisfied-dependencies targets minimums)))
+             ;; In the store but not found: another process installed it after
+             ;; this image's last scan, and its own check counted it installed
+             ;; (#530). Scan the store once more before giving up.
+             (setf rescanned t)
+             (configure-asdf-source-registry)
+             (dolist (target targets)
+               (unless (or (pinned-system-p target) (asdf:component-loaded-p target))
+                 (ignore-errors (asdf:clear-system target)))))
+            (t
+             (msg "~&; cl-repo: ensure deps for local ~a → ~{~a~^, ~}~%" name targets)
+             (dolist (target targets)
+               (ensure-systems (list target)
+                               :silent silent :version version :force force
+                               :minimum (cdr (assoc target minimums :test #'string=))
+                               :sources sources :deny deny :allow allow
+                               :default-source default-source
+                               :config-path config-path)
+               ;; Clearing drops a stale FIND-SYSTEM answer so the new .asd is
+               ;; read. A system this image runs keeps its registration:
+               ;; cleared, it is no longer COMPONENT-LOADED-P, so
+               ;; LOADED-COPY-SATISFIED-P stops counting the copy just
+               ;; installed, FIND-SYSTEM finds the older client copy again, and
+               ;; the next pass fails with "not in the registry" (#115).
+               (unless (or (pinned-system-p target) (asdf:component-loaded-p target))
+                 (ignore-errors (asdf:clear-system target))))
+             (setf prev targets))))))
     (values)))
 
 (defun load-system (systems &key silent version force
@@ -1139,23 +1153,21 @@
                                      :with with :sources sources :deny deny
                                      :allow allow :default-source default-source
                                      :config-path config-path)))
-    (call-with-policy-overrides
-     sources deny allow default-source
-     (lambda ()
-       (let ((*quiet* (or *quiet* silent)))
-         (dolist (sys system-list)
-           ;; The installed package's own :depends-on may need newer versions
-           ;; than the tree holds (lisp-mcp 0.2.1 wants lisp-source-protocol
-           ;; 0.2.1, 0.2.0 was installed): walk them like sync does.
-           (when (asdf:find-system sys nil)
-             (ensure-system-dependencies sys :also-tests nil :silent silent :force force
-                                             :sources sources :deny deny :allow allow
-                                             :default-source default-source
-                                             :config-path config-path))
-           (msg "~&; cl-repo: loading ~a~%" sys)
-           (handler-case (asdf:load-system sys)
-             (error (e)
-               (msg "~&; cl-repo: failed to load ~a: ~a~%" sys e)))))))
+    (with-policy-overrides (:sources sources :deny deny :allow allow :default-source default-source)
+         (let ((*quiet* (or *quiet* silent)))
+           (dolist (sys system-list)
+             ;; The installed package's own :depends-on may need newer versions
+             ;; than the tree holds (lisp-mcp 0.2.1 wants lisp-source-protocol
+             ;; 0.2.1, 0.2.0 was installed): walk them like sync does.
+             (when (asdf:find-system sys nil)
+               (ensure-system-dependencies sys :also-tests nil :silent silent :force force
+                                               :sources sources :deny deny :allow allow
+                                               :default-source default-source
+                                               :config-path config-path))
+             (msg "~&; cl-repo: loading ~a~%" sys)
+             (handler-case (asdf:load-system sys)
+               (error (e)
+                 (msg "~&; cl-repo: failed to load ~a: ~a~%" sys e))))))
     (if (= (length system-list) 1)
         (first system-list)
         system-list)))

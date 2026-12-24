@@ -481,6 +481,37 @@
           (setf (gethash system *dependency-checks*) (cons session switched))
           switched))))
 
+(defvar *own-directories* '()
+  "Directories (namestrings) of the project this image works on, set by
+   cl-repo (FASL-LOCK-FORM). Files outside them are installed: their sources
+   do not change. Empty: no file counts as installed (SETTLED-P is off).")
+
+(defun own-file-p (file)
+  "Whether FILE is under one of *OWN-DIRECTORIES*."
+  (let ((file (uiop:ensure-absolute-pathname file)))
+    (some (lambda (dir)
+            (uiop:subpathp file (uiop:ensure-directory-pathname dir)))
+          *own-directories*)))
+
+(defun settled-p (o c)
+  "Whether O on C is settled for this image: *OWN-DIRECTORIES* is known, C
+   is a file of an installed system (outside them) and this image has loaded
+   it. Its sources do not change, and what other images do to its fasl or to
+   its system's dependency record is not this image's business: compiling it
+   again would redefine a loaded package (cl+ssl's exports, #531)."
+  (and (consp *own-directories*)
+       (typep o '(or asdf:compile-op asdf:load-op))
+       (let ((source (asdf:component-pathname c)))
+         (and source (not (own-file-p source))))
+       (asdf/action:component-operation-time (asdf:make-operation 'asdf:load-op) c)
+       t))
+
+(defun settled-stamp (o c)
+  "The stamp O on C had when this image did it (the load's, when this image
+   recorded no compile)."
+  (or (asdf/action:component-operation-time o c)
+      (asdf/action:component-operation-time (asdf:make-operation 'asdf:load-op) c)))
+
 (defun not-done-stamp ()
   "The stamp of an action that is not done, as this ASDF reads it: NIL from
    ASDF 3.3 on; T before (ECL ships 3.1), where NIL means done long ago and
@@ -488,11 +519,21 @@
   (if (asdf:version-satisfies (asdf:asdf-version) "3.3") nil t))
 
 (defmethod asdf/action:compute-action-stamp :around (plan (o asdf:compile-op) (c asdf:cl-source-file) &key just-done)
-  "A file of a system whose dependencies switched install
+  "A file this image settled (SETTLED-P) is done with the stamp it had. Else
+   a file of a system whose dependencies switched install
    (DEPENDENCIES-SWITCHED-P) is not done: it compiles again."
   (declare (ignore plan))
-  (if (and (not just-done) (dependencies-switched-p (asdf:component-system c)))
-      (values (not-done-stamp) nil)
+  (cond (just-done (call-next-method))
+        ((settled-p o c) (values (settled-stamp o c) t))
+        ((dependencies-switched-p (asdf:component-system c))
+         (values (not-done-stamp) nil))
+        (t (call-next-method))))
+
+(defmethod asdf/action:compute-action-stamp :around (plan (o asdf:load-op) (c asdf:cl-source-file) &key just-done)
+  "A file this image settled (SETTLED-P) is done: it is not loaded again."
+  (declare (ignore plan))
+  (if (and (not just-done) (settled-p o c))
+      (values (settled-stamp o c) t)
       (call-next-method)))
 
 (defmethod asdf:perform :after ((o asdf:load-op) (s asdf:system))

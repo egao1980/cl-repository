@@ -1716,6 +1716,73 @@
                        (format nil "~a: recompiled against the own install (~a)" impl line))))
             (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore))))))
 
+(defparameter *settle-probe-form*
+  "(let* ((dep (asdf:find-component \"c531-dep\" \"dep\"))
+          (fasl (first (asdf:output-files 'asdf:compile-op dep)))
+          (record (cl-repo-fasl-lock::dependency-record-file (asdf:find-system \"c531-dep\")))
+          (user (asdf:component-pathname (asdf:find-component \"c531-user\" \"user\"))))
+     (asdf:load-system \"c531-user\")
+     (sleep 1.5)
+     (uiop:run-program (list \"touch\" (uiop:native-namestring fasl)))
+     (with-open-file (out record :direction :output :if-exists :supersede)
+       (write-line \"cffi /elsewhere/cffi.asd\" out))
+     (uiop:run-program (list \"touch\" (uiop:native-namestring user)))
+     (asdf:load-system \"c531-user\")
+     (format t \"~&CLREPO-531 dep=~a user=~a~%\"
+             (symbol-value (find-symbol \"*C531-DEP-LOADS*\" \"CL-USER\"))
+             (symbol-value (find-symbol \"*C531-USER-LOADS*\" \"CL-USER\")))
+     (finish-output)
+     (uiop:quit 0))"
+  "Loads c531-user; then does to c531-dep's fasl and record what another
+   image does (a newer fasl, another dependency record), touches the
+   checkout's user.lisp, loads c531-user again and prints how often each
+   file loaded. No comments: ros reads -e text as one line.")
+
+#-windows
+(deftest issue-531-a-loaded-install-is-settled
+  "cl-repository#531: another image recompiled a shared fasl of an installed
+   system (or rewrote its dependency record) while this image had it
+   loaded; this image's next ASDF session compiled it again over the loaded
+   package (cl+ssl: COMPILE-FILE-ERROR). An installed system this image has
+   loaded is settled now; the checkout's own files still follow their
+   sources."
+  (if (not (%ros-has-impl-p "sbcl-bin"))
+      (skip "ros -L sbcl-bin: not installed")
+      (let* ((tmp (%scratch-dir "531"))
+             (dep (merge-pathnames "systems/c531-dep/1.0/" tmp))
+             (project (merge-pathnames "project/" tmp)))
+        (%write-file (merge-pathnames "c531-dep.asd" dep)
+                     "(defsystem \"c531-dep\" :components ((:file \"dep\")))")
+        (%write-file (merge-pathnames "dep.lisp" dep)
+                     "(defvar cl-user::*c531-dep-loads* 0) (incf cl-user::*c531-dep-loads*)")
+        (%write-file (merge-pathnames "c531-user.asd" project)
+                     "(defsystem \"c531-user\" :depends-on (\"c531-dep\") :components ((:file \"user\")))")
+        (%write-file (merge-pathnames "user.lisp" project)
+                     "(defvar cl-user::*c531-user-loads* 0) (incf cl-user::*c531-user-loads*)")
+        (unwind-protect
+             (let* ((forms (list "(require \"asdf\")"
+                                 "(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (ignore-errors (format *error-output* \"~&Unhandled: ~A~%\" c) (finish-output *error-output*)) (uiop:quit 1)))"
+                                 (with-standard-io-syntax
+                                     (let ((*print-readably* nil))
+                                       (prin1-to-string
+                                        `(progn
+                                           ,(cl-repository-client/asdf-integration:output-translations-form)
+                                           ,(cl-repository-client/asdf-integration:fasl-lock-form (list project))))))
+                                 (format nil "(asdf:initialize-source-registry '(:source-registry (:directory ~s) (:directory ~s) :ignore-inherited-configuration))"
+                                         (namestring dep) (namestring project))
+                                 *settle-probe-form*))
+                    (out (uiop:run-program
+                          (append (list "env" (format nil "XDG_CACHE_HOME=~a" (uiop:native-namestring (merge-pathnames "cache/" tmp)))
+                                        "ros" "-L" "sbcl-bin" "+Q")
+                                  (loop for f in forms append (list "-e" f))
+                                  (list "-q"))
+                          :output :string :error-output :output :input nil :ignore-error-status t))
+                    (at (search "CLREPO-531" out))
+                    (line (and at (subseq out at (position #\Newline out :start at)))))
+               (ok (equal line "CLREPO-531 dep=1 user=2")
+                   (or line (subseq out (max 0 (- (length out) 1500))))))
+          (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore)))))
+
 (defun %fasl-stamps (cache)
   "((fasl . write date) ...) of every compile output under CACHE (any Lisp's
    fasl type; not the lock files or install records), sorted by name."

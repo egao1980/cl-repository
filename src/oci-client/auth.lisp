@@ -2,9 +2,8 @@
   (:use :cl)
   (:import-from :yason)
   (:import-from :cl-ppcre)
-  (:import-from :cl-base64)
-  (:import-from :babel #:octets-to-string)
-  (:import-from :quri #:url-encode)
+  (:import-from :encoding-protocol #:encode #:encode-utf-8 #:decode-utf-8-strict
+                #:percent-encode)
   (:import-from :cl-oci-client/conditions #:auth-error #:credentials-rejected #:error-body-text)
   (:import-from :cl-oci-client/http #:http-exchange)
   (:export #:auth-config
@@ -19,6 +18,7 @@
            #:token-request
            #:parse-token-response
            #:parse-www-authenticate
+           #:basic-authorization
            #:make-auth-headers))
 (in-package :cl-oci-client/auth)
 
@@ -49,6 +49,16 @@
    a bearer token."
   (and auth (auth-config-username auth) t))
 
+(defun basic-authorization (auth)
+  "The Basic Authorization header value of AUTH's credentials: user:password
+   as UTF-8, base64 (RFC 7617). A password outside Latin-1 went out as
+   character codes before (#543)."
+  (format nil "Basic ~a"
+          (encode (encode-utf-8 (format nil "~a:~a"
+                                        (auth-config-username auth)
+                                        (or (auth-config-password auth) "")))
+                  :encoding :base64)))
+
 (defun redact-secret (text secret)
   "TEXT with every occurrence of SECRET replaced by <redacted>. TEXT that is
    not a string, and a SECRET that is NIL or empty, come back unchanged."
@@ -77,15 +87,10 @@
       (error 'auth-error :status 401 :body "No realm in WWW-Authenticate header"))
     (values (format nil "~a?service=~a~@[&scope=~a~]"
                     realm
-                    (url-encode (or service ""))
-                    (when scope (url-encode scope)))
+                    (percent-encode (or service ""))
+                    (when scope (percent-encode scope)))
             (when (credentials-p auth)
-              (list (cons "Authorization"
-                          (format nil "Basic ~a"
-                                  (cl-base64:string-to-base64-string
-                                   (format nil "~a:~a"
-                                           (auth-config-username auth)
-                                           (or (auth-config-password auth) ""))))))))))
+              (list (cons "Authorization" (basic-authorization auth)))))))
 
 (defun parse-token-response (body status url)
   "The token in a token endpoint's answer: (values token expires-in-seconds-or-nil)."
@@ -94,7 +99,7 @@
   (let* ((text (etypecase body
                  (string body)
                  ((vector (unsigned-byte 8))
-                  (octets-to-string body :encoding :utf-8))))
+                  (decode-utf-8-strict body))))
          (json (yason:parse text)))
     (values (or (gethash "token" json)
                 (gethash "access_token" json)
@@ -145,10 +150,5 @@
       ((auth-config-token auth)
        (list (cons "Authorization" (format nil "Bearer ~a" (auth-config-token auth)))))
       ((auth-config-username auth)
-       (list (cons "Authorization"
-                   (format nil "Basic ~a"
-                           (cl-base64:string-to-base64-string
-                            (format nil "~a:~a"
-                                    (auth-config-username auth)
-                                    (or (auth-config-password auth) "")))))))
+       (list (cons "Authorization" (basic-authorization auth))))
       (t nil))))

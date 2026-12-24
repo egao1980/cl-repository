@@ -31,7 +31,7 @@
                 #:ensure-system-dependencies)
   (:import-from :cl-repository-client/source-policy
                 #:system-denied-p #:registry-allowed-p
-                #:call-with-policy-overrides)
+                #:with-policy-overrides)
   (:import-from :cl-repository-client/protected-systems
                 #:ensure-snapshot #:system-protected-p)
   (:import-from :cl-repository-client/qlot-integration
@@ -86,47 +86,45 @@
   (let* ((*target-lisps* (if (stringp lisp) (run-targets lisp) *target-lisps*))
          (*install-target*
            (if (stringp lisp) (second *target-lisps*) *install-target*)))
-    (call-with-policy-overrides
-     sources deny allow default-source
-     (lambda ()
-       (let ((installed '()))
-         (dolist (ref (cons reference (mapcar #'with-entry-reference with)))
-           (multiple-value-bind (host repo tag) (parse-reference ref)
-             (let* ((reg-url (or host registry-url *default-registry*))
-                    (full-repo (if host repo
-                                   (format nil "~a/~a" (or namespace *default-namespace*) repo)))
-                    ;; Extract system name from repo path
-                    (sys-name (let ((slash (position #\/ full-repo :from-end t)))
-                                (if slash (subseq full-repo (1+ slash)) full-repo))))
-               (when (system-denied-p sys-name)
-                 (error "System ~a is denied by source policy" sys-name))
-               (when (and reg-url (not (registry-allowed-p sys-name reg-url)))
-                 (error "System ~a is not allowed from registry ~a" sys-name reg-url))
-               (let ((result (install-system reg-url full-repo
-                                             (if (or host (explicit-tag-p ref))
-                                                 tag
-                                                 (resolve-default-tag reg-url
-                                                                      (or namespace *default-namespace*)
-                                                                      sys-name)))))
-                 (unless *dry-run*
-                   (when (install-result-index-digest result)
-                     ;; the table on disk, not only this process's: the save writes it all
-                     (load-digest-cache)
-                     (record-installed-digest (install-result-index-digest result)
-                                              (install-result-path result)))
-                   (note-installed-system result)
-                   (push sys-name installed))))))
-         ;; an equal-depth tie between two packages is settled by a full scan
-         (unless *dry-run*
-           (settle-source-registry)
-           (when dependencies
-             (dolist (name (reverse installed))
-               (if (asdf:find-system name nil)
-                   (ensure-system-dependencies name :also-tests nil
-                                                    :sources sources :deny deny :allow allow
-                                                    :default-source default-source)
-                   (msg "~&; cl-repo: ~a: no system of that name; its dependencies were not walked~%"
-                        name))))))))))
+    (with-policy-overrides (:sources sources :deny deny :allow allow :default-source default-source)
+         (let ((installed '()))
+           (dolist (ref (cons reference (mapcar #'with-entry-reference with)))
+             (multiple-value-bind (host repo tag) (parse-reference ref)
+               (let* ((reg-url (or host registry-url *default-registry*))
+                      (full-repo (if host repo
+                                     (format nil "~a/~a" (or namespace *default-namespace*) repo)))
+                      ;; Extract system name from repo path
+                      (sys-name (let ((slash (position #\/ full-repo :from-end t)))
+                                  (if slash (subseq full-repo (1+ slash)) full-repo))))
+                 (when (system-denied-p sys-name)
+                   (error "System ~a is denied by source policy" sys-name))
+                 (when (and reg-url (not (registry-allowed-p sys-name reg-url)))
+                   (error "System ~a is not allowed from registry ~a" sys-name reg-url))
+                 (let ((result (install-system reg-url full-repo
+                                               (if (or host (explicit-tag-p ref))
+                                                   tag
+                                                   (resolve-default-tag reg-url
+                                                                        (or namespace *default-namespace*)
+                                                                        sys-name)))))
+                   (unless *dry-run*
+                     (when (install-result-index-digest result)
+                       ;; the table on disk, not only this process's: the save writes it all
+                       (load-digest-cache)
+                       (record-installed-digest (install-result-index-digest result)
+                                                (install-result-path result)))
+                     (note-installed-system result)
+                     (push sys-name installed))))))
+           ;; an equal-depth tie between two packages is settled by a full scan
+           (unless *dry-run*
+             (settle-source-registry)
+             (when dependencies
+               (dolist (name (reverse installed))
+                 (if (asdf:find-system name nil)
+                     (ensure-system-dependencies name :also-tests nil
+                                                      :sources sources :deny deny :allow allow
+                                                      :default-source default-source)
+                     (msg "~&; cl-repo: ~a: no system of that name; its dependencies were not walked~%"
+                          name)))))))))
 
 (defun explicit-tag-p (reference)
   "True when REFERENCE names a tag or digest after its last path segment."
@@ -473,28 +471,29 @@ SOURCE-HANDLER is an optional function called for non-:ql entries."
         (progn
           (dolist (r results)
             (let ((name (verification-result-name r))
-                  (ver (verification-result-version r))
-                  (status (verification-result-status r)))
-              (case status
-                (:ok
-                 (msg "~&~a ~a  OK~%" name ver))
-                (:stale-link
-                 (incf problems)
-                 (msg "~&~a  STALE PROVIDES LINK (no version defines ~a.asd)~%" name name))
-                (:no-manifest
-                 (incf problems)
-                 (msg "~&~a ~a  NO MANIFEST (reinstall to generate)~%" name ver))
-                ((:modified :missing-asd)
-                 (incf problems)
-                 (if (eq status :missing-asd)
-                     (msg "~&~a ~a  MISSING DEFINITION (expected ~a.asd)~%" name ver name)
-                     (msg "~&~a ~a  MODIFIED~%" name ver))
-                 (dolist (f (verification-result-modified-files r))
-                   (msg "~&  changed: ~a~%" f))
-                 (dolist (f (verification-result-added-files r))
-                   (msg "~&  added:   ~a~%" f))
-                 (dolist (f (verification-result-removed-files r))
-                   (msg "~&  removed: ~a~%" f))))))
+                  (ver (verification-result-version r)))
+              (flet ((list-files ()
+                       (dolist (f (verification-result-modified-files r))
+                         (msg "~&  changed: ~a~%" f))
+                       (dolist (f (verification-result-added-files r))
+                         (msg "~&  added:   ~a~%" f))
+                       (dolist (f (verification-result-removed-files r))
+                         (msg "~&  removed: ~a~%" f))))
+                (unless (eq (verification-result-status r) :ok)
+                  (incf problems))
+                (case (verification-result-status r)
+                  (:ok
+                   (msg "~&~a ~a  OK~%" name ver))
+                  (:stale-link
+                   (msg "~&~a  STALE PROVIDES LINK (no version defines ~a.asd)~%" name name))
+                  (:no-manifest
+                   (msg "~&~a ~a  NO MANIFEST (reinstall to generate)~%" name ver))
+                  (:missing-asd
+                   (msg "~&~a ~a  MISSING DEFINITION (expected ~a.asd)~%" name ver name)
+                   (list-files))
+                  (:modified
+                   (msg "~&~a ~a  MODIFIED~%" name ver)
+                   (list-files))))))
           (msg "~&~%Verified ~d system~:p: ~d OK, ~d with issues.~%"
                (length results) (- (length results) problems) problems)))
     results))

@@ -113,6 +113,21 @@
   (ng (credentials-p (make-auth-config :token "t")))
   (ng (credentials-p nil)))
 
+(deftest issue-543-basic-credentials-are-utf-8
+  "#543: user:password went out as character codes; RFC 7617 sends UTF-8.
+   The RFC's example: test:123£."
+  (let ((auth (make-auth-config :username "test" :password "123£")))
+    (ok (equal "Basic dGVzdDoxMjPCow=="
+               (cl-oci-client/auth:basic-authorization auth)))
+    (ok (equal "Basic dGVzdDoxMjPCow=="
+               (cdr (assoc "Authorization" (cl-oci-client/auth:make-auth-headers auth)
+                           :test #'string=))))
+    (ok (equal "Basic dGVzdDoxMjPCow=="
+               (cdr (assoc "Authorization"
+                           (nth-value 1 (token-request "Bearer realm=\"https://r/token\",service=\"r\""
+                                                       :auth auth))
+                           :test #'string=))))))
+
 (deftest good-credentials-pull-a-private-repository
   (call-with-scripted-backend
    #'private-registry

@@ -454,6 +454,63 @@
                        :test #'string=))
           "verify does not count it as a file of the system"))))
 
+#-windows
+(deftest issue-525-a-digest-another-install-recorded-is-not-written-again
+  "#525: two installs of one package into the shared store both recorded
+   its digest at the end, and one failed on the other's file. A tree that
+   records the digest already is left alone: here its directory is read-only,
+   and recording the same digest still succeeds; another digest is written."
+  (with-temp-systems-root (root)
+    (let* ((dir (system-install-path "dissect" "1.0.0"))
+           (file (merge-pathnames ".cl-repo-digest" dir)))
+      (ensure-directories-exist dir)
+      (cl-repository-client/installer::record-installed-index-digest dir "sha256:one")
+      (let ((date (file-write-date file)))
+        (unwind-protect
+             (progn
+               (uiop:run-program (list "chmod" "555" (uiop:native-namestring dir)))
+               (ok (null (handler-case
+                             (progn (cl-repository-client/installer::record-installed-index-digest
+                                     dir "sha256:one")
+                               nil)
+                           (error (e) (princ-to-string e))))
+                   "the same digest: nothing to write")
+               (ok (= date (file-write-date file)) "the file is untouched")
+               (ok (handler-case
+                       (progn (cl-repository-client/installer::record-installed-index-digest
+                               dir "sha256:two")
+                         nil)
+                     (file-error () t))
+                   "another digest is written (and fails here, read-only)"))
+          (uiop:run-program (list "chmod" "755" (uiop:native-namestring dir))))
+        (cl-repository-client/installer::record-installed-index-digest dir "sha256:two")
+        (ok (equal "sha256:two" (cl-repository-client/installer:installed-index-digest dir)))))))
+
+(deftest issue-515-the-image-of-a-tag-already-installed-is-not-pulled
+  "#515: an install of name:version pulled and extracted every layer again
+   when the tree already was that image. A tree that records the digest the
+   registry serves and passes verify is the result as it is; another digest,
+   a changed file or a repair pulls."
+  (with-temp-systems-root (root)
+    (let ((dir (system-install-path "ws515" "0.8.0"))
+          (present 'cl-repository-client/installer::installed-image-result))
+      (%touch (merge-pathnames "ws515.asd" dir) "(defsystem \"ws515\")")
+      (cl-repository-client/integrity:record-file-manifest dir)
+      (cl-repository-client/installer::record-installed-index-digest dir "sha256:aa")
+      (let ((*standard-output* (make-broadcast-stream)))
+        (let ((result (funcall present "https://r" "egao1980/cl-systems/ws515" "0.8.0" "sha256:aa" nil)))
+          (ok result "the recorded image is the result")
+          (ok (and result (uiop:pathname-equal dir (cl-repository-client/installer:install-result-path result))))
+          (ok (and result (equal "sha256:aa" (cl-repository-client/installer:install-result-index-digest result)))))
+        (ok (null (funcall present "https://r" "egao1980/cl-systems/ws515" "0.8.0" "sha256:bb" nil))
+            "a republished tag pulls")
+        (ok (null (let ((cl-repository-client/installer::*replace-install* t))
+                    (funcall present "https://r" "egao1980/cl-systems/ws515" "0.8.0" "sha256:aa" nil)))
+            "a repair pulls")
+        (%touch (merge-pathnames "ws515.asd" dir) "(defsystem \"ws515\" :version \"edited\")")
+        (ok (null (funcall present "https://r" "egao1980/cl-systems/ws515" "0.8.0" "sha256:aa" nil))
+            "a changed file pulls")))))
+
 (defun %install-into (name version digest files &key fail)
   "CALL-WITH-INSTALL-DIRECTORY writing FILES (names) as the extraction
    would; FAIL signals before it returns. → the directory written to."

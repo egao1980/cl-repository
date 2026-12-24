@@ -640,6 +640,52 @@
           (asdf:clear-system s))
         (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
+(deftest issue-530-a-dependency-another-process-installed-is-found
+  "#530: another process installed cl-530-dep into the shared store after
+   this image's last scan, and this image's install counted it installed
+   without scanning again. The walk then failed: \"installed ... and is where
+   cl-530-dep should come from, but ASDF does not find cl-530-dep\". It scans
+   the store once more first."
+  (with-asdf-state ()
+    (let* ((dir (uiop:ensure-directory-pathname
+                 (format nil "~a/cl-repo-530-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
+           (root (merge-pathnames "systems/" dir))
+           (sym 'cl-repository-client/quickload::ensure-systems)
+           (orig (fdefinition sym))
+           (installs '()))
+      (ensure-directories-exist root)
+      (with-open-file (out (merge-pathnames "cl-530-root.asd" dir) :direction :output :if-exists :supersede)
+        (write-string "(defsystem \"cl-530-root\" :depends-on (\"cl-530-dep\"))" out))
+      (push dir asdf:*central-registry*)
+      (unwind-protect
+           (let ((*standard-output* (make-broadcast-stream))
+                 (cl-repository-client/installer::*systems-root* root))
+             (asdf:initialize-source-registry
+              `(:source-registry (:tree ,(namestring root)) :ignore-inherited-configuration))
+             (setf (fdefinition sym)
+                   (lambda (systems &rest keys)
+                     (declare (ignore keys))
+                     ;; the other process's install: in the store, not scanned
+                     (dolist (s systems)
+                       (push s installs)
+                       (let ((asd (merge-pathnames (format nil "~a/1.0.0/~a.asd" s s) root)))
+                         (ensure-directories-exist asd)
+                         (with-open-file (out asd :direction :output :if-exists :supersede)
+                           (format out "(defsystem ~s :version \"1.0.0\")" s))))))
+             (ok (null (handler-case
+                           (progn (cl-repository-client/quickload:ensure-system-dependencies
+                                   "cl-530-root" :also-tests nil)
+                             nil)
+                         (error (e) (princ-to-string e))))
+                 "found after one more scan")
+             (ok (equal '("cl-530-dep") installs) "installed once")
+             (ok (asdf:find-system "cl-530-dep" nil) "ASDF finds it"))
+        (setf (fdefinition sym) orig)
+        (setf asdf:*central-registry* (remove dir asdf:*central-registry* :test #'equal))
+        (dolist (s '("cl-530-root" "cl-530-dep"))
+          (asdf:clear-system s))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
+
 (deftest test-newer-installed-copy-contributes-its-new-dependencies
   "#129: the image runs cl-nd-demo 0.1.0 (no deps); the project needs 0.2.0,
    which depends on cl-nd-new. ASDF answers for cl-nd-demo with the loaded
@@ -1134,6 +1180,41 @@
                  "the upgrade is installed at the planned version")
              (ok (member '("http149" nil "0.1.1") installs :test #'equal)
                  "the requested system keeps its minimum"))
+        (setf (fdefinition plan-sym) orig-plan
+              (fdefinition install-sym) orig-install)
+        (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+
+(deftest issue-515-force-is-for-the-named-systems-only
+  "#515: an :with extra is installed with :FORCE (an OCI copy over a
+   Quicklisp dummy); that force reached every entry of its plan, so the
+   whole installed closure was pulled again (63 packages, 24 s each). A
+   dependency installed at its planned version stays."
+  (with-asdf-state ()
+    (let* ((root (uiop:ensure-directory-pathname
+                  (format nil "~a/cl-repo-515-~36r/" (uiop:temporary-directory)
+                          (random (expt 36 8) (make-random-state t)))))
+           (plan-sym 'cl-repository-client/quickload::compute-install-plan)
+           (install-sym 'cl-repository-client/quickload::ensure-system-installed)
+           (orig-plan (fdefinition plan-sym))
+           (orig-install (fdefinition install-sym))
+           (installs '()))
+      (ensure-directories-exist (merge-pathnames "d515/0.2.0/" root))
+      (ensure-directories-exist (merge-pathnames "x515/0.1.0/" root))
+      (unwind-protect
+           (let ((cl-repository-client/installer::*systems-root* root)
+                 (*standard-output* (make-broadcast-stream)))
+             (setf (fdefinition plan-sym)
+                   (lambda (&rest args)
+                     (declare (ignore args))
+                     (list (cons "d515" "0.2.0") (cons "x515" "0.1.0"))))
+             (setf (fdefinition install-sym)
+                   (lambda (name &key version minimum)
+                     (declare (ignore version minimum))
+                     (push name installs)
+                     nil))
+             (cl-repository-client/quickload:ensure-systems '("x515") :force t)
+             (ok (equal '("x515") installs)
+                 (format nil "only the forced system is installed again (~s)" installs)))
         (setf (fdefinition plan-sym) orig-plan
               (fdefinition install-sym) orig-install)
         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))

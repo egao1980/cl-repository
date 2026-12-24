@@ -1757,7 +1757,7 @@ install tree, since the project's .asd is read in this image."
     (remove nil
             (list (asdf-require-form)
                   (format nil "~S" (output-translations-form))
-                  (let ((lock (fasl-lock-form)))
+                  (let ((lock (fasl-lock-form own-directories)))
                     (when lock (format nil "~S" lock)))
                   (let ((jna (abcl-jna-form)))
                     (when jna (format nil "~S" jna)))
@@ -1909,16 +1909,14 @@ install tree, since the project's .asd is read in this image."
           (when marker
             (write-test-marker marker "done"))))))
 
-(defun cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file
-                   locked (lock t) coverage lisp)
-  "Sync, then asdf:test-system (%CMD-TEST). Run from the cl-repo launcher, the
-   launcher's completion marker reads \"done\" once the suite has returned
-   (CALL-WITH-TEST-MARKER, #280)."
-  (call-with-test-marker
-   (lambda ()
-     (%cmd-test :directory directory :system system :overlay overlay :sync sync
-                :pre-test pre-test :pre-test-file pre-test-file
-                :locked locked :lock lock :coverage coverage :lisp lisp))))
+(defun cmd-test (&rest args &key directory system overlay sync pre-test pre-test-file
+                              locked lock coverage lisp)
+  "Sync, then asdf:test-system (%CMD-TEST, which has the defaults). Run from
+   the cl-repo launcher, the launcher's completion marker reads \"done\" once
+   the suite has returned (CALL-WITH-TEST-MARKER, #280)."
+  (declare (ignore directory system overlay sync pre-test pre-test-file
+                   locked lock coverage lisp))
+  (call-with-test-marker (lambda () (apply #'%cmd-test args))))
 
 (defun %cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file
                     locked (lock t) coverage lisp)
@@ -2093,7 +2091,7 @@ install tree, since the project's .asd is read in this image."
     (format nil "(progn ~a (require \"asdf\") ~s ~s ~s (funcall (find-symbol \"INITIALIZE-SOURCE-REGISTRY\" \"ASDF\") '~s) ~a)"
             (if debugger "" *no-debugger-form*)
             (output-translations-form)
-            (fasl-lock-form)
+            (fasl-lock-form (list directory))
             (abcl-jna-form)
             (namestrings (source-registry-form (project-registry-directories directory)
                                                :locked (locked-versions directory)

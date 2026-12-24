@@ -24,7 +24,8 @@
   (:import-from :cl-repository-client/platform-resolver
                 #:features-os #:features-arch #:detect-local-platform
                 #:resolve-manifests #:index-platforms #:missing-platform-overlay)
-  (:import-from :cl-repository-client/integrity #:record-file-manifest)
+  (:import-from :cl-repository-client/integrity #:record-file-manifest
+                #:verify-installed-system #:verification-result-status)
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file)
   (:export #:install-system
            #:*replace-install*
@@ -134,17 +135,37 @@
 
 (defun installed-index-digest (dir)
   "The index digest the install directory DIR was installed from, or NIL when
-   DIR records none (installed by a client before 0.27.56)."
+   DIR records none (installed by a client before 0.27.56). Another process
+   may be replacing the file (a rename over it): a read that finds it gone
+   or locked is tried again a few times before the answer is NIL (#525)."
   (let ((file (merge-pathnames +installed-digest-file+ (uiop:ensure-directory-pathname dir))))
-    (when (probe-file file)
-      (let ((text (string-trim '(#\Space #\Tab #\Newline #\Return)
-                               (uiop:read-file-string file))))
-        (and (plusp (length text)) text)))))
+    (loop for attempt from 1
+          do (handler-case
+                 (return
+                  (with-open-file (in file :if-does-not-exist nil)
+                    (when in
+                      (let ((text (string-trim '(#\Space #\Tab #\Newline #\Return)
+                                               (or (read-line in nil) ""))))
+                        (and (plusp (length text)) text)))))
+               (file-error (e)
+                 (when (>= attempt 5)
+                   (error e))
+                 (sleep 0.1))))))
 
 (defun record-installed-index-digest (dir digest)
-  (with-atomic-output-file
-      (out (merge-pathnames +installed-digest-file+ (uiop:ensure-directory-pathname dir)))
-    (write-string digest out)))
+  "Record DIGEST in DIR's +INSTALLED-DIGEST-FILE+. A DIR that records it
+   already is left alone, and a write that fails while another process
+   records the same digest counts as done: two installs of one package into
+   the shared store write the same file at once, and on Windows one of them
+   failed with the file missing (#525)."
+  (unless (equal digest (installed-index-digest dir))
+    (handler-case
+        (with-atomic-output-file
+            (out (merge-pathnames +installed-digest-file+ (uiop:ensure-directory-pathname dir)))
+          (write-string digest out))
+      (file-error (e)
+        (unless (equal digest (installed-index-digest dir))
+          (error e))))))
 
 ;;; #283: a tree that is not the image of its tag any more is installed
 ;;; again beside the old one and swapped in. Emptying it in place (#226)
@@ -344,6 +365,41 @@
 (defvar *requested-overlay* nil
   "Named overlay installed on top of the automatic stack. NIL keeps named overlays out.")
 
+(defun installed-image-result (registry-url repository reference index-digest obj)
+  "The INSTALL-RESULT of the tree that already is the image of REFERENCE,
+   or NIL. That tree is systems/NAME/REFERENCE/ (NAME the repository's last
+   segment), records INDEX-DIGEST, the digest the registry serves now, and
+   passes VERIFY-INSTALLED-SYSTEM. Its layers are not pulled or extracted
+   again (#515): a sync installed 63 such packages again, 24 s each. Not
+   for a repair (*REPLACE-INSTALL*), a named overlay, an OCICL package or a
+   digest reference."
+  (when (and index-digest
+             (not *replace-install*)
+             (null *requested-overlay*)
+             (stringp reference)
+             (not (find #\: reference))
+             (safe-path-component-p reference)
+             (safe-path-component-p (repository-basename repository)))
+    (let* ((name (repository-basename repository))
+           (dir (system-install-path name reference)))
+      (when (and (uiop:directory-exists-p dir)
+                 (equal index-digest (installed-index-digest dir))
+                 (eq :ok (verification-result-status (verify-installed-system dir))))
+        (multiple-value-bind (source overlays)
+            (if (typep obj 'image-index) (install-manifests obj) (values nil nil))
+          (let ((overlay-digests (mapcar (lambda (desc) (format-digest (descriptor-digest desc)))
+                                         overlays)))
+            (msg "~&; cl-repo: ~a ~a is installed from ~a already~%" name reference index-digest)
+            (make-install-result :path dir
+                                 :name name
+                                 :version reference
+                                 :index-digest index-digest
+                                 :source-digest (and source (format-digest (descriptor-digest source)))
+                                 :overlay-digest (car (last overlay-digests))
+                                 :overlay-digests overlay-digests
+                                 :registry-url registry-url
+                                 :fresh nil)))))))
+
 (defun install-system (registry-url repository reference &key (type :cl-repo))
   "Install a CL system from an OCI registry.
    TYPE is :cl-repo (default) or :ocicl for OCICL-format packages.
@@ -374,18 +430,22 @@
                                  "application/vnd.oci.image.index.v1+json"))
                      (from-json 'image-index json))
                     (t (from-json 'manifest json)))))
-        (let ((result (if (eq type :ocicl)
-                          (install-from-ocicl-manifest reg repository obj reference registry-url)
-                          (etypecase obj
-                            (image-index (install-from-index reg repository obj registry-url
-                                                             :tag reference :index-digest index-digest))
-                            (manifest (install-from-manifest reg repository obj registry-url
-                                                             :tag reference :index-digest index-digest))))))
-          (setf (install-result-index-digest result) index-digest)
-          (when (and index-digest (install-result-path result)
-                     (uiop:directory-exists-p (install-result-path result)))
-            (record-installed-index-digest (install-result-path result) index-digest))
-          result)))))
+        (let ((present (and (not (eq type :ocicl))
+                            (installed-image-result registry-url repository reference index-digest obj))))
+          (when present
+            (return-from install-system present))
+          (let ((result (if (eq type :ocicl)
+                            (install-from-ocicl-manifest reg repository obj reference registry-url)
+                            (etypecase obj
+                              (image-index (install-from-index reg repository obj registry-url
+                                                               :tag reference :index-digest index-digest))
+                              (manifest (install-from-manifest reg repository obj registry-url
+                                                               :tag reference :index-digest index-digest))))))
+            (setf (install-result-index-digest result) index-digest)
+            (when (and index-digest (install-result-path result)
+                       (uiop:directory-exists-p (install-result-path result)))
+              (record-installed-index-digest (install-result-path result) index-digest))
+            result))))))
 
 (defun compute-strip-prefix (name version)
   "Compute the tarball prefix that the packager uses: \"<name>-<version>/\"."

@@ -123,6 +123,26 @@ bin_dir() {
   fi
 }
 
+# The version of the SBCL the job's Lisp runs, as LISP-IMPLEMENTATION-VERSION
+# gives it (2.6.11, 2.6.10.roswell), or nothing. Roswell's when there is one
+# (what ros runs, cl-repository#534), else the sbcl on PATH.
+job_sbcl_version() {
+  local v=""
+  if command -v ros >/dev/null 2>&1; then
+    v="$(ros +Q -e '(format t "~a ~a~%" (lisp-implementation-type) (lisp-implementation-version))' -q </dev/null 2>/dev/null | tail -1 || true)"
+    v="$(nocr "${v}")"
+    if [[ "${v}" =~ ^SBCL[[:space:]]([0-9][0-9A-Za-z.]*)$ ]]; then
+      printf '%s' "${BASH_REMATCH[1]}"
+      return 0
+    fi
+  fi
+  v="$(sbcl --version 2>/dev/null || true)"
+  v="$(nocr "${v}")"
+  if [[ "${v}" =~ ^SBCL[[:space:]]([0-9][0-9A-Za-z.]*)$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  fi
+}
+
 resolve() {
   local BAKE="${1:-false}"
   if falsy "${MODE}"; then use_source "prebuilt input is ${MODE}"; fi
@@ -152,10 +172,11 @@ resolve() {
   # tag. Other platforms and older clients keep the same lookup.
   digest=""
   if [[ "${PLATFORM}" == darwin/arm64 ]]; then
-    local sbcl_id
-    sbcl_id="$(sbcl --version 2>/dev/null || true)"
-    if [[ "${sbcl_id}" =~ ^SBCL[[:space:]]([0-9.]+)$ ]]; then
-      digest="$(manifest_digest "${ref}-sbcl-${BASH_REMATCH[1]}" || true)"
+    local sbcl_ver
+    sbcl_ver="$(job_sbcl_version)"
+    if [[ -n "${sbcl_ver}" ]]; then
+      digest="$(manifest_digest "${ref}-sbcl-${sbcl_ver}" || true)"
+      [[ -n "${digest}" ]] || log "prebuilt client: no ${ref}-sbcl-${sbcl_ver}; the default build's fasls may be for another SBCL, then this one compiles once"
     fi
   fi
   if [[ -z "${digest}" ]]; then

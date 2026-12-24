@@ -29,27 +29,26 @@ Numeric segments sort after alpha segments and by integer value."
       (list 1 (parse-integer segment))
       (list 0 (string-downcase segment))))
 
+(defun segment< (ka kb)
+  "Whether segment key KA (SEGMENT-KEY) sorts before KB: by kind first,
+   then numbers by value and words by STRING<."
+  (if (/= (first ka) (first kb))
+      (< (first ka) (first kb))
+      (if (= (first ka) 1)
+          (< (second ka) (second kb))
+          (and (string< (second ka) (second kb)) t))))
+
 (defun compare-segments (left right)
-  "Return -1, 0, 1 for LEFT vs RIGHT segment list."
-  (or (loop for a in left
-            for b in right
-            do (let ((ka (segment-key a))
-                     (kb (segment-key b)))
-                 (unless (equal ka kb)
-                   (return (if (or (< (first ka) (first kb))
-                                   (and (= (first ka) (first kb))
-                                        (if (= (first ka) 1)
-                                            (< (second ka) (second kb))
-                                            (string< (second ka) (second kb)))))
-                               -1
-                               1)))))
-      ;; All shared segments equal -- shorter version sorts first.
-      (let ((la (length left))
-            (lb (length right)))
-        (cond
-          ((< la lb) -1)
-          ((> la lb) 1)
-          (t 0)))))
+  "Return -1, 0, 1 for LEFT vs RIGHT segment list. All shared segments
+   equal: the shorter version sorts first."
+  (let* ((ka (mapcar #'segment-key left))
+         (kb (mapcar #'segment-key right))
+         (at (mismatch ka kb :test #'equal)))
+    (cond ((null at) 0)
+          ((>= at (length ka)) -1)
+          ((>= at (length kb)) 1)
+          ((segment< (nth at ka) (nth at kb)) -1)
+          (t 1))))
 
 (defun version< (left right)
   "Return T when LEFT should be ordered before RIGHT.
