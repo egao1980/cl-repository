@@ -1,7 +1,8 @@
 (defpackage :cl-repository-client/digest-cache
   (:use :cl)
   (:import-from :cl-repository-client/installer #:systems-root)
-  (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:read-sexp-file)
+  (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:with-data-syntax
+                #:read-sexp-file)
   (:export #:*installed-digests*
            #:digest-already-installed-p
            #:record-installed-digest
@@ -53,9 +54,10 @@
     (ensure-directories-exist path)
     (handler-case
         (with-atomic-output-file (s path)
-          (let ((entries nil))
-            (maphash (lambda (k v)
-                       (push (cons (%portable-string k) (%portable-string v)) entries))
-                     *installed-digests*)
-            (write entries :stream s :readably t)))
+          (with-data-syntax
+              (let ((entries nil))
+                (maphash (lambda (k v)
+                           (push (cons (%portable-string k) (%portable-string v)) entries))
+                         *installed-digests*)
+                (write entries :stream s :readably t))))
       (error () nil))))

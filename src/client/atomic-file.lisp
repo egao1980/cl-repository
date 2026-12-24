@@ -1,7 +1,9 @@
 (defpackage :cl-repository-client/atomic-file
   (:use :cl)
   (:export #:with-atomic-output-file
+           #:with-data-syntax
            #:read-sexp-file
+           #:read-sexp-forms
            #:temp-file-name-p
            #:remove-stale-temp-files))
 (in-package :cl-repository-client/atomic-file)
@@ -129,12 +131,37 @@
         (walk (uiop:ensure-directory-pathname directory))))
     count))
 
+(defmacro with-data-syntax (&body body)
+  "Run BODY with fixed reader and printer variables for cl-repo's data files
+   (cl-repo.lock, cl-repo.conf, file manifests, caches), whatever the
+   caller's are: the client also runs inside a user's image, where
+   *PRINT-LENGTH* or *PRINT-LEVEL* would write a lock that cannot be read
+   back, and *READ-BASE* or *PACKAGE* would change what is read (#517).
+   Standard syntax (package CL-USER), no read-time evaluation, lowercase
+   symbols, pretty printing at a right margin of 80, not readably."
+  `(with-standard-io-syntax
+       (let ((*read-eval* nil)
+             (*print-readably* nil)
+             (*print-case* :downcase)
+             (*print-pretty* t)
+             (*print-right-margin* 80))
+         ,@body)))
+
 (defun read-sexp-file (path)
-  "READ the first form from PATH with *READ-EVAL* disabled.
-   Returns NIL if the file is missing or empty.
+  "READ the first form from PATH WITH-DATA-SYNTAX, so with *READ-EVAL*
+   disabled. Returns NIL if the file is missing or empty.
    Use for local data files (lockfiles, caches, manifests) whose contents
    must never execute code via #. reader macros."
+  (first (read-sexp-forms path :count 1)))
+
+(defun read-sexp-forms (path &key count)
+  "The forms of PATH, read WITH-DATA-SYNTAX (no read-time evaluation): all
+   of them, or the first COUNT. NIL if the file is missing or empty."
   (when (probe-file path)
     (with-open-file (s path :direction :input)
-      (let ((*read-eval* nil))
-        (read s nil nil)))))
+      (with-data-syntax
+          (loop with eof = '#:eof
+                for n from 0
+                for form = (if (and count (>= n count)) eof (read s nil eof))
+                until (eq form eof)
+                collect form)))))

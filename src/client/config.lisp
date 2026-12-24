@@ -1,6 +1,8 @@
 (defpackage :cl-repository-client/config
   (:use :cl)
   (:import-from :cl-oci/runtime #:msg)
+  (:import-from :cl-repository-client/atomic-file
+                #:with-atomic-output-file #:with-data-syntax #:read-sexp-file)
   (:export #:*global-config-path*
            #:*project-config-filename*
            #:read-config
@@ -25,27 +27,25 @@
 ;;; Reading / writing
 
 (defun read-config (path)
-  "Read a cl-repo.conf file into a plist. Returns NIL if not found or unreadable."
-  (when (and path (probe-file path))
-    (handler-case
-        (with-open-file (s path :direction :input)
-          (let ((*read-eval* nil))
-            (read s nil nil)))
+  "Read a cl-repo.conf file into a plist. Returns NIL if not found or unreadable.
+   The caller's reader variables do not apply (#517)."
+  (when path
+    (handler-case (read-sexp-file path)
       (error (e)
         (msg "~&; cl-repo: warning: could not read config ~a: ~a~%" path e)
         nil))))
 
 (defun write-config (config path)
-  "Write CONFIG plist to PATH."
+  "Write CONFIG plist to PATH, atomically and with the caller's printer
+   variables left out (#517)."
   (ensure-directories-exist path)
-  (with-open-file (s path :direction :output :if-exists :supersede)
-    (format s ";;; cl-repo.conf -- source policy and registry configuration~%")
-    (format s ";;; See https://github.com/cl-ai-project/cl-repository for documentation.~%")
-    (let ((*print-case* :downcase)
-          (*print-pretty* t)
-          (*print-right-margin* 100))
-      (prin1 config s))
-    (terpri s)))
+  (with-atomic-output-file (s path)
+    (with-data-syntax
+        (let ((*print-right-margin* 100))
+          (format s ";;; cl-repo.conf -- source policy and registry configuration~%")
+          (format s ";;; See https://github.com/cl-ai-project/cl-repository for documentation.~%")
+          (prin1 config s)
+          (terpri s)))))
 
 (defun generate-default-config (&optional (path (merge-pathnames *project-config-filename*
                                                                   (uiop:getcwd))))
