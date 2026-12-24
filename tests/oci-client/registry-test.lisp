@@ -1,7 +1,8 @@
 (defpackage :cl-oci-client/tests/registry-test
   (:use :cl :rove)
   (:import-from :cl-repository-test-support #:with-asdf-state)
-  (:import-from :cl-oci-client/registry #:make-registry #:registry-url #:parse-reference))
+  (:import-from :cl-oci-client/registry #:make-registry #:registry-url #:parse-reference)
+  (:import-from :cl-oci-client/env #:integer-setting #:bad-setting))
 (in-package :cl-oci-client/tests/registry-test)
 
 (deftest make-registry-basic
@@ -11,6 +12,29 @@
 (deftest make-registry-strip-trailing-slash
   (let ((r (make-registry "https://registry.example.com/")))
     (ok (string= (registry-url r) "https://registry.example.com"))))
+
+(deftest-parametrize issue-524-integer-settings
+    ((value min expected warns)
+     (nil 0 7 nil)
+     ("" 0 7 nil)
+     (" 12 " 0 12 nil)
+     ("12" 1 12 nil)
+     ("0" 0 0 nil)
+     ("0" 1 7 t)
+     ("-3" 0 7 t)
+     ("30s" 0 7 t)
+     ("3x" 1 7 t)
+     ("abc" 0 7 t))
+  "cl-repository#524: every CL_REPO_* integer setting reads the same way:
+   unset or empty gives the default, a whole integer of at least MIN is
+   taken, anything else warns and gives the default."
+  (let ((warned nil))
+    (handler-bind ((bad-setting (lambda (c)
+                                  (setf warned t)
+                                  (muffle-warning c))))
+      (ok (eql expected (integer-setting value 7 :min min :name "CL_REPO_X"))
+          (format nil "~s with min ~d" value min)))
+    (ok (eq warns warned) (format nil "~s with min ~d ~:[does not warn~;warns~]" value min warns))))
 
 (deftest parse-reference-with-tag
   (multiple-value-bind (host repo tag) (parse-reference "ghcr.io/cl-systems/alexandria:1.4")
