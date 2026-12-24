@@ -1,6 +1,7 @@
 (defpackage :cl-repository-client/source-policy
   (:use :cl)
   (:import-from :cl-repository-client/config #:config-value)
+  (:import-from :alexandria #:copy-hash-table)
   (:export #:*source-policy*
            #:*source-rules*
            #:*default-source*
@@ -33,12 +34,6 @@
    OCI only. Quicklisp is not a fallback unless a rule sets :ql or :any.")
 
 ;;; Utilities
-
-(defun copy-hash-table (ht)
-  (let ((new (make-hash-table :test (hash-table-test ht)
-                              :size (hash-table-count ht))))
-    (maphash (lambda (k v) (setf (gethash k new) v)) ht)
-    new))
 
 ;;; Rule querying
 

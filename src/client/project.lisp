@@ -1909,16 +1909,14 @@ install tree, since the project's .asd is read in this image."
           (when marker
             (write-test-marker marker "done"))))))
 
-(defun cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file
-                   locked (lock t) coverage lisp)
-  "Sync, then asdf:test-system (%CMD-TEST). Run from the cl-repo launcher, the
-   launcher's completion marker reads \"done\" once the suite has returned
-   (CALL-WITH-TEST-MARKER, #280)."
-  (call-with-test-marker
-   (lambda ()
-     (%cmd-test :directory directory :system system :overlay overlay :sync sync
-                :pre-test pre-test :pre-test-file pre-test-file
-                :locked locked :lock lock :coverage coverage :lisp lisp))))
+(defun cmd-test (&rest args &key directory system overlay sync pre-test pre-test-file
+                              locked lock coverage lisp)
+  "Sync, then asdf:test-system (%CMD-TEST, which has the defaults). Run from
+   the cl-repo launcher, the launcher's completion marker reads \"done\" once
+   the suite has returned (CALL-WITH-TEST-MARKER, #280)."
+  (declare (ignore directory system overlay sync pre-test pre-test-file
+                   locked lock coverage lisp))
+  (call-with-test-marker (lambda () (apply #'%cmd-test args))))
 
 (defun %cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file
                     locked (lock t) coverage lisp)

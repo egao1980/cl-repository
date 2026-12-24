@@ -473,28 +473,29 @@ SOURCE-HANDLER is an optional function called for non-:ql entries."
         (progn
           (dolist (r results)
             (let ((name (verification-result-name r))
-                  (ver (verification-result-version r))
-                  (status (verification-result-status r)))
-              (case status
-                (:ok
-                 (msg "~&~a ~a  OK~%" name ver))
-                (:stale-link
-                 (incf problems)
-                 (msg "~&~a  STALE PROVIDES LINK (no version defines ~a.asd)~%" name name))
-                (:no-manifest
-                 (incf problems)
-                 (msg "~&~a ~a  NO MANIFEST (reinstall to generate)~%" name ver))
-                ((:modified :missing-asd)
-                 (incf problems)
-                 (if (eq status :missing-asd)
-                     (msg "~&~a ~a  MISSING DEFINITION (expected ~a.asd)~%" name ver name)
-                     (msg "~&~a ~a  MODIFIED~%" name ver))
-                 (dolist (f (verification-result-modified-files r))
-                   (msg "~&  changed: ~a~%" f))
-                 (dolist (f (verification-result-added-files r))
-                   (msg "~&  added:   ~a~%" f))
-                 (dolist (f (verification-result-removed-files r))
-                   (msg "~&  removed: ~a~%" f))))))
+                  (ver (verification-result-version r)))
+              (flet ((list-files ()
+                       (dolist (f (verification-result-modified-files r))
+                         (msg "~&  changed: ~a~%" f))
+                       (dolist (f (verification-result-added-files r))
+                         (msg "~&  added:   ~a~%" f))
+                       (dolist (f (verification-result-removed-files r))
+                         (msg "~&  removed: ~a~%" f))))
+                (unless (eq (verification-result-status r) :ok)
+                  (incf problems))
+                (case (verification-result-status r)
+                  (:ok
+                   (msg "~&~a ~a  OK~%" name ver))
+                  (:stale-link
+                   (msg "~&~a  STALE PROVIDES LINK (no version defines ~a.asd)~%" name name))
+                  (:no-manifest
+                   (msg "~&~a ~a  NO MANIFEST (reinstall to generate)~%" name ver))
+                  (:missing-asd
+                   (msg "~&~a ~a  MISSING DEFINITION (expected ~a.asd)~%" name ver name)
+                   (list-files))
+                  (:modified
+                   (msg "~&~a ~a  MODIFIED~%" name ver)
+                   (list-files))))))
           (msg "~&~%Verified ~d system~:p: ~d OK, ~d with issues.~%"
                (length results) (- (length results) problems) problems)))
     results))

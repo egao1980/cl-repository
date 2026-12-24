@@ -397,11 +397,21 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
   (let ((v (uiop:getenv "CL_REPO_TRACE_HTTP")))
     (and v (plusp (length v)) (string/= v "0"))))
 
+(defun %trace-exchange (method url status start)
+  "With CL_REPO_TRACE_HTTP set, log one exchange to *ERROR-OUTPUT*:
+   \"; cl-repo-http KIND METHOD STATUS MS URL\", MS since START (internal
+   real time). Benchmarks count these lines by kind."
+  (when (%trace-http-p)
+    (format *error-output* "~&; cl-repo-http ~(~a ~a~) ~a ~d ~a~%"
+            (http-request-kind url) method status
+            (round (* 1000 (- (get-internal-real-time) start))
+                   internal-time-units-per-second)
+            url)
+    (force-output *error-output*)))
+
 (defun %call-traced (method url thunk)
-  "Call THUNK, one HTTP exchange returning an HTTP-RESPONSE. With
-   CL_REPO_TRACE_HTTP set, log one line per exchange to *ERROR-OUTPUT*:
-   \"; cl-repo-http KIND METHOD STATUS MS URL\" (STATUS is ERROR when no
-   response came). Benchmarks count these lines by kind."
+  "Call THUNK, one HTTP exchange returning an HTTP-RESPONSE, and trace it
+   (%TRACE-EXCHANGE; STATUS is ERROR when no response came)."
   (if (%trace-http-p)
       (let ((start (get-internal-real-time))
             (status "error"))
@@ -409,12 +419,7 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
              (let ((res (funcall thunk)))
                (setf status (response-status res))
                res)
-          (format *error-output* "~&; cl-repo-http ~(~a ~a~) ~a ~d ~a~%"
-                  (http-request-kind url) method status
-                  (round (* 1000 (- (get-internal-real-time) start))
-                         internal-time-units-per-second)
-                  url)
-          (force-output *error-output*)))
+          (%trace-exchange method url status start)))
       (funcall thunk)))
 
 (defun http-exchange (method url &key headers content (force-binary t) (verify t)
@@ -517,13 +522,7 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
                      (multiple-value-bind (state cause) (host-state url)
                        (let ((start (get-internal-real-time)))
                          (labels ((trace-line (status)
-                                    (when (%trace-http-p)
-                                      (format *error-output* "~&; cl-repo-http ~(~a ~a~) ~a ~d ~a~%"
-                                              (http-request-kind url) method status
-                                              (round (* 1000 (- (get-internal-real-time) start))
-                                                     internal-time-units-per-second)
-                                              url)
-                                      (force-output *error-output*)))
+                                    (%trace-exchange method url status start))
                                   (failed (c)
                                     (trace-line "error")
                                     (when (transport-failure-p c)
