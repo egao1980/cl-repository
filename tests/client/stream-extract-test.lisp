@@ -64,6 +64,22 @@
                  (le-bytes (crc32 payload) 4)
                  (le-bytes n 4))))
 
+(defun gzip-stored-blocks (payload)
+  "Gzip PAYLOAD as stored deflate blocks of at most 65535 octets: any size."
+  (let* ((n (length payload))
+         (blocks (loop for start from 0 below (max n 1) by 65535
+                       for end = (min n (+ start 65535))
+                       collect (concatenate '(simple-array (unsigned-byte 8) (*))
+                                            (le-bytes (if (= end n) 1 0) 1)
+                                            (le-bytes (- end start) 2)
+                                            (le-bytes (logxor #xffff (- end start)) 2)
+                                            (subseq payload start end)))))
+    (apply #'concatenate '(simple-array (unsigned-byte 8) (*))
+           #(31 139 8 0 0 0 0 0 0 255)
+           (append blocks
+                   (list (le-bytes (crc32 payload) 4)
+                         (le-bytes (logand n #xffffffff) 4))))))
+
 (defun ascii-octets (string)
   (map '(simple-array (unsigned-byte 8) (*)) #'char-code string))
 
@@ -140,6 +156,44 @@
              (extract-layer (gzip-stored (make-tar-bytes "same.so" bytes)) dir)
              (ok (equal id (cl-stack-pathlib:file-identity path)) "the same file, not a new one")
              (ok (equalp (%file-octets path) bytes))))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest large-entry-is-copied-in-chunks
+  "cl-repository#507: llama-cpp's windows-amd64 layer is 989 MB compressed;
+   each entry went into one array, and a second one to compare it with the
+   file on disk: the 4 GB client ran out of heap. An entry is copied in
+   chunks; identical content still leaves the file alone."
+  (let* ((dir (%scratch-dir "large"))
+         (size (* 4 1024 1024))
+         (payload (let ((v (make-array size :element-type '(unsigned-byte 8))))
+                    (dotimes (i size v) (setf (aref v i) (mod (* i 7) 251)))))
+         (layer (gzip-stored-blocks (make-tar-bytes "native/big.dll" payload)))
+         (path (merge-pathnames "native/big.dll" dir)))
+    (unwind-protect
+         (progn
+           (extract-layer layer dir)
+           (ok (equalp (%file-octets path) payload) "the content")
+           (let ((id (cl-stack-pathlib:file-identity path)))
+             #+sbcl
+             (let ((before (sb-ext:get-bytes-consed)))
+               (extract-layer layer dir)
+               (ok (< (- (sb-ext:get-bytes-consed) before) size)
+                   "re-extract conses less than the entry's size"))
+             #-sbcl (extract-layer layer dir)
+             (ok (equal id (cl-stack-pathlib:file-identity path)) "identical: the same file")))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest truncated-layer-signals-and-leaves-no-file
+  "cl-repository#507: an entry cut short by the end of the layer is an
+   error; no file and no temp is left."
+  (let* ((dir (%scratch-dir "truncated"))
+         (whole (make-tar-bytes "cut.bin" (make-array 3000 :element-type '(unsigned-byte 8)
+                                                           :initial-element 1)))
+         (layer (gzip-stored (subseq whole 0 (+ 512 1000)))))
+    (unwind-protect
+         (progn
+           (ok (signals (extract-layer layer dir) 'error))
+           (ok (null (uiop:directory-files dir)) "no file, no temp"))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
 (defun %owner-executable-p (path)

@@ -39,11 +39,30 @@
                      :type (or (pathname-type path) :unspecific)
                      :defaults path)))
 
-(defun call-with-atomic-output-file (path thunk &key (element-type 'character))
+(defun same-file-octets-p (a b)
+  "True when files A and B hold the same octets. Compared in chunks: a layer
+   carries native libraries of a gigabyte (#507)."
+  (with-open-file (in-a a :element-type '(unsigned-byte 8) :if-does-not-exist nil)
+    (with-open-file (in-b b :element-type '(unsigned-byte 8) :if-does-not-exist nil)
+      (and in-a in-b
+           (= (file-length in-a) (file-length in-b))
+           (let ((buf-a (make-array 65536 :element-type '(unsigned-byte 8)))
+                 (buf-b (make-array 65536 :element-type '(unsigned-byte 8))))
+             (loop
+               (let ((n-a (read-sequence buf-a in-a))
+                     (n-b (read-sequence buf-b in-b)))
+                 (unless (and (= n-a n-b) (not (mismatch buf-a buf-b :end1 n-a :end2 n-b)))
+                   (return nil))
+                 (when (< n-a (length buf-a))
+                   (return t)))))))))
+
+(defun call-with-atomic-output-file (path thunk &key (element-type 'character) keep-identical)
   "Call THUNK with an output stream to a temp file, then rename onto PATH.
    Prevents concurrent writers from corrupting PATH and readers from seeing
    partial writes. The rename gives PATH a new inode: a process that has the
    old file open or mapped (a loaded shared library) keeps its contents.
+   KEEP-IDENTICAL true: when PATH already holds the temp's octets, the temp is
+   deleted and PATH left as it is (same inode, same mtime).
    When THUNK or the rename does not complete, the temp is deleted."
   (let* ((path (pathname path))
          (temp (temp-file-name path))
@@ -53,15 +72,19 @@
            (with-open-file (s temp :direction :output :if-exists :supersede
                                    :element-type element-type)
              (funcall thunk s))
-           (uiop:rename-file-overwriting-target temp (rename-target path temp))
-           (setf done t))
+           (unless (and keep-identical (same-file-octets-p temp path))
+             (uiop:rename-file-overwriting-target temp (rename-target path temp))
+             (setf done t)))
       (unless done
         (ignore-errors (delete-file temp))))))
 
-(defmacro with-atomic-output-file ((stream path &key (element-type ''character)) &body body)
-  "Like WITH-OPEN-FILE for output, but writes atomically via temp file + rename."
+(defmacro with-atomic-output-file ((stream path &key (element-type ''character) keep-identical)
+                                   &body body)
+  "Like WITH-OPEN-FILE for output, but writes atomically via temp file + rename.
+   KEEP-IDENTICAL: see CALL-WITH-ATOMIC-OUTPUT-FILE."
   `(call-with-atomic-output-file ,path (lambda (,stream) ,@body)
-                                 :element-type ,element-type))
+                                 :element-type ,element-type
+                                 :keep-identical ,keep-identical))
 
 (defun %digits-p (string start end)
   (and (< start end)
