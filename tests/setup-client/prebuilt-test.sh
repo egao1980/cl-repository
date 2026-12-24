@@ -156,6 +156,7 @@ check "ci-base respects source mode" "source latest" \
 # A new Homebrew SBCL can have a matching build without changing the
 # digest of the original version/platform tag.
 export CL_REPOSITORY_PLATFORM=darwin/arm64
+ros() { :; }  # no Roswell Lisp: the sbcl on PATH decides
 sbcl() { echo "SBCL 2.6.12"; }
 BIN_TAGS="0.30.1-darwin-arm64 0.30.1-darwin-arm64-sbcl-2.6.12"
 check "macOS prefers the matching SBCL build" \
@@ -165,6 +166,18 @@ sbcl() { echo "SBCL 2.6.13"; }
 check "no SBCL build yet keeps the original platform tag" \
   "use=true digest=sha256:0.30.1-darwin-arm64 version=0.30.1|0|0" \
   "$(resolve_with auto 0.30.1)"
+# The job's Lisp is Roswell's (cl-repository#534): its SBCL picks the tag,
+# not another sbcl on PATH. A Roswell build (X.roswell) has no tag of its own.
+ros() { echo "SBCL 2.6.12"; }
+check "Roswell's SBCL picks the matching build" \
+  "use=true digest=sha256:0.30.1-darwin-arm64-sbcl-2.6.12 version=0.30.1|0|0" \
+  "$(resolve_with auto 0.30.1)"
+ros() { echo "SBCL 2.6.10.roswell"; }
+check "a Roswell-built SBCL keeps the original platform tag" \
+  "use=true digest=sha256:0.30.1-darwin-arm64 version=0.30.1|0|0" \
+  "$(resolve_with auto 0.30.1)"
+check "the version as the Lisp reports it" "2.6.10.roswell" "$(job_sbcl_version)"
+unset -f ros
 
 printf '%d checks, %d failed\n' "${checks}" "${failures}"
 [[ "${failures}" -eq 0 ]]
