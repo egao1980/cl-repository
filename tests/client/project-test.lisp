@@ -203,7 +203,7 @@
 
 ;;; A throwaway project in a temp directory whose test-op runs CHECK (a form
 ;;; read in the test image); cmd-test runs it in a fresh image.
-(defun %fresh-image-test (name check &key pre-test (in-subprocess t) lisp properties)
+(defun %fresh-image-test (name check &key pre-test (in-subprocess t) lisp properties accept-no-tests)
   (with-asdf-state ()
     (let* ((dir (uiop:ensure-directory-pathname
                  (merge-pathnames (format nil "~a-~D/" name (random 1000000 (make-random-state t)))
@@ -224,12 +224,17 @@
                    ;; In process, a test-op that throws to CL-USER::EARLY-EXIT
                    ;; stands for one that ends the process midway.
                    (catch 'cl-user::early-exit
-                     (cl-repository-client/project:cmd-test
-                      :directory dir :system name :sync nil :lisp lisp
-                      :pre-test-file (and pre-test hook))
+                     (handler-bind ((cl-repository-client/project:no-tests-ran
+                                      (lambda (c)
+                                        (when accept-no-tests (continue c)))))
+                       (cl-repository-client/project:cmd-test
+                        :directory dir :system name :sync nil :lisp lisp
+                        :pre-test-file (and pre-test hook)))
                      :passed)
                  (cl-repository-client/project:test-image-exited-early ()
                    :exited-early)
+                 (cl-repository-client/project:no-tests-ran ()
+                   :no-tests)
                  (cl-repository-client/project:tests-failed (e)
                    (cl-repository-client/project::tests-failed-exit-code e)))))
         (asdf:clear-system name)
@@ -297,6 +302,65 @@
   (let ((result (%fresh-image-test "cl-repo-fresh-fail" "(error \"boom\")")))
     (ok (and (integerp result) (plusp result))))
   #-sbcl (skip "the test image needs SBCL"))
+
+(defun %empty-run-check (&key (exported t))
+  "A test-op body that signals the warning CL-REPO-EMPTY-FIXTURE:NOTHING-RAN,
+   as a test framework does for a run that found no tests, and returns."
+  (format nil "(progn (unless (find-package \"CL-REPO-EMPTY-FIXTURE\") ~
+                        (make-package \"CL-REPO-EMPTY-FIXTURE\" :use nil)) ~
+                      (let ((type (intern \"NOTHING-RAN\" \"CL-REPO-EMPTY-FIXTURE\"))) ~
+                        ~:[~;(export type \"CL-REPO-EMPTY-FIXTURE\") ~]~
+                        (eval (list 'define-condition type '(warning) '())) ~
+                        (warn type)))"
+          exported))
+
+(defun %drop-empty-fixture ()
+  (when (find-package "CL-REPO-EMPTY-FIXTURE")
+    (delete-package "CL-REPO-EMPTY-FIXTURE")))
+
+(deftest run-with-no-tests-fails
+  "A test-op that returns after the framework's no-tests warning makes
+   cmd-test signal NO-TESTS-RAN: a run that tested nothing is not green
+   (#512). The condition counts only when its name is exported."
+  (ok (equal '(("ROVE" "NO-TESTS-FOUND")) cl-repository-client/project:*no-tests-conditions*)
+      "Rove's exported warning is the default")
+  #+sbcl
+  (let ((cl-repository-client/project:*no-tests-conditions*
+          '(("CL-REPO-EMPTY-FIXTURE" "NOTHING-RAN"))))
+    (ok (eq :no-tests (%fresh-image-test "cl-repo-fresh-empty" (%empty-run-check)))
+        "fresh image")
+    (ok (eq :passed (%fresh-image-test "cl-repo-fresh-internal" (%empty-run-check :exported nil)))
+        "an internal symbol of that name is not the framework's condition")
+    (ok (eq :passed (%fresh-image-test "cl-repo-fresh-some" "(warn \"another warning\")"))
+        "other warnings do not fail the run")
+    (unwind-protect
+         (progn
+           (ok (eq :no-tests (%fresh-image-test "cl-repo-here-empty" (%empty-run-check)
+                                                :in-subprocess nil))
+               "this image")
+           (ok (eq :passed (%fresh-image-test "cl-repo-here-accepted" (%empty-run-check)
+                                              :in-subprocess nil :accept-no-tests t))
+               "CONTINUE accepts the run")
+           (ok (eq :passed (%fresh-image-test "cl-repo-fresh-accepted" (%empty-run-check)
+                                              :accept-no-tests t))
+               "CONTINUE accepts the fresh image's run"))
+      (%drop-empty-fixture)))
+  #-sbcl (skip "the test image needs SBCL"))
+
+(deftest no-tests-guard-is-in-the-test-form
+  "The test image's test form watches for the no-tests condition by name
+   (the image has no client), with and without a completion marker."
+  (let ((with-marker (car (last (cl-repository-client/project::test-image-forms
+                                 "demo" nil nil nil #p"marker.txt" "tok"))))
+        (without (car (last (cl-repository-client/project::test-image-forms "demo" nil nil)))))
+    (dolist (form (list with-marker without))
+      (ok (search "(asdf:test-system \"demo\")" form))
+      (ok (search "(\"ROVE\" \"NO-TESTS-FOUND\")" form))
+      (ok (let ((*package* (find-package :cl-user)))
+            (consp (read-from-string form)))
+          "the form reads"))
+    (ok (search "\"tok no-tests\"" with-marker))
+    (ok (search "ran no tests" without))))
 
 (deftest suite-exiting-0-midway-fails
   "A test-op that ends the test image with exit code 0 before ASDF:TEST-SYSTEM
