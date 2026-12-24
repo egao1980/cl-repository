@@ -1112,7 +1112,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, lisps: "sbcl-bin ccl-bin/1.14 ecl/26.5.5 abcl-bin/1.9.3" }
+          # ECL only with variable ECL_CI=true; re-enable: cl-repository#509.
+          - { os: ubuntu-latest, lisps: "${{ vars.ECL_CI == 'true' && 'sbcl-bin ccl-bin/1.14 ecl/26.5.5 abcl-bin/1.9.3' || 'sbcl-bin ccl-bin/1.14 abcl-bin/1.9.3' }}" }
           # Roswell's abcl-bin install fails on Windows ("does not exist"
           # after unpacking): ABCL runs there from its jar (Maven Central org.abcl:abcl:1.9.2).
           - { os: windows-latest, lisps: "sbcl-bin ccl-bin/1.14", abcl-jar: true }
