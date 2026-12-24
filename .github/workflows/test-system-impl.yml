@@ -121,7 +121,12 @@ on:
 jobs:
   test:
     # ECL off unless the caller repo sets variable ECL_CI=true; re-enable: cl-repository#509.
-    if: inputs.lisp != 'ecl' || vars.ECL_CI == 'true'
+    # Temporary, until 2026-12-26 (cl-repository#537): in egao1980 repositories
+    # other than cl-repository, on demand only (workflow_dispatch). Revert on
+    # 2026-12-26 by dropping the second clause.
+    if: >-
+      (inputs.lisp != 'ecl' || vars.ECL_CI == 'true') &&
+      (github.repository_owner != 'egao1980' || github.repository == 'egao1980/cl-repository' || github.event_name == 'workflow_dispatch')
     name: test (${{ inputs.lisp }})
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}

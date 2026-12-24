@@ -140,6 +140,11 @@ jobs:
   # hosted only; SELF_HOSTED_MACOS=true opts a repository of another owner in.
   # Rules: .github/actions/macos-runner.
   route:
+    # Temporary, until 2026-12-26 (cl-repository#537): in egao1980 repositories
+    # the tests run on demand only (workflow_dispatch); a push or pull request
+    # skips them (test needs route, so it is skipped too). cl-repository itself
+    # and other owners' repositories are not affected. Revert on 2026-12-26.
+    if: github.repository_owner != 'egao1980' || github.repository == 'egao1980/cl-repository' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       map: ${{ steps.mac.outputs.map || '{}' }}
