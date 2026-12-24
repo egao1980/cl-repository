@@ -27,16 +27,36 @@ exec ros +Q -- $0 "$@"
           (uiop:quit 1))))
 
 (progn
-  (flet ((client-tree ()
-           (or (uiop:getenv-absolute-directory "CL_REPOSITORY_CLIENT_DIR")
-               (let* ((script *load-pathname*)
-                      (dir (and script (uiop:pathname-directory-pathname script)))
-                      (parent (and dir (uiop:pathname-parent-directory-pathname dir))))
-                 (when (and parent
-                            (probe-file (merge-pathnames "cl-repository-client.asd" parent)))
-                   parent))
-               (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")
-               (error "cl-repo: cannot find cl-repository-client. Install it or set CL_REPOSITORY_DEST."))))
+  (labels ((newest-client (dest)
+             ;; The newest DEST/cl-oci-<version>/ that holds the client, as the
+             ;; command install.sh writes finds it. A copy of this script outside a
+             ;; client tree (ros install puts one in ~/.roswell/bin) with no
+             ;; CL_REPOSITORY_DEST finds install.sh's client this way (#511).
+             (flet ((version (dir)
+                      (let ((name (car (last (pathname-directory dir)))))
+                        (loop with start = (length "cl-oci-")
+                              for end = (position #\. name :start start)
+                              collect (or (parse-integer name :start start :end end :junk-allowed t) 0)
+                              while end
+                              do (setf start (1+ end)))))
+                    (newer (a b)
+                      (loop for x in a for y in (append b (make-list (length a) :initial-element 0))
+                            when (/= x y) return (> x y))))
+               (let ((clients (remove-if-not
+                               (lambda (dir) (probe-file (merge-pathnames "cl-repository-client.asd" dir)))
+                               (directory (merge-pathnames "cl-oci-*/" dest)))))
+                 (or (first (sort clients #'newer :key #'version))
+                     (error "cl-repo: cannot find cl-repository-client. Install it or set CL_REPOSITORY_DEST.")))))
+           (client-tree ()
+             (or (uiop:getenv-absolute-directory "CL_REPOSITORY_CLIENT_DIR")
+                 (let* ((script *load-pathname*)
+                        (dir (and script (uiop:pathname-directory-pathname script)))
+                        (parent (and dir (uiop:pathname-parent-directory-pathname dir))))
+                   (when (and parent
+                              (probe-file (merge-pathnames "cl-repository-client.asd" parent)))
+                     parent))
+                 (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")
+                 (newest-client (merge-pathnames ".cl-repository-client/" (user-homedir-pathname))))))
     ;; Run straight from an installed client (install.sh's
     ;; <dest>/cl-oci-<ver>/, a setup-client tree) with no CL_REPOSITORY_DEST,
     ;; as `ros -L ccl-bin +Q -- <dest>/cl-oci-<ver>/roswell/cl-repo.ros` does:

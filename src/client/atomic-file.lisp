@@ -1,7 +1,9 @@
 (defpackage :cl-repository-client/atomic-file
   (:use :cl)
   (:export #:with-atomic-output-file
+           #:with-data-syntax
            #:read-sexp-file
+           #:read-sexp-forms
            #:temp-file-name-p
            #:remove-stale-temp-files))
 (in-package :cl-repository-client/atomic-file)
@@ -39,11 +41,30 @@
                      :type (or (pathname-type path) :unspecific)
                      :defaults path)))
 
-(defun call-with-atomic-output-file (path thunk &key (element-type 'character))
+(defun same-file-octets-p (a b)
+  "True when files A and B hold the same octets. Compared in chunks: a layer
+   carries native libraries of a gigabyte (#507)."
+  (with-open-file (in-a a :element-type '(unsigned-byte 8) :if-does-not-exist nil)
+    (with-open-file (in-b b :element-type '(unsigned-byte 8) :if-does-not-exist nil)
+      (and in-a in-b
+           (= (file-length in-a) (file-length in-b))
+           (let ((buf-a (make-array 65536 :element-type '(unsigned-byte 8)))
+                 (buf-b (make-array 65536 :element-type '(unsigned-byte 8))))
+             (loop
+               (let ((n-a (read-sequence buf-a in-a))
+                     (n-b (read-sequence buf-b in-b)))
+                 (unless (and (= n-a n-b) (not (mismatch buf-a buf-b :end1 n-a :end2 n-b)))
+                   (return nil))
+                 (when (< n-a (length buf-a))
+                   (return t)))))))))
+
+(defun call-with-atomic-output-file (path thunk &key (element-type 'character) keep-identical)
   "Call THUNK with an output stream to a temp file, then rename onto PATH.
    Prevents concurrent writers from corrupting PATH and readers from seeing
    partial writes. The rename gives PATH a new inode: a process that has the
    old file open or mapped (a loaded shared library) keeps its contents.
+   KEEP-IDENTICAL true: when PATH already holds the temp's octets, the temp is
+   deleted and PATH left as it is (same inode, same mtime).
    When THUNK or the rename does not complete, the temp is deleted."
   (let* ((path (pathname path))
          (temp (temp-file-name path))
@@ -53,15 +74,19 @@
            (with-open-file (s temp :direction :output :if-exists :supersede
                                    :element-type element-type)
              (funcall thunk s))
-           (uiop:rename-file-overwriting-target temp (rename-target path temp))
-           (setf done t))
+           (unless (and keep-identical (same-file-octets-p temp path))
+             (uiop:rename-file-overwriting-target temp (rename-target path temp))
+             (setf done t)))
       (unless done
         (ignore-errors (delete-file temp))))))
 
-(defmacro with-atomic-output-file ((stream path &key (element-type ''character)) &body body)
-  "Like WITH-OPEN-FILE for output, but writes atomically via temp file + rename."
+(defmacro with-atomic-output-file ((stream path &key (element-type ''character) keep-identical)
+                                   &body body)
+  "Like WITH-OPEN-FILE for output, but writes atomically via temp file + rename.
+   KEEP-IDENTICAL: see CALL-WITH-ATOMIC-OUTPUT-FILE."
   `(call-with-atomic-output-file ,path (lambda (,stream) ,@body)
-                                 :element-type ,element-type))
+                                 :element-type ,element-type
+                                 :keep-identical ,keep-identical))
 
 (defun %digits-p (string start end)
   (and (< start end)
@@ -106,12 +131,37 @@
         (walk (uiop:ensure-directory-pathname directory))))
     count))
 
+(defmacro with-data-syntax (&body body)
+  "Run BODY with fixed reader and printer variables for cl-repo's data files
+   (cl-repo.lock, cl-repo.conf, file manifests, caches), whatever the
+   caller's are: the client also runs inside a user's image, where
+   *PRINT-LENGTH* or *PRINT-LEVEL* would write a lock that cannot be read
+   back, and *READ-BASE* or *PACKAGE* would change what is read (#517).
+   Standard syntax (package CL-USER), no read-time evaluation, lowercase
+   symbols, pretty printing at a right margin of 80, not readably."
+  `(with-standard-io-syntax
+       (let ((*read-eval* nil)
+             (*print-readably* nil)
+             (*print-case* :downcase)
+             (*print-pretty* t)
+             (*print-right-margin* 80))
+         ,@body)))
+
 (defun read-sexp-file (path)
-  "READ the first form from PATH with *READ-EVAL* disabled.
-   Returns NIL if the file is missing or empty.
+  "READ the first form from PATH WITH-DATA-SYNTAX, so with *READ-EVAL*
+   disabled. Returns NIL if the file is missing or empty.
    Use for local data files (lockfiles, caches, manifests) whose contents
    must never execute code via #. reader macros."
+  (first (read-sexp-forms path :count 1)))
+
+(defun read-sexp-forms (path &key count)
+  "The forms of PATH, read WITH-DATA-SYNTAX (no read-time evaluation): all
+   of them, or the first COUNT. NIL if the file is missing or empty."
   (when (probe-file path)
     (with-open-file (s path :direction :input)
-      (let ((*read-eval* nil))
-        (read s nil nil)))))
+      (with-data-syntax
+          (loop with eof = '#:eof
+                for n from 0
+                for form = (if (and count (>= n count)) eof (read s nil eof))
+                until (eq form eof)
+                collect form)))))

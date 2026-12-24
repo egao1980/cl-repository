@@ -1,5 +1,6 @@
 (defpackage :cl-oci-client/registry
   (:use :cl)
+  (:import-from :cl-oci-client/env #:env-integer)
   (:import-from :cl-oci-client/conditions #:registry-error #:auth-error #:not-found-error
                 #:credentials-rejected #:error-body-text)
   (:import-from :bordeaux-threads #:make-lock #:with-lock-held)
@@ -247,9 +248,7 @@
 
 (defun blob-timeout ()
   "*BLOB-TIMEOUT*, or CL_REPO_BLOB_TIMEOUT when that is a positive integer."
-  (let* ((v (uiop:getenv "CL_REPO_BLOB_TIMEOUT"))
-         (n (and v (plusp (length v)) (parse-integer v :junk-allowed t))))
-    (if (and n (plusp n)) n *blob-timeout*)))
+  (env-integer "CL_REPO_BLOB_TIMEOUT" *blob-timeout* :min 1))
 
 ;;; Transient failures (cl-repository#246)
 ;;;
@@ -284,9 +283,7 @@
 
 (defun registry-retries ()
   "*REGISTRY-RETRIES*, or CL_REPO_REGISTRY_RETRIES when that is an integer >= 0."
-  (let* ((v (uiop:getenv "CL_REPO_REGISTRY_RETRIES"))
-         (n (and v (plusp (length v)) (parse-integer v :junk-allowed t))))
-    (if (and n (>= n 0)) n *registry-retries*)))
+  (env-integer "CL_REPO_REGISTRY_RETRIES" *registry-retries* :min 0))
 
 (defun retry-after-seconds (headers)
   "The delay-seconds of a Retry-After header in HEADERS, or NIL (absent, or

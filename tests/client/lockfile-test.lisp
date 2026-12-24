@@ -36,6 +36,54 @@
              (ok (string= (lockfile-entry-version (second loaded)) "0.24.1"))))
       (when (probe-file tmp-path) (delete-file tmp-path)))))
 
+(deftest issue-517-data-files-ignore-the-callers-io-syntax
+  "cl-repository#517: the client runs in a user's image too. A lock and a
+   config written and read with *PRINT-LENGTH* 2, *PRINT-LEVEL* 1,
+   *READ-BASE* 16 and another *PACKAGE* give the same data and the same
+   file text as under standard syntax."
+  (let* ((dir (uiop:ensure-directory-pathname
+               (format nil "~a/cl-repo-517-~36r/" (uiop:temporary-directory)
+                       (random (expt 36 6) (make-random-state t)))))
+         (entries (loop for (system version) in '(("alexandria" "1.4") ("babel" "0.5.0")
+                                                  ("cffi" "0.24.1") ("usocket" "10"))
+                        collect (make-instance 'lockfile-entry :system system :version version
+                                                               :index-digest "sha256:aaa"
+                                                               :registry "https://ghcr.io")))
+         (inputs '(("a.asd" "sha256:1") ("b.asd" "sha256:2") ("c.asd" "sha256:3")))
+         (config '(:default-source :oci
+                   :registries (("https://ghcr.io" :namespace "egao1980/cl-systems"))
+                   :rules ((:deny "a") (:deny "b") (:allow "c"))
+                   :retries 10))
+         (scratch (or (find-package "CL-REPO-517-SCRATCH")
+                      (make-package "CL-REPO-517-SCRATCH" :use '()))))
+    (ensure-directories-exist dir)
+    (flet ((write-both (lock conf)
+             (write-lockfile entries lock inputs)
+             (cl-repository-client/config:write-config config conf))
+           (read-both (lock conf)
+             (list (mapcar (lambda (e) (list (lockfile-entry-system e) (lockfile-entry-version e)))
+                           (read-lockfile lock))
+                   (read-lockfile-inputs lock)
+                   (cl-repository-client/config:read-config conf))))
+      (unwind-protect
+           (let* ((lock (merge-pathnames "std.lock" dir))
+                  (conf (merge-pathnames "std.conf" dir))
+                  (odd-lock (merge-pathnames "odd.lock" dir))
+                  (odd-conf (merge-pathnames "odd.conf" dir))
+                  (expected (progn (with-standard-io-syntax (write-both lock conf))
+                              (with-standard-io-syntax (read-both lock conf)))))
+             (let ((*print-length* 2) (*print-level* 1) (*print-base* 16) (*print-radix* t)
+                   (*print-case* :capitalize) (*print-pretty* nil) (*print-circle* t)
+                   (*read-base* 16) (*package* scratch))
+               (write-both odd-lock odd-conf)
+               (ok (equal expected (read-both odd-lock odd-conf)) "same data back")
+               (ok (equal expected (read-both lock conf)) "the standard files read the same"))
+             (ok (equal (uiop:read-file-string lock) (uiop:read-file-string odd-lock))
+                 "same lock text")
+             (ok (equal (uiop:read-file-string conf) (uiop:read-file-string odd-conf))
+                 "same config text"))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
+
 (deftest lockfile-add-entry
   (let ((tmp-path (merge-pathnames "cl-repo-add-test.lock" (uiop:temporary-directory))))
     (unwind-protect

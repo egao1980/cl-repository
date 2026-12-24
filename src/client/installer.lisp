@@ -903,25 +903,27 @@
              never (string= name ".." :start1 start :end1 end)
              until (>= end (length name)))))
 
-(defun file-has-octets-p (path content)
-  "True when PATH holds exactly CONTENT."
-  (with-open-file (in path :element-type '(unsigned-byte 8) :if-does-not-exist nil)
-    (and in
-         (= (file-length in) (length content))
-         (let ((buf (make-array (length content) :element-type '(unsigned-byte 8))))
-           (and (= (read-sequence buf in) (length content))
-                (equalp buf content))))))
-
-(defun install-file-octets (path content)
-  "Write CONTENT to PATH without touching a file another process (or this
-   one) has open. Identical content is left alone; anything else goes to a
-   temp file renamed over PATH. Writing in place (:supersede truncates the
-   same inode) rewrote the code pages of a shared library this image had
-   mapped: a sync that re-extracted cl-stack-brotli after the HTTP layer had
-   loaded libbrotli corrupted the process (MEMORY-FAULT in dlopen)."
-  (unless (file-has-octets-p path content)
-    (with-atomic-output-file (out path :element-type '(unsigned-byte 8))
-      (write-sequence content out))))
+(defun install-file-from-stream (path stream size)
+  "Copy the next SIZE octets of STREAM to PATH, in chunks: a layer carries
+   native libraries of a gigabyte, and holding one whole (twice, to compare
+   it with the file on disk) ran a 4 GB client out of heap (#507). The copy
+   goes to a temp file renamed over PATH, never written in place:
+   :supersede truncates the same inode and rewrote the code pages of a
+   shared library this image had mapped (a sync that re-extracted
+   cl-stack-brotli after the HTTP layer had loaded libbrotli corrupted the
+   process, MEMORY-FAULT in dlopen). Identical content leaves PATH alone.
+   Signals an error when STREAM ends before SIZE octets."
+  (let ((buffer (make-array (min size 65536) :element-type '(unsigned-byte 8))))
+    (with-atomic-output-file (out path :element-type '(unsigned-byte 8) :keep-identical t)
+      (loop with left = size
+            while (plusp left)
+            do (let* ((want (min left (length buffer)))
+                      (got (read-sequence buffer stream :end want)))
+                 (when (< got want)
+                   (error "Layer ends inside ~a: ~d of ~d octets"
+                          (uiop:native-namestring path) (- size (- left got)) size))
+                 (write-sequence buffer out :end got)
+                 (decf left got))))))
 
 (defun extract-tar-stream (stream target-dir &key strip-prefix)
   "Extract tar entries from STREAM to TARGET-DIR.
@@ -956,15 +958,13 @@
                  (ensure-directories-exist (merge-pathnames (format nil "~a/" name) target-dir))
                  (skip-tar-data stream size))
                 ((or (= type (char-code #\0)) (= type 0))
-                 (let* ((content (make-array size :element-type '(unsigned-byte 8)))
-                        (path (merge-pathnames name target-dir)))
-                   (read-sequence content stream)
+                 (let ((path (merge-pathnames name target-dir)))
+                   (ensure-directories-exist path)
+                   (install-file-from-stream path stream size)
                    (let ((remainder (mod size 512)))
                      (when (plusp remainder)
                        (let ((pad (make-array (- 512 remainder) :element-type '(unsigned-byte 8))))
                          (read-sequence pad stream))))
-                   (ensure-directories-exist path)
-                   (install-file-octets path content)
                    (when (logtest #o111 (parse-tar-mode header))
                      (push path executables))))
                 (t

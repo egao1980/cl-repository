@@ -1,7 +1,8 @@
 (defpackage :cl-repository-client/lockfile
   (:use :cl)
   (:import-from :cl-repository-client/target-lisps #:target-record-p)
-  (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:read-sexp-file)
+  (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:with-data-syntax
+                #:read-sexp-file #:read-sexp-forms)
   (:export #:lockfile-entry
            #:lockfile-entry-system
            #:lockfile-entry-version
@@ -85,17 +86,10 @@
   "The form (KEY value) after the entries of the lockfile at PATH: its
    value, or :NONE when there is no such record or no lock. The reader does
    not evaluate (#. is refused)."
-  (if (probe-file path)
-      (with-open-file (s path :direction :input)
-        (let ((*read-eval* nil)
-              (eof '#:eof))
-          (read s nil eof)
-          (loop for form = (read s nil eof)
-                until (eq form eof)
-                when (and (consp form) (eq (first form) key) (consp (rest form)))
-                  return (second form)
-                finally (return :none))))
-      :none))
+  (loop for form in (rest (read-sexp-forms path))
+        when (and (consp form) (eq (first form) key) (consp (rest form)))
+          return (second form)
+        finally (return :none)))
 
 (defun read-lockfile-inputs (&optional (path (lockfile-path)))
   "The inputs record of the lockfile at PATH: a list of (name digest), sorted
@@ -128,10 +122,10 @@
   "Write a lockfile from a list of LOCKFILE-ENTRY objects. INPUTS, a list of
    (name digest) (READ-LOCKFILE-INPUTS), is written after them unless :NONE;
    LISPS, ((family . features) ...) (READ-LOCKFILE-LISPS), after that
-   unless :NONE."
+   unless :NONE. The caller's printer variables do not apply (#517)."
   (with-atomic-output-file (s path)
-    (format s ";;; cl-repo.lock -- auto-generated, do not edit~%")
-    (let ((*print-case* :downcase))
+    (with-data-syntax
+        (format s ";;; cl-repo.lock -- auto-generated, do not edit~%")
       (prin1 (mapcar #'entry-to-plist entries) s)
       (terpri s)
       (unless (eq inputs :none)

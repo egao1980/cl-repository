@@ -13,6 +13,7 @@
 
 (defpackage :cl-oci-client/http
   (:use :cl)
+  (:import-from :cl-oci-client/env #:env-integer)
   (:import-from :http-protocol
                 #:*http-backend*
                 #:make-http-client
@@ -337,11 +338,10 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
    the request's whole timeout (30 s, or an hour for a blob).")
 
 (defun connect-timeout ()
-  (let* ((v (uiop:getenv "CL_REPO_CONNECT_TIMEOUT"))
-         (n (and v (plusp (length v)) (parse-integer v :junk-allowed t))))
-    (if (and n (>= n 0))
-        (and (plusp n) n)
-        *connect-timeout*)))
+  "*CONNECT-TIMEOUT*, or CL_REPO_CONNECT_TIMEOUT when that is an integer >= 0;
+   NIL for 0 (no connect bound)."
+  (let ((n (env-integer "CL_REPO_CONNECT_TIMEOUT" *connect-timeout* :min 0)))
+    (and n (plusp n) n)))
 
 (defun request-timeout (timeout)
   "TIMEOUT (NIL, seconds, a plist or an HTTP-TIMEOUT) with its connect phase
@@ -476,9 +476,9 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
    overrides it; 1 sends them one at a time.")
 
 (defun batch-concurrency ()
-  (let* ((v (uiop:getenv "CL_REPO_FETCH_JOBS"))
-         (n (and v (plusp (length v)) (parse-integer v :junk-allowed t))))
-    (max 1 (if (and n (plusp n)) n *batch-concurrency*))))
+  "*BATCH-CONCURRENCY*, or CL_REPO_FETCH_JOBS when that is a positive integer;
+   at least 1."
+  (max 1 (env-integer "CL_REPO_FETCH_JOBS" *batch-concurrency* :min 1)))
 
 (defun %event (name)
   "Function NAME of event-protocol, loaded with the async backend only."

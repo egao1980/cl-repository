@@ -2,6 +2,7 @@
   (:use :cl)
   (:import-from :cl-repository-client/installer #:systems-root #:install-truename
                 #:install-result-path #:install-result-name #:install-result-fresh)
+  (:import-from :cl-repository-client/integrity #:load-manifest)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version)
   (:import-from :cl-oci-client/pin #:install-search-after-pin)
   (:import-from :cl-repository-client/client-tree
@@ -232,12 +233,25 @@
 
 (defun redundant-copy-p (found own)
   "True when loading FOUND instead of OWN changes nothing: the .asd files are
-   byte-identical and OWN's install has no native/ overlay (natives install
-   into the system's own directory, not into the bundles). Such entries are
-   dropped from *OWN-COPIES*, which a fresh image gets on its command line
-   (#212: ~500 installs made it ~12 KB, a third of Windows' limit)."
-  (and (not (probe-file (merge-pathnames "native/" (uiop:pathname-directory-pathname own))))
-       (equalp (%file-octets found) (%file-octets own))))
+   byte-identical, OWN's install has no native/ overlay (natives install
+   into the system's own directory, not into the bundles), and, when both
+   installs have file manifests, FOUND's install holds every file of OWN's
+   byte for byte (#516: clack-handler-hunchentoot 0.5.0.1 bundles a
+   clack-socket.asd identical to clack-socket 0.2.0's, from another commit).
+   Such entries are dropped from *OWN-COPIES*, which a fresh image gets on
+   its command line (#212: ~500 installs made it ~12 KB, a third of
+   Windows' limit)."
+  (let ((own-dir (uiop:pathname-directory-pathname own)))
+    (and (not (probe-file (merge-pathnames "native/" own-dir)))
+         (equalp (%file-octets found) (%file-octets own))
+         (let ((found-files (load-manifest (uiop:pathname-directory-pathname found)))
+               (own-files (load-manifest own-dir)))
+           (or (not (and found-files own-files))
+               (every (lambda (entry)
+                        ;; the generated registry index describes the whole package
+                        (or (equal (car entry) ".cl-source-registry.cache")
+                            (member entry found-files :test #'equal)))
+                      own-files))))))
 
 (defvar *own-copies* '()
   "OWN-INSTALL-COPIES of the current source registry (REFRESH-OWN-COPIES).")

@@ -1,8 +1,10 @@
 (defpackage :cl-oci/tests/serialization-test
   (:use :cl :rove)
   (:import-from :cl-oci/serialization #:to-json-string #:from-json-string #:from-json)
-  (:import-from :cl-oci/manifest #:make-manifest #:manifest-schema-version #:manifest-layers)
-  (:import-from :cl-oci/image-index #:make-image-index #:image-index-manifests)
+  (:import-from :cl-oci/conditions #:oci-parse-error)
+  (:import-from :cl-oci/manifest #:manifest #:make-manifest #:manifest-schema-version
+                #:manifest-layers)
+  (:import-from :cl-oci/image-index #:image-index #:make-image-index #:image-index-manifests)
   (:import-from :cl-oci/descriptor #:make-descriptor #:descriptor-media-type #:descriptor-size)
   (:import-from :cl-oci/digest #:parse-digest #:format-digest #:digest-algorithm)
   (:import-from :cl-oci/platform #:make-platform #:platform-os)
@@ -119,3 +121,12 @@
       (ok (string= (getf (cdr libffi) :search-path) "native/"))
       ;; bare name normalizes to (NAME) with an empty plist
       (ok (and plain (null (cdr plain)))))))
+
+(deftest from-json-of-an-unknown-class-signals
+  "cl-repository#523: FROM-JSON dispatches on cl-oci's class symbols. A
+   symbol that only shares a name (or an unknown one) is an OCI-PARSE-ERROR,
+   not a manifest."
+  (let ((json (to-json-string (make-test-manifest))))
+    (ok (typep (from-json 'manifest json) 'manifest))
+    (ok (signals (from-json :manifest json) 'oci-parse-error) "a keyword of the same name")
+    (ok (signals (from-json 'no-such-oci-class json) 'oci-parse-error) "an unknown class")))

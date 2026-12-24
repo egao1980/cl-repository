@@ -234,15 +234,32 @@ jobs:
           esac
           echo "client ${CL_REPOSITORY_CLIENT_VERSION} ${CL_REPOSITORY_CLIENT_DIGEST} in ${CL_REPOSITORY_DEST}"
           mkdir -p "${RUNNER_TEMP}/bin-load"
+          load_client() {
+            (cd "${RUNNER_TEMP}/bin-load" && CL_REPO_CI_PHASE=load-client \
+               ros dynamic-space-size=4096 -l "${GITHUB_WORKSPACE}/.github/actions/ci/run.lisp" -q) \
+              > "$1" 2>&1 || { tail -40 "$1"; exit 1; }
+            tail -2 "$1"
+          }
+          fasl_keys() { (cd "${CL_REPOSITORY_DEST}/_fasl" 2>/dev/null && find . -mindepth 1 -maxdepth 1 -type d -print | sed 's|^\./||' | sort | paste -sd ' ' -) || true; }
+          shipped="$(fasl_keys)"
           log="${RUNNER_TEMP}/bin-load.log"
-          (cd "${RUNNER_TEMP}/bin-load" && CL_REPO_CI_PHASE=load-client \
-             ros dynamic-space-size=4096 -l "${GITHUB_WORKSPACE}/.github/actions/ci/run.lisp" -q) \
-            > "${log}" 2>&1 || { tail -40 "${log}"; exit 1; }
-          tail -2 "${log}"
+          load_client "${log}"
           if grep -q "; compiling file" "${log}"; then
-            grep "; compiling file" "${log}" | head -20
-            echo "::error::the prebuilt client compiled"
-            exit 1
+            # A Lisp whose fasl key the prebuilt client does not ship (another
+            # SBCL on a self-hosted Mac, #533) compiles once into its own
+            # _fasl/<key>/. A shipped key that compiles is the failure.
+            if [[ "$(fasl_keys)" == "${shipped}" ]]; then
+              grep "; compiling file" "${log}" | head -20
+              echo "::error::the prebuilt client compiled (shipped fasls: ${shipped})"
+              exit 1
+            fi
+            echo "::notice::this Lisp has no prebuilt fasls (shipped: ${shipped}); compiled once into _fasl/"
+            load_client "${log}.2"
+            if grep -q "; compiling file" "${log}.2"; then
+              grep "; compiling file" "${log}.2" | head -20
+              echo "::error::the prebuilt client compiled again on a second load"
+              exit 1
+            fi
           fi
 
       - name: A second setup finds the tree in place

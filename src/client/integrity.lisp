@@ -2,8 +2,8 @@
   (:use :cl)
   (:import-from :cl-oci/runtime #:*quiet* #:msg)
   (:import-from :cl-oci/digest #:compute-file-digest #:format-digest)
-  (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:read-sexp-file
-                #:remove-stale-temp-files)
+  (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:with-data-syntax
+                #:read-sexp-file #:remove-stale-temp-files)
   (:export #:record-file-manifest
            #:load-manifest
            #:verify-installed-system
@@ -86,10 +86,10 @@
                           files)))
     (with-atomic-output-file (s manifest-path)
       (format s ";;; cl-repo file manifest -- auto-generated, do not edit~%")
-      (let ((*print-case* :downcase))
-        (prin1 `((:manifest-version . 1)
-                 (:files . ,entries))
-               s))
+      (with-data-syntax
+          (prin1 `((:manifest-version . 1)
+                   (:files . ,entries))
+                 s))
       (terpri s))
     (msg "~&  Recorded file manifest (~d files)~%" (length entries))
     entries))

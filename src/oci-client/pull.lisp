@@ -6,6 +6,8 @@
   (:import-from :cl-oci/media-types #:+oci-image-manifest-v1+ #:+oci-image-index-v1+
                 #:+docker-manifest-v2+ #:+docker-manifest-list-v2+)
   (:import-from :cl-oci/serialization #:from-json)
+  (:import-from :cl-oci/manifest #:manifest)
+  (:import-from :cl-oci/image-index #:image-index)
   (:import-from :yason)
   (:export #:pull-manifest
            #:pull-manifest-raw

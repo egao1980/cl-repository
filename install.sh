@@ -149,10 +149,51 @@ cp "$work/cl-repo" "$BIN_DIR/.cl-repo.new.$$"
 chmod +x "$BIN_DIR/.cl-repo.new.$$"
 mv -f "$BIN_DIR/.cl-repo.new.$$" "$BIN_DIR/cl-repo"
 
+# Windows (#511): PowerShell and cmd.exe cannot run the extensionless sh
+# command. cl-repo.cmd beside it runs that command with the Git Bash this
+# script runs under, so the newest client is still found at run time and an
+# upgrade needs no new launcher.
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*)
+    # /usr/bin first on PATH: the sh command uses ls, sort and tail, and a
+    # bash started from cmd.exe is not a login shell.
+    bash_unix="$(command -v bash)"
+    bash_exe="$(cygpath -w "$bash_unix")"
+    usr_bin="$(cygpath -w "$(dirname "$bash_unix")")"
+    printf '@echo off\r\nrem cl-repo for PowerShell and cmd.exe, written by cl-repository'"'"'s install.sh:\r\nrem runs the sh command cl-repo beside this file with Git Bash.\r\nsetlocal\r\nset "PATH=%s;%%PATH%%"\r\n"%s" "%%~dp0cl-repo" %%*\r\nexit /b %%ERRORLEVEL%%\r\n' \
+      "$usr_bin" "$bash_exe" > "$BIN_DIR/.cl-repo.cmd.new.$$"
+    mv -f "$BIN_DIR/.cl-repo.cmd.new.$$" "$BIN_DIR/cl-repo.cmd"
+    ;;
+esac
+
 # rename(2) of $1 onto $2. mv would move $1 into $2 when $2 is a symlink to a
 # directory (GNU wants -T, BSD -h); os.replace renames onto the link itself.
+# Windows (#503): MoveFileEx does not replace a directory, a link to one
+# included, so os.replace is refused there. Then the old link is removed and
+# the new one renamed in its place: not atomic, DEST is missing between the
+# two calls, as in the one-time move of a plain-directory client below. A
+# failed rename puts the old link back.
 replace_path() {
-  "$PY" -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"
+  "$PY" - "$1" "$2" <<'PY'
+import os, sys
+src, dst = sys.argv[1], sys.argv[2]
+try:
+    os.replace(src, dst)
+except PermissionError:
+    junction = getattr(os.path, "isjunction", lambda p: False)
+    if not (os.path.islink(dst) or junction(dst)):
+        raise
+    old = os.readlink(dst)
+    try:
+        os.unlink(dst)
+    except OSError:
+        os.rmdir(dst)
+    try:
+        os.rename(src, dst)
+    except OSError:
+        os.symlink(old, dst, target_is_directory=True)
+        raise
+PY
 }
 
 # The previous release, kept by the pruning below.
