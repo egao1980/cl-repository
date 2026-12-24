@@ -1757,7 +1757,7 @@ install tree, since the project's .asd is read in this image."
     (remove nil
             (list (asdf-require-form)
                   (format nil "~S" (output-translations-form))
-                  (let ((lock (fasl-lock-form)))
+                  (let ((lock (fasl-lock-form own-directories)))
                     (when lock (format nil "~S" lock)))
                   (let ((jna (abcl-jna-form)))
                     (when jna (format nil "~S" jna)))
@@ -2093,7 +2093,7 @@ install tree, since the project's .asd is read in this image."
     (format nil "(progn ~a (require \"asdf\") ~s ~s ~s (funcall (find-symbol \"INITIALIZE-SOURCE-REGISTRY\" \"ASDF\") '~s) ~a)"
             (if debugger "" *no-debugger-form*)
             (output-translations-form)
-            (fasl-lock-form)
+            (fasl-lock-form (list directory))
             (abcl-jna-form)
             (namestrings (source-registry-form (project-registry-directories directory)
                                                :locked (locked-versions directory)
