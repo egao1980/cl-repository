@@ -77,7 +77,7 @@
 ("encoding-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/encoding-protocol" :ref nil :branch nil :tag nil)
-  :version "github-106af4ee495e66ea3c827fd6586fdda25daf960d"))
+  :version "github-109e7c7792af79c02dff64e2893e51a0cb9cff67"))
 ("concurrency-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/concurrency-protocol" :ref nil :branch nil :tag nil)
