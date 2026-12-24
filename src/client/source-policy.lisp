@@ -12,7 +12,8 @@
            #:registry-allowed-p
            #:ql-allowed-by-rules-p
            #:apply-source-config
-           #:call-with-policy-overrides))
+           #:call-with-policy-overrides
+           #:with-policy-overrides))
 (in-package :cl-repository-client/source-policy)
 
 (defvar *source-policy* (make-hash-table :test 'equal)
@@ -157,27 +158,27 @@
 ;;; Scoped overrides for load-system keyword args
 
 (defun call-with-policy-overrides (sources deny allow default-source thunk)
-  "Call THUNK with temporary source policy overrides.
-   Restores original state on exit."
-  (let ((saved-policy (copy-hash-table *source-policy*))
-        (saved-rules (copy-list *source-rules*))
-        (saved-default *default-source*))
-    (unwind-protect
-         (progn
-           (when default-source
-             (setf *default-source* default-source))
-           (dolist (s sources)
-             (when (and (listp s) (>= (length s) 2))
-               (setf (gethash (string-downcase (first s)) *source-policy*)
-                     (second s))))
-           (dolist (d deny)
-             (etypecase d
-               (string (push (list :deny d) *source-rules*))
-               (cons (push d *source-rules*))))
-           (dolist (a allow)
-             (when (consp a)
-               (push a *source-rules*)))
-           (funcall thunk))
-      (setf *source-policy* saved-policy
-            *source-rules* saved-rules
-            *default-source* saved-default))))
+  "Call THUNK with the source policy extended: SOURCES ((name source) ...)
+   over a copy of *SOURCE-POLICY*, DENY and ALLOW rules ahead of
+   *SOURCE-RULES*, DEFAULT-SOURCE when given. The three are bound, not set:
+   other threads keep the global policy while THUNK runs (#521)."
+  (let ((*source-policy* (copy-hash-table *source-policy*))
+        (*source-rules* *source-rules*)
+        (*default-source* (or default-source *default-source*)))
+    (dolist (s sources)
+      (when (and (listp s) (>= (length s) 2))
+        (setf (gethash (string-downcase (first s)) *source-policy*)
+              (second s))))
+    (dolist (d deny)
+      (etypecase d
+        (string (push (list :deny d) *source-rules*))
+        (cons (push d *source-rules*))))
+    (dolist (a allow)
+      (when (consp a)
+        (push a *source-rules*)))
+    (funcall thunk)))
+
+(defmacro with-policy-overrides ((&key sources deny allow default-source) &body body)
+  "Run BODY with the source policy extended (CALL-WITH-POLICY-OVERRIDES)."
+  `(call-with-policy-overrides ,sources ,deny ,allow ,default-source
+                               (lambda () ,@body)))

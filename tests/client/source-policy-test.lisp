@@ -152,3 +152,26 @@
     (ok (eq :any *default-source*))
     (ok (null (gethash "foo" *source-policy*)))
     (ok (null *source-rules*))))
+
+(deftest issue-521-overrides-are-bound-per-thread
+  "#521: the overrides were set globally, so every thread saw them while one
+   install ran. They are bound now: another thread sees the global policy."
+  (flet ((seen-elsewhere ()
+           (let (seen)
+             (bordeaux-threads:join-thread
+              (bordeaux-threads:make-thread
+               (lambda ()
+                 (setf seen (list *default-source*
+                                  (copy-list *source-rules*)
+                                  (gethash "p521" *source-policy*))))))
+             seen)))
+    (let ((before (seen-elsewhere))
+          (during nil))
+      (cl-repository-client/source-policy:with-policy-overrides
+          (:sources '(("p521" :ql)) :deny '("d521") :default-source :ql)
+        (ok (eq :ql *default-source*) "this thread: the override")
+        (ok (system-denied-p "d521"))
+        (ok (eq :ql (gethash "p521" *source-policy*)))
+        (setf during (seen-elsewhere)))
+      (ok (equal before during) (format nil "another thread: ~s" during))
+      (ok (equal before (seen-elsewhere)) "after: as before"))))
