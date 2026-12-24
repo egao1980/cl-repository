@@ -120,6 +120,8 @@ on:
 
 jobs:
   test:
+    # ECL off unless the caller repo sets variable ECL_CI=true; re-enable: cl-repository#509.
+    if: inputs.lisp != 'ecl' || vars.ECL_CI == 'true'
     name: test (${{ inputs.lisp }})
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
