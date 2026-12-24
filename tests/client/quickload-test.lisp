@@ -1247,6 +1247,52 @@
                  (ok (member "cl-repo-212-newer" mapped :test #'string=) "different .asd: kept")))
           (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore))))))
 
+(deftest issue-516-bundled-copy-from-another-commit-is-mapped
+  "cl-repository#516: clack-handler-hunchentoot 0.5.0.1 bundles a clack-socket.asd
+   byte-identical to clack-socket 0.2.0's own, from another commit of the
+   checkout. The .asd alone does not make the copy redundant: with file
+   manifests on both sides, the own install's files must all be in the
+   bundle, byte for byte, or the own install stays mapped."
+  (with-asdf-state ()
+    (let* ((tmp (uiop:ensure-directory-pathname
+                 (format nil "~a/cl-repo-516-~36r/" (uiop:temporary-directory)
+                         (random (expt 36 6) (make-random-state t)))))
+           (root (merge-pathnames "systems/" tmp))
+           (bundle (merge-pathnames "cl-repo-516-bundler/0.1.0/" root))
+           (cl-repository-client/installer::*systems-root* root)
+           (cl-repository-client/asdf-integration:*locked-versions* '())
+           (cl-repository-client/asdf-integration:*own-copies* '())
+           (asdf:*system-definition-search-functions* (copy-list asdf:*system-definition-search-functions*)))
+      (flet ((write-file (dir name text)
+               (let ((file (merge-pathnames name dir)))
+                 (ensure-directories-exist file)
+                 (with-open-file (o file :direction :output :if-exists :supersede)
+                   (write-string text o)))))
+        (write-file bundle "cl-repo-516-bundler.asd" "(defsystem \"cl-repo-516-bundler\")")
+        (dolist (spec '(("cl-repo-516-same" "(a)" "(a)")
+                        ("cl-repo-516-other" "(a)" "(b)")))
+          (destructuring-bind (name bundled own) spec
+            (let ((own-dir (merge-pathnames (format nil "~a/1.0/" name) root))
+                  (asd (format nil "(defsystem ~s :version \"1.0\")" name))
+                  (src (format nil "src/~a.lisp" name)))
+              (write-file bundle (format nil "~a.asd" name) asd)
+              (write-file own-dir (format nil "~a.asd" name) asd)
+              (write-file bundle src bundled)
+              (write-file own-dir src own)
+              (cl-repository-client/integrity:record-file-manifest own-dir))))
+        (cl-repository-client/integrity:record-file-manifest bundle)
+        (unwind-protect
+             (progn
+               (asdf:initialize-source-registry
+                `(:source-registry (:tree ,(namestring bundle)) (:tree ,(namestring root))
+                  :ignore-inherited-configuration))
+               (let ((mapped (mapcar #'car (cl-repository-client/asdf-integration:refresh-own-copies root))))
+                 (ok (not (member "cl-repo-516-same" mapped :test #'string=))
+                     "same .asd, same files: dropped")
+                 (ok (member "cl-repo-516-other" mapped :test #'string=)
+                     "same .asd, another file differs: kept")))
+          (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore))))))
+
 ;;; cl-repository#287: an alias mount (a provider's image pushed under a
 ;;; provided name's tag) newer than the package's own newest release.
 ;;; blackboard-protocol:0.3.0 holds capability-protocol 0.3.0, which also
