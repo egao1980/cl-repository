@@ -1076,7 +1076,8 @@
           (ignore-errors (asdf:clear-system e)))))
     ;; One pass only sees the SUT asd. After installing a package-inferred
     ;; system (rove → rove/core/assertion → dissect), re-walk until fixpoint.
-    (let ((prev nil))
+    (let ((prev nil)
+          (rescanned nil))
       (loop
         (multiple-value-bind (targets minimums closure)
             (collect-missing-asdf-deps local-roots extras)
@@ -1090,29 +1091,41 @@
                   unless (member package targets :test #'string=)
                     do (setf targets (append targets (list package)))
                        (push (cons package newer) minimums)))
-          (when (or (null targets)
-                    (equal (sort (copy-list targets) #'string<)
-                           (sort (copy-list prev) #'string<)))
-            (when targets
-              (error (make-unsatisfied-dependencies targets minimums)))
-            (return))
-          (msg "~&; cl-repo: ensure deps for local ~a → ~{~a~^, ~}~%" name targets)
-          (dolist (target targets)
-            (ensure-systems (list target)
-                            :silent silent :version version :force force
-                            :minimum (cdr (assoc target minimums :test #'string=))
-                            :sources sources :deny deny :allow allow
-                            :default-source default-source
-                            :config-path config-path)
-            ;; Clearing drops a stale FIND-SYSTEM answer so the new .asd is
-            ;; read. A system this image runs keeps its registration:
-            ;; cleared, it is no longer COMPONENT-LOADED-P, so
-            ;; LOADED-COPY-SATISFIED-P stops counting the copy just
-            ;; installed, FIND-SYSTEM finds the older client copy again, and
-            ;; the next pass fails with "not in the registry" (#115).
-            (unless (or (pinned-system-p target) (asdf:component-loaded-p target))
-              (ignore-errors (asdf:clear-system target))))
-          (setf prev targets))))
+          (cond
+            ((null targets) (return))
+            ((equal (sort (copy-list targets) #'string<)
+                    (sort (copy-list prev) #'string<))
+             (unless (and (not rescanned)
+                          (some (lambda (target)
+                                  (system-already-installed-p (asdf-primary-system-name target)))
+                                targets))
+               (error (make-unsatisfied-dependencies targets minimums)))
+             ;; In the store but not found: another process installed it after
+             ;; this image's last scan, and its own check counted it installed
+             ;; (#530). Scan the store once more before giving up.
+             (setf rescanned t)
+             (configure-asdf-source-registry)
+             (dolist (target targets)
+               (unless (or (pinned-system-p target) (asdf:component-loaded-p target))
+                 (ignore-errors (asdf:clear-system target)))))
+            (t
+             (msg "~&; cl-repo: ensure deps for local ~a → ~{~a~^, ~}~%" name targets)
+             (dolist (target targets)
+               (ensure-systems (list target)
+                               :silent silent :version version :force force
+                               :minimum (cdr (assoc target minimums :test #'string=))
+                               :sources sources :deny deny :allow allow
+                               :default-source default-source
+                               :config-path config-path)
+               ;; Clearing drops a stale FIND-SYSTEM answer so the new .asd is
+               ;; read. A system this image runs keeps its registration:
+               ;; cleared, it is no longer COMPONENT-LOADED-P, so
+               ;; LOADED-COPY-SATISFIED-P stops counting the copy just
+               ;; installed, FIND-SYSTEM finds the older client copy again, and
+               ;; the next pass fails with "not in the registry" (#115).
+               (unless (or (pinned-system-p target) (asdf:component-loaded-p target))
+                 (ignore-errors (asdf:clear-system target))))
+             (setf prev targets))))))
     (values)))
 
 (defun load-system (systems &key silent version force
