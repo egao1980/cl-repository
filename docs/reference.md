@@ -320,7 +320,7 @@ The dependency walk reads literal `:depends-on` lists with `#+` and `#-` for eac
 
 The test image passes only when it exits 0 and has written a completion marker after `asdf:test-system` returned. An image that exits 0 partway through the suite fails with "the test image exited before the test-op finished" (condition `test-image-exited-early`). The `cl-repo` command checks the same when the suite runs in its own process (`CL_REPO_TEST_IN_PROCESS=1`, CCL, ECL, ABCL): for a `test` command line it makes an empty marker file, names it in `CL_REPO_TEST_MARKER` and runs the client as a child. The outermost `cl-repo test` writes `started` there and `done` once the suite has returned, and an exit 0 that left `started` fails. The `ci` action checks the same for its test phase.
 
-A system with no test-op exits 0.
+A system with no test-op exits 0. A test-op that ran no tests fails (#512): when the test framework signals its no-tests warning while the test-op runs, `cl-repo test` and the `ci` action fail with "the test-op ran no tests" (condition `no-tests-ran`, restart `continue`) although the test-op returned. The warning is `rove:no-tests-found`, exported from Rove 0.15.1; with an older Rove nothing is detected. `*no-tests-conditions*` lists the conditions.
 
 ### Coverage
 

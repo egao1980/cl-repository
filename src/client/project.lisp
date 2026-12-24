@@ -99,7 +99,9 @@
            #:local-dependency-missing
            #:local-dependency-path
            #:local-dependency-resolved
-           #:test-lisp-unavailable))
+           #:test-lisp-unavailable
+           #:no-tests-ran
+           #:*no-tests-conditions*))
 (in-package :cl-repository-client/project)
 
 (defvar *default-ql-dist* "https://beta.quicklisp.org/dist/quicklisp.txt"
@@ -1419,6 +1421,81 @@ install tree, since the project's .asd is read in this image."
    midway (e.g. CCL's kernel exiting once a thread-0 hand-off removed the
    toplevel), so the rest of the suite never ran."))
 
+(defvar *no-tests-conditions* '(("ROVE" "NO-TESTS-FOUND"))
+  "The conditions that say a test run found no tests, each a list (package
+   name, symbol name). One counts only while the symbol is external in its
+   package and names a condition type: Rove exports ROVE:NO-TESTS-FOUND (a
+   warning) from 0.15.1. `cl-repo test` fails a run whose test-op signalled
+   one (NO-TESTS-RAN, #512).")
+
+(define-condition no-tests-ran (tests-failed)
+  ()
+  (:report (lambda (c s)
+             (format s "cl-repo: testing ~a failed: the test-op ran no tests ~
+                        (it signalled~{ ~a:~a~^ or~})"
+                     (tests-failed-system c)
+                     (apply #'append *no-tests-conditions*))))
+  (:documentation "The test-op returned, but the test framework signalled that it
+   found no tests (*NO-TESTS-CONDITIONS*): a green run that tested nothing
+   (#512: every ABCL leg ran 0 tests once Rove could not map the loaded fasls
+   to their sources). CONTINUE accepts the run."))
+
+(defun no-tests-condition-p (condition)
+  "True when CONDITION is one of *NO-TESTS-CONDITIONS*."
+  (loop for (package-name name) in *no-tests-conditions*
+        thereis (let ((package (find-package package-name)))
+                  (multiple-value-bind (type status) (and package (find-symbol name package))
+                    (and (eq status :external)
+                         (find-class type nil)
+                         (typep condition type))))))
+
+(defun signal-no-tests-ran (name)
+  "Signal NO-TESTS-RAN for the system NAME, with a CONTINUE restart."
+  (restart-case (error 'no-tests-ran :system name :exit-code 0)
+    (continue ()
+      :report "Accept the run although it ran no tests."
+      nil)))
+
+(defun call-failing-on-no-tests (name thunk)
+  "THUNK's values (the test-op of NAME, in this image). A warning of
+   *NO-TESTS-CONDITIONS* signalled meanwhile is left to its other handlers,
+   and once THUNK has returned NO-TESTS-RAN is signalled."
+  (let ((empty nil))
+    (multiple-value-prog1
+        (handler-bind ((warning (lambda (c)
+                                  (when (no-tests-condition-p c)
+                                    (setf empty t)))))
+          (funcall thunk))
+      (when empty
+        (signal-no-tests-ran name)))))
+
+(defparameter *no-tests-marker-suffix* " no-tests"
+  "What follows the token in the completion marker of a test image whose
+   test-op ran no tests.")
+
+(defun no-tests-guard-form (test designators finish)
+  "The text of a form that runs the form TEST (a string) and then FINISH, a
+   function of the name of a variable that is true when a warning of
+   DESIGNATORS (see *NO-TESTS-CONDITIONS*) was signalled meanwhile; it
+   returns the text of the forms to run then. Plain CL: the test image has
+   no client."
+  (format nil "(let ((cl-user::%cl-repo-no-tests nil)) ~
+                 (handler-bind ((warning (lambda (c) ~
+                                  (loop for (p n) in '~S ~
+                                        do (let ((package (find-package p))) ~
+                                             (multiple-value-bind (type status) ~
+                                                 (and package (find-symbol n package)) ~
+                                               (when (and (eq status :external) ~
+                                                          (find-class type nil) ~
+                                                          (typep c type)) ~
+                                                 (setf cl-user::%cl-repo-no-tests t)))))))) ~
+                   ~a) ~
+                 (when cl-user::%cl-repo-no-tests ~
+                   (format *error-output* \"~~&; cl-repo: the test-op ran no tests~~%\") ~
+                   (finish-output *error-output*)) ~
+                 ~a)"
+          designators test (funcall finish "cl-user::%cl-repo-no-tests")))
+
 (defun collapse-path-separators (namestring separator)
   "NAMESTRING with each run of SEPARATOR cut to one. A leading run keeps two
    when it has two or more: a Windows UNC \\\\host\\share prefix (#209)."
@@ -1583,15 +1660,23 @@ install tree, since the project's .asd is read in this image."
         ((consp form) (cons (namestrings (car form)) (namestrings (cdr form))))
         (t form)))
 
-(defun completion-marker-form (marker token)
+(defun completion-marker-form (marker token &optional no-tests-variable)
   "The test image's last form: write TOKEN to the file MARKER. It is read
    only once ASDF:TEST-SYSTEM has returned, so the file holding TOKEN is the
-   evidence that the test-op finished (#276). Plain CL, so any Lisp runs it."
+   evidence that the test-op finished (#276). Plain CL, so any Lisp runs it.
+   With NO-TESTS-VARIABLE (the name of a variable of the image, see
+   NO-TESTS-GUARD-FORM) it writes TOKEN and *NO-TESTS-MARKER-SUFFIX* when
+   that variable is true (#512)."
   (with-portable-print-syntax
-      (format nil "(with-open-file (s ~S :direction :output :if-exists :supersede ~
+    (format nil "(with-open-file (s ~S :direction :output :if-exists :supersede ~
                                       :if-does-not-exist :create) ~
-                     (write-string ~S s) (finish-output s))"
-              (uiop:native-namestring marker) token)))
+                     (write-string ~a s) (finish-output s))"
+            (uiop:native-namestring marker)
+            (if no-tests-variable
+                (format nil "(if ~a ~S ~S)" no-tests-variable
+                        (concatenate 'string token *no-tests-marker-suffix*)
+                        token)
+                (format nil "~S" token)))))
 
 (defun completion-marker-written-p (marker token)
   "True when the file MARKER holds TOKEN (COMPLETION-MARKER-FORM ran)."
@@ -1599,6 +1684,11 @@ install tree, since the project's .asd is read in this image."
        (equal (string-right-trim '(#\Space #\Tab #\Return #\Newline)
                                  (uiop:read-file-string marker))
               token)))
+
+(defun completion-marker-no-tests-p (marker token)
+  "True when the file MARKER holds TOKEN and *NO-TESTS-MARKER-SUFFIX*: the
+   test-op finished and ran no tests."
+  (completion-marker-written-p marker (concatenate 'string token *no-tests-marker-suffix*)))
 
 (defun coverage-setup-form (name coverage)
   "The test image form that loads roswell/coverage.lisp and instruments
@@ -1650,10 +1740,13 @@ install tree, since the project's .asd is read in this image."
                     (let ((test (if coverage
                                     (coverage-test-form name coverage)
                                     (format nil "(asdf:test-system ~S)" name))))
-                      (if marker
-                          (format nil "(progn ~a ~a)"
-                                  test (completion-marker-form marker token))
-                          test)))))))
+                      (no-tests-guard-form
+                       test *no-tests-conditions*
+                       (lambda (variable)
+                         (if marker
+                             (completion-marker-form marker token variable)
+                             (format nil "(when ~a (error \"cl-repo: the test-op of ~~a ran no tests\" ~S))"
+                                     variable name))))))))))
 
 (defun fresh-image-setup-forms (own-directories)
   "The first --eval forms of a fresh image cl-repo starts (the test image,
@@ -1757,8 +1850,11 @@ install tree, since the project's .asd is read in this image."
              (records (and coverage (report-coverage coverage))))
         (unless (zerop code)
           (error 'tests-failed :system name :exit-code code))
-        (unless (completion-marker-written-p marker token)
-          (error 'test-image-exited-early :system name :exit-code code))
+        (cond ((completion-marker-written-p marker token))
+              ((completion-marker-no-tests-p marker token)
+               (signal-no-tests-ran name))
+              (t
+               (error 'test-image-exited-early :system name :exit-code code)))
         (when coverage
           (check-coverage-minimum records (getf coverage :min)))))
     name))
@@ -1909,7 +2005,7 @@ install tree, since the project's .asd is read in this image."
             (let ((quiet (quiet-deps-form checkout)))
               (when quiet (eval quiet)))
             (asdf:load-system name)
-            (asdf:test-system name))))))
+            (call-failing-on-no-tests name (lambda () (asdf:test-system name))))))))
 
 (defparameter *sbcl-script-runtime-options*
   '("--noinform" "--disable-ldb" "--lose-on-corruption" "--end-runtime-options")
