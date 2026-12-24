@@ -1184,6 +1184,41 @@
               (fdefinition install-sym) orig-install)
         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
 
+(deftest issue-515-force-is-for-the-named-systems-only
+  "#515: an :with extra is installed with :FORCE (an OCI copy over a
+   Quicklisp dummy); that force reached every entry of its plan, so the
+   whole installed closure was pulled again (63 packages, 24 s each). A
+   dependency installed at its planned version stays."
+  (with-asdf-state ()
+    (let* ((root (uiop:ensure-directory-pathname
+                  (format nil "~a/cl-repo-515-~36r/" (uiop:temporary-directory)
+                          (random (expt 36 8) (make-random-state t)))))
+           (plan-sym 'cl-repository-client/quickload::compute-install-plan)
+           (install-sym 'cl-repository-client/quickload::ensure-system-installed)
+           (orig-plan (fdefinition plan-sym))
+           (orig-install (fdefinition install-sym))
+           (installs '()))
+      (ensure-directories-exist (merge-pathnames "d515/0.2.0/" root))
+      (ensure-directories-exist (merge-pathnames "x515/0.1.0/" root))
+      (unwind-protect
+           (let ((cl-repository-client/installer::*systems-root* root)
+                 (*standard-output* (make-broadcast-stream)))
+             (setf (fdefinition plan-sym)
+                   (lambda (&rest args)
+                     (declare (ignore args))
+                     (list (cons "d515" "0.2.0") (cons "x515" "0.1.0"))))
+             (setf (fdefinition install-sym)
+                   (lambda (name &key version minimum)
+                     (declare (ignore version minimum))
+                     (push name installs)
+                     nil))
+             (cl-repository-client/quickload:ensure-systems '("x515") :force t)
+             (ok (equal '("x515") installs)
+                 (format nil "only the forced system is installed again (~s)" installs)))
+        (setf (fdefinition plan-sym) orig-plan
+              (fdefinition install-sym) orig-install)
+        (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+
 (deftest issue-199-a-bundled-asd-does-not-shadow-the-own-install
   "cl-repository#199: an old multi-system image (sql-backend-postgres:0.1.0)
    carries a stale sql-protocol.asd 0.1.0. A registry entry before the

@@ -388,7 +388,10 @@
                   (minimum (and (member name system-list
                                         :key #'asdf-primary-system-name :test #'string=)
                                 minimum))
-                  (ver (if minimum nil (cdr entry))))
+                  (ver (if minimum nil (cdr entry)))
+                  (force (and force (member name system-list
+                                            :key #'asdf-primary-system-name :test #'string=)
+                              t)))
              (when (and minimum (not force) (system-already-installed-p name)
                         (installed-new-enough-p name nil minimum))
                ;; installed and new enough, but maybe not what the registry

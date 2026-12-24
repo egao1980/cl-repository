@@ -486,6 +486,31 @@
         (cl-repository-client/installer::record-installed-index-digest dir "sha256:two")
         (ok (equal "sha256:two" (cl-repository-client/installer:installed-index-digest dir)))))))
 
+(deftest issue-515-the-image-of-a-tag-already-installed-is-not-pulled
+  "#515: an install of name:version pulled and extracted every layer again
+   when the tree already was that image. A tree that records the digest the
+   registry serves and passes verify is the result as it is; another digest,
+   a changed file or a repair pulls."
+  (with-temp-systems-root (root)
+    (let ((dir (system-install-path "ws515" "0.8.0"))
+          (present 'cl-repository-client/installer::installed-image-result))
+      (%touch (merge-pathnames "ws515.asd" dir) "(defsystem \"ws515\")")
+      (cl-repository-client/integrity:record-file-manifest dir)
+      (cl-repository-client/installer::record-installed-index-digest dir "sha256:aa")
+      (let ((*standard-output* (make-broadcast-stream)))
+        (let ((result (funcall present "https://r" "egao1980/cl-systems/ws515" "0.8.0" "sha256:aa" nil)))
+          (ok result "the recorded image is the result")
+          (ok (and result (uiop:pathname-equal dir (cl-repository-client/installer:install-result-path result))))
+          (ok (and result (equal "sha256:aa" (cl-repository-client/installer:install-result-index-digest result)))))
+        (ok (null (funcall present "https://r" "egao1980/cl-systems/ws515" "0.8.0" "sha256:bb" nil))
+            "a republished tag pulls")
+        (ok (null (let ((cl-repository-client/installer::*replace-install* t))
+                    (funcall present "https://r" "egao1980/cl-systems/ws515" "0.8.0" "sha256:aa" nil)))
+            "a repair pulls")
+        (%touch (merge-pathnames "ws515.asd" dir) "(defsystem \"ws515\" :version \"edited\")")
+        (ok (null (funcall present "https://r" "egao1980/cl-systems/ws515" "0.8.0" "sha256:aa" nil))
+            "a changed file pulls")))))
+
 (defun %install-into (name version digest files &key fail)
   "CALL-WITH-INSTALL-DIRECTORY writing FILES (names) as the extraction
    would; FAIL signals before it returns. → the directory written to."
