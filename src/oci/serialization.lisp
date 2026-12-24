@@ -30,7 +30,8 @@
            #:to-json-string
            #:from-json
            #:from-json-string
-           #:serialize-to-octets))
+           #:serialize-to-octets
+           #:from-json-value))
 (in-package :cl-oci/serialization)
 
 ;;; --- Helpers ---
@@ -279,20 +280,38 @@ to set KEY only when TEST holds (TEST is evaluated first, VALUE only if it passe
    :grovel-systems (when-let ((g (gethash* "grovel-systems" ht))) (coerce g 'list))
    :build-requires (gethash* "build-requires" ht)))
 
+(defgeneric from-json-value (class table)
+  (:documentation
+   "An instance of the OCI class named CLASS (MANIFEST, IMAGE-INDEX,
+    DESCRIPTOR, PLATFORM, CL-SYSTEM-CONFIG, the symbols of cl-oci) read from
+    TABLE, a parsed JSON object. A new OCI class is one (EQL 'name) method.
+    Another symbol signals OCI-PARSE-ERROR."))
+
+(defmethod from-json-value (class table)
+  (declare (ignore table))
+  (error 'oci-parse-error :message (format nil "no OCI class ~s to read JSON as" class)))
+
+(defmethod from-json-value ((class (eql 'manifest)) table)
+  (parse-manifest-from-json table))
+
+(defmethod from-json-value ((class (eql 'image-index)) table)
+  (parse-image-index-from-json table))
+
+(defmethod from-json-value ((class (eql 'descriptor)) table)
+  (parse-descriptor-from-json table))
+
+(defmethod from-json-value ((class (eql 'platform)) table)
+  (parse-platform-from-json table))
+
+(defmethod from-json-value ((class (eql 'cl-system-config)) table)
+  (parse-cl-system-config-from-json table))
+
 (defun from-json (class json-source)
-  "Parse JSON-SOURCE (string or hash-table) into an instance of CLASS.
-   CLASS is a symbol naming the class: manifest, image-index, descriptor, platform, cl-system-config."
-  (let ((ht (etypecase json-source
-              (hash-table json-source)
-              (string (parse-json-string json-source))))
-        (name (string class)))
-    (cond
-      ((string-equal name "MANIFEST") (parse-manifest-from-json ht))
-      ((string-equal name "IMAGE-INDEX") (parse-image-index-from-json ht))
-      ((string-equal name "DESCRIPTOR") (parse-descriptor-from-json ht))
-      ((string-equal name "PLATFORM") (parse-platform-from-json ht))
-      ((string-equal name "CL-SYSTEM-CONFIG") (parse-cl-system-config-from-json ht))
-      (t (error "Unknown OCI class: ~a" class)))))
+  "Parse JSON-SOURCE (string or hash-table) into an instance of CLASS:
+   FROM-JSON-VALUE of the parsed object."
+  (from-json-value class (etypecase json-source
+                           (hash-table json-source)
+                           (string (parse-json-string json-source)))))
 
 (defun from-json-string (class string)
   "Parse a JSON STRING into an instance of CLASS."
