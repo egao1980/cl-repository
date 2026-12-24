@@ -393,7 +393,11 @@
   "Parse a reference like 'ghcr.io/namespace/name:tag' or 'registry/name@sha256:...'
    Returns (values registry-host repository tag-or-digest)."
   (let* ((at-pos (position #\@ reference))
-         (colon-pos (and (not at-pos) (position #\: reference :from-end t))))
+         (colon-pos (and (not at-pos)
+                         ;; a tag follows the last /: before it, a : is a port
+                         (let ((colon (position #\: reference :from-end t))
+                               (slash (position #\/ reference :from-end t)))
+                           (and colon (or (null slash) (> colon slash)) colon)))))
     (multiple-value-bind (repo-part ref-part)
         (cond
           (at-pos (values (subseq reference 0 at-pos) (subseq reference (1+ at-pos))))

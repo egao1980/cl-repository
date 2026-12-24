@@ -60,6 +60,14 @@
     (ok (string= repo "ns/foo"))
     (ok (string= tag "latest"))))
 
+(deftest issue-539-parse-reference-registry-port
+  "#539: with no tag, the cut at the last : took the registry's port."
+  (flet ((parsed (reference) (multiple-value-list (parse-reference reference))))
+    (ok (equal '("localhost:5000" "ns/name" "latest") (parsed "localhost:5000/ns/name")))
+    (ok (equal '("host:5000" "ns/name" "1.2") (parsed "host:5000/ns/name:1.2")))
+    (ok (equal '("host:5000" "ns/name" "sha256:abc") (parsed "host:5000/ns/name@sha256:abc")))
+    (ok (equal '(nil "name" "1.0") (parsed "name:1.0")))))
+
 (defun %with-backend-env (value thunk)
   (let ((old (uiop:getenv "CL_REPO_HTTP_BACKEND"))
         (http-protocol:*http-backend* nil))
