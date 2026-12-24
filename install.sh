@@ -151,8 +151,32 @@ mv -f "$BIN_DIR/.cl-repo.new.$$" "$BIN_DIR/cl-repo"
 
 # rename(2) of $1 onto $2. mv would move $1 into $2 when $2 is a symlink to a
 # directory (GNU wants -T, BSD -h); os.replace renames onto the link itself.
+# Windows (#503): MoveFileEx does not replace a directory, a link to one
+# included, so os.replace is refused there. Then the old link is removed and
+# the new one renamed in its place: not atomic, DEST is missing between the
+# two calls, as in the one-time move of a plain-directory client below. A
+# failed rename puts the old link back.
 replace_path() {
-  "$PY" -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"
+  "$PY" - "$1" "$2" <<'PY'
+import os, sys
+src, dst = sys.argv[1], sys.argv[2]
+try:
+    os.replace(src, dst)
+except PermissionError:
+    junction = getattr(os.path, "isjunction", lambda p: False)
+    if not (os.path.islink(dst) or junction(dst)):
+        raise
+    old = os.readlink(dst)
+    try:
+        os.unlink(dst)
+    except OSError:
+        os.rmdir(dst)
+    try:
+        os.rename(src, dst)
+    except OSError:
+        os.symlink(old, dst, target_is_directory=True)
+        raise
+PY
 }
 
 # The previous release, kept by the pruning below.
