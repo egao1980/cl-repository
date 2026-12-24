@@ -47,6 +47,7 @@
                (:file "coverage-test")
                (:file "scaffold-test")
                (:file "bundle-test")
+               (:file "own-overlay-test")
                (:file "all"))
   :perform (test-op (o c)
                     (symbol-call :cl-repository-test-support :call-with-suite-asdf-state
