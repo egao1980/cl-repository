@@ -43,6 +43,12 @@
     (let ((merged (merge-configs project global)))
       (ok (eq :oci (config-value merged :default-source))))))
 
+(deftest issue-540-a-project-nil-wins-over-the-global-value
+  "#540: a project key set to NIL counted as not set; the global value won."
+  (let ((merged (merge-configs '(:some-flag nil) '(:some-flag t :other 1))))
+    (ok (null (getf merged :some-flag :absent)) "the project's NIL")
+    (ok (eql 1 (getf merged :other)) "a key only the global sets")))
+
 (deftest test-merge-list-keys-concatenated
   (let ((project '(:rules ((:deny "foo"))))
         (global '(:rules ((:deny "bar")))))

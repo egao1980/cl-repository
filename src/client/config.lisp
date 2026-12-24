@@ -79,23 +79,18 @@
 (defun merge-configs (project global)
   "Merge PROJECT and GLOBAL config plists.
    List-valued keys: project entries first, then global (deduped).
-   Scalar keys: project wins."
+   Scalar keys: project wins, also when it sets one to NIL (#540)."
   (let ((result (copy-list (or project global))))
     (when (and project global)
-      ;; Merge list keys: project first, append global entries
       (dolist (key *list-keys*)
         (let ((pval (getf project key))
               (gval (getf global key)))
           (when (or pval gval)
             (setf (getf result key)
-                  (append (or pval nil)
-                          (remove-if (lambda (g)
-                                       (member g (or pval nil) :test #'equal))
-                                     (or gval nil)))))))
-      ;; Scalar keys: project wins (already in result from copy-list of project)
+                  (remove-duplicates (append pval gval) :test #'equal :from-end t)))))
       (loop for (key val) on global by #'cddr
             unless (or (member key *list-keys*)
-                       (getf project key))
+                       (nth-value 2 (get-properties project (list key))))
               do (setf (getf result key) val)))
     result))
 
