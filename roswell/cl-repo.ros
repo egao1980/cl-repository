@@ -254,6 +254,8 @@ exec ros +Q -- $0 "$@"
   (format t "~%Options:~%")
   (format t "  --locked              sync, test: install cl-repo.lock; fail if it is not current~%")
   (format t "  --no-lock             sync, test: resolve; neither read nor write cl-repo.lock~%")
+  (format t "  --no-own-overlay      sync, test: do not copy the system's own published native/ and~%")
+  (format t "                        grovel-cache/ (its .asd version) into the checkout~%")
   (format t "  --client-tree <m>     sync, test: the client's own tree has another version of a package~%")
   (format t "                        than cl-repo.lock: install (the locked one, for the project),~%")
   (format t "                        accept (the client's, into the lock) or error (default).~%")
@@ -313,7 +315,7 @@ exec ros +Q -- $0 "$@"
   (let ((cmd-args nil)
         (options nil)
         (boolean-flags '("quiet" "dry-run" "incremental" "remote" "force" "skip-catalog"
-                         "locked" "no-lock" "all-systems" "delete" "coverage" "compression"
+                         "locked" "no-lock" "no-own-overlay" "all-systems" "delete" "coverage" "compression"
                          "no-deps"
                          "strict"
                          "third-party"))
@@ -587,6 +589,7 @@ exec ros +Q -- $0 "$@"
                        :overlay (overlay-opt opts)
                        :locked (getf opts :locked)
                        :lock (not (getf opts :no-lock))
+                       :own-overlay (not (getf opts :no-own-overlay))
                        :lisp (getf opts :lisp)))
 
             ((string-equal command "test")
@@ -594,6 +597,7 @@ exec ros +Q -- $0 "$@"
                        :overlay (overlay-opt opts)
                        :locked (getf opts :locked)
                        :lock (not (getf opts :no-lock))
+                       :own-overlay (not (getf opts :no-own-overlay))
                        :lisp (getf opts :lisp)
                        :coverage (coverage-request :coverage (getf opts :coverage)
                                                    :min (getf opts :coverage-min)
