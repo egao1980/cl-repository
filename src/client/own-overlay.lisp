@@ -157,8 +157,9 @@
   (let* ((package (oci-package-name name))
          (local (system-install-path package version)))
     (cond
-      ((and (uiop:directory-exists-p local) (installed-index-digest local)) local)
+      ;; denied first: an installed tree of a denied system is not used (#559)
       ((system-denied-p name) nil)
+      ((and (uiop:directory-exists-p local) (installed-index-digest local)) local)
       (t
        (dolist (entry *registries* nil)
          (let ((url (first entry))

@@ -161,6 +161,22 @@
         (ok (equal "1.2.3" (funcall (%oo-symbol :own-overlay-unavailable-version) seen))))
       (ok (null (probe-file (merge-pathnames "native/" checkout))) "no native/ made"))))
 
+(deftest install-own-version-refuses-a-denied-system-already-installed
+  "#559: source policy denies the system: an installed tree is not used."
+  (with-dirs ((store (%scratch "store")))
+    (let* ((cl-repository-client/installer::*systems-root* store)
+           (local (cl-repository-client/installer:system-install-path
+                   (cl-oci/system-names:oci-package-name "oo-559") "1.0.0")))
+      (%put local ".cl-repo-digest" "sha256:abc")
+      (ok (cl-repository-client/installer:installed-index-digest local)
+          "the fake install is recognised")
+      (ok (equal (truename local)
+                 (truename (%oo :install-own-version "oo-559" "1.0.0")))
+          "allowed: the installed tree is used")
+      (cl-repository-client/source-policy:with-policy-overrides (:deny '("oo-559"))
+        (ok (null (%oo :install-own-version "oo-559" "1.0.0"))
+            "denied: not used")))))
+
 #+sbcl
 (deftest cmd-test-and-cmd-sync-take-own-overlay
   (dolist (cmd '(cl-repository-client/project:cmd-test cl-repository-client/project:cmd-sync))
