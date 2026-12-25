@@ -194,6 +194,41 @@
                  (%image-calls env))
           (format nil "~s" (%image-calls env))))))
 
+(deftest issue-566-heap-0-keeps-the-build-heap
+  "CL_REPO_DYNAMIC_SPACE_MB=0 in image mode: the build gets no heap from
+   the launcher, and the image runs without --dynamic-space-size, so it
+   keeps the size it was built with (saved runtime options)."
+  (%posix-only
+    (%with-env (env)
+      (multiple-value-bind (code out err)
+          (%run env '("--version") :extra-env '("CL_REPO_DYNAMIC_SPACE_MB=0"))
+        (declare (ignore out))
+        (ok (eql code 0) err)
+        (ok (and (%ros-calls env :build)
+                 (not (search "dynamic-space-size" (first (%ros-calls env :build)))))
+            (format nil "the build has no heap option: ~s" (%ros-calls env :build)))
+        (ok (equal "--end-runtime-options --version" (car (last (%image-calls env))))
+            (format nil "~s" (%image-calls env)))))))
+
+(deftest issue-566-a-runtime-option-before-any-double-dash-runs-the-script
+  "SBCL's runtime takes --dynamic-space-size and its kind from anywhere in
+   argv before a literal --, past --end-runtime-options: such a command line
+   runs the script, so the option stays the command's."
+  (%posix-only
+    (%with-env (env)
+      (%run env '("--version"))
+      (dolist (word '("--dynamic-space-size" "--control-stack-size" "--tls-limit"
+                      "--merge-core-pages" "--no-merge-core-pages"))
+        (%clear-calls env)
+        (multiple-value-bind (code out err) (%run env (list "sbcl" word "1"))
+          (declare (ignore out))
+          (ok (eql code 0) err)
+          (ok (= 1 (length (%ros-calls env :script))) (format nil "~a: the script" word))
+          (ok (null (%image-calls env)) (format nil "~a: not the image" word))))
+      (%clear-calls env)
+      (%run env '("run" "--" "--dynamic-space-size" "1"))
+      (ok (null (%ros-calls env :script)) "after --: the image"))))
+
 (deftest a-stale-stamp-probes-and-keeps-a-working-image
   "Stamp gone, image starts: probed with --version, not rebuilt, stamp back."
   (%posix-only

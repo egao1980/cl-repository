@@ -44,8 +44,9 @@
 # sbcl-dynamic-space-mb (4096). macOS SBCL defaults to 1 GB, and a cold
 # compile of a large suite exhausts it (#175). `cl-repo test` starts its test
 # image with this image's size, so both get it. CL_REPO_DYNAMIC_SPACE_MB
-# overrides the size; empty or 0 leaves it to Roswell and SBCL. Lisps other
-# than SBCL ignore it.
+# overrides the size; empty or 0 leaves it to Roswell and SBCL, and in image
+# mode to the size the image was built with (saved runtime options, #566).
+# Lisps other than SBCL ignore it.
 here="$(cd "$(dirname "$0")" && pwd)"
 heap="${CL_REPO_DYNAMIC_SPACE_MB-4096}"
 case "$heap" in
