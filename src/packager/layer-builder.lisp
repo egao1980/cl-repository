@@ -2,8 +2,8 @@
   (:use :cl)
   (:import-from :babel #:string-to-octets)
   (:import-from :flexi-streams)
-  (:import-from :salza2)
-  (:import-from :chipz)
+  (:import-from :compression-protocol)
+  (:import-from :compression-backend-chipz)
   (:import-from :yason)
   (:import-from :cl-oci/digest #:compute-digest #:format-digest)
   (:import-from :cl-oci/config #:+role-source+ #:+role-native-library+ #:+role-headers+
@@ -159,64 +159,41 @@
   "Create a tar.gz archive from FILE-PAIRS ((relative-path . absolute-path) ...).
    When TAR-PREFIX is given (e.g. \"mylib-1.0/\"), prepend it to every entry name.
    A file with its owner execute bit set goes in as 0755, any other as 0644 (#388).
-   Returns the archive as an octet vector."
-  (let ((output (flexi-streams:make-in-memory-output-stream :element-type '(unsigned-byte 8)))
-        (executables (executable-files (mapcar #'cdr file-pairs))))
-    (let ((gzip-stream (salza2:make-compressing-stream 'salza2:gzip-compressor output)))
-      (dolist (pair file-pairs)
-        (let* ((rel-path (car pair))
-               (abs-path (cdr pair))
-               (content (read-file-octets abs-path))
-               (name (if tar-prefix
-                         (concatenate 'string tar-prefix (namestring rel-path))
-                         (namestring rel-path))))
-          (write-tar-entry gzip-stream name content
-                           :mode (if (gethash (uiop:native-namestring abs-path) executables)
-                                     #o755
-                                     #o644))))
-      (write-tar-eof gzip-stream)
-      (close gzip-stream))
-    (let* ((raw (flexi-streams:get-output-stream-sequence output))
-           (data (if (typep raw '(simple-array (unsigned-byte 8) (*)))
-                     raw
-                     (coerce raw '(simple-array (unsigned-byte 8) (*))))))
-      (verify-tar-gzip data (mapcar (lambda (pair)
-                                      (if tar-prefix
-                                          (concatenate 'string tar-prefix (namestring (car pair)))
-                                          (namestring (car pair))))
-                                    file-pairs))
-      data)))
+   Ustar through compression-protocol (#519): fixed dates, so the same files
+   give the same layer. Returns the archive as an octet vector."
+  (let* ((executables (executable-files (mapcar #'cdr file-pairs)))
+         (names (mapcar (lambda (pair)
+                          (if tar-prefix
+                              (concatenate 'string tar-prefix (namestring (car pair)))
+                              (namestring (car pair))))
+                        file-pairs))
+         (entries (loop for (nil . abs-path) in file-pairs
+                        for name in names
+                        collect (list name (read-file-octets abs-path)
+                                      :mode (if (gethash (uiop:native-namestring abs-path) executables)
+                                                #o755
+                                                #o644))))
+         (tar (handler-case (compression-protocol:write-archive-bytes entries :format :ustar)
+                (compression-protocol:tar-name-error (e)
+                  (error 'tar-entry-name-too-long :name (compression-protocol:tar-name-error-name e)))))
+         (data (compression-protocol:compress tar :algorithm :gzip)))
+    (verify-tar-gzip data names)
+    data))
 
 (defun verify-tar-gzip (data expected-names)
-  "Gunzip DATA and walk its tar headers. Signal an error unless every header
-checksums and the entries are exactly EXPECTED-NAMES in order. A layer that
-fails this must never be published."
-  (let* ((tar (chipz:decompress nil 'chipz:gzip data))
-         (offset 0)
-         (names '()))
-    (loop
-      (when (> (+ offset 512) (length tar))
-        (error "Tar layer truncated at ~D after ~A" offset (first names)))
-      (let ((header (subseq tar offset (+ offset 512))))
-        (when (every #'zerop header) (return))
-        (let* ((stored (parse-integer (map 'string #'code-char (subseq header 148 155))
-                                      :radix 8 :junk-allowed t))
-               (sum (+ (reduce #'+ header :end 148) (* 8 (char-code #\Space))
-                       (reduce #'+ header :start 156))))
-          (unless (eql stored sum)
-            (error "Tar layer header at ~D is damaged (after ~A)" offset (or (first names) "the start"))))
-        (let* ((name-end (or (position 0 header :end 100) 100))
-               (prefix-end (or (position 0 header :start 345 :end 500) 500))
-               (name (babel:octets-to-string (subseq header 0 name-end) :encoding :utf-8))
-               (prefix (babel:octets-to-string (subseq header 345 prefix-end) :encoding :utf-8))
-               (size (parse-integer (map 'string #'code-char (subseq header 124 135)) :radix 8)))
-          (push (if (plusp (length prefix)) (concatenate 'string prefix "/" name) name) names)
-          (incf offset (+ 512 (* 512 (ceiling size 512)))))))
-    (let ((names (nreverse names)))
-      (unless (equal names expected-names)
-        (error "Tar layer entries differ from the files packed: ~D entries, ~D files~@[, first difference ~A~]"
-               (length names) (length expected-names)
-               (loop for a in names for b in expected-names unless (equal a b) return (list a b)))))
+  "Read DATA back through compression-protocol, which checks every header's
+checksum. Signal an error unless the entries are exactly EXPECTED-NAMES in
+order. A layer that fails this must never be published."
+  (let ((names (handler-case
+                   (mapcar #'compression-protocol:archive-entry-name
+                           (compression-protocol:archive-entries
+                            (compression-protocol:open-archive data :format :tar.gz)))
+                 (compression-protocol:compression-error (e)
+                   (error "Tar layer is damaged: ~a" e)))))
+    (unless (equal names expected-names)
+      (error "Tar layer entries differ from the files packed: ~D entries, ~D files~@[, first difference ~A~]"
+             (length names) (length expected-names)
+             (loop for a in names for b in expected-names unless (equal a b) return (list a b))))
     t))
 
 (defun read-file-octets (path)
@@ -229,88 +206,10 @@ fails this must never be published."
 (define-condition tar-entry-name-too-long (error)
   ((name :initarg :name :reader tar-entry-name-too-long-name))
   (:report (lambda (c s)
-             (format s "Tar entry name ~s (~d bytes) does not fit the ustar prefix(155)/name(100) fields. The client extractor reads no PAX/GNU long names, so the packager refuses the path instead of truncating it: shorten or exclude it."
+             (format s "Tar entry name ~s (~d bytes) does not fit the ustar prefix(155)/name(100) fields. Clients before 0.41.0 read no PAX long names, so the packager refuses the path instead of writing one: shorten or exclude it."
                      (tar-entry-name-too-long-name c)
                      (length (babel:string-to-octets (tar-entry-name-too-long-name c)
                                                      :encoding :utf-8))))))
-
-(defun split-tar-name (name)
-  "Split NAME into (prefix . name) for ustar format.
-   Name field max 100 bytes, prefix field max 155 bytes.
-   Split at the last / that keeps name <= 100 and prefix <= 155."
-  (if (<= (length name) 100)
-      (cons "" name)
-      (let ((slash-pos nil))
-        (loop for i from (min (1- (length name)) 155) downto 1
-              when (char= (char name i) #\/)
-                do (setf slash-pos i) (return))
-        (if (and slash-pos (<= (- (length name) slash-pos 1) 100))
-            (cons (subseq name 0 slash-pos) (subseq name (1+ slash-pos)))
-            ;; Truncating would silently corrupt the archive; refuse instead.
-            (error 'tar-entry-name-too-long :name name)))))
-
-(defun write-tar-entry (stream name content &key (mode #o644))
-  "Write a single tar entry (POSIX ustar header + data). MODE: permission bits."
-  (let* ((split (split-tar-name name))
-         (prefix-str (car split))
-         (name-str (cdr split))
-         (name-bytes (babel:string-to-octets name-str :encoding :utf-8))
-         (prefix-bytes (babel:string-to-octets prefix-str :encoding :utf-8))
-         (header (make-array 512 :element-type '(unsigned-byte 8) :initial-element 0))
-         (size (length content)))
-    ;; name field (0-99)
-    (replace header name-bytes :end1 (min 100 (length name-bytes)))
-    ;; mode field (100-107)
-    (write-octal header 100 mode 8)
-    ;; uid/gid (108-123) - 0
-    (write-octal header 108 0 8)
-    (write-octal header 116 0 8)
-    ;; size (124-135)
-    (write-octal header 124 size 12)
-    ;; mtime (136-147) - current time
-    (write-octal header 136 (- (get-universal-time) 2208988800) 12)
-    ;; typeflag (156) - '0' regular file
-    (setf (aref header 156) (char-code #\0))
-    ;; magic (257-262) "ustar\0" + version "00"
-    (let ((magic (babel:string-to-octets "ustar" :encoding :ascii)))
-      (replace header magic :start1 257))
-    (setf (aref header 263) (char-code #\0))
-    (setf (aref header 264) (char-code #\0))
-    ;; prefix field (345-499)
-    (when (plusp (length prefix-bytes))
-      (replace header prefix-bytes :start1 345 :end1 (min 500 (+ 345 (length prefix-bytes)))))
-    ;; Compute checksum (field bytes treated as spaces per POSIX)
-    (fill header (char-code #\Space) :start 148 :end 156)
-    (let ((sum (reduce #'+ header)))
-      (write-octal header 148 sum 7))
-    ;; Write header
-    (write-sequence header stream)
-    ;; Write content. Never a zero-length write: salza2's MERGE-INPUT, given
-    ;; no octets when its input sits on a 32 KiB boundary, compresses the
-    ;; previous 32 KiB block again, and that stale copy lands where the next
-    ;; header belongs (cl-repository-client 0.25.0: an empty .gitkeep at
-    ;; offset 327680 = 10 x 32 KiB).
-    (when (plusp size)
-      (write-sequence content stream))
-    ;; Pad to 512-byte boundary
-    (let ((remainder (mod size 512)))
-      (when (plusp remainder)
-        (write-sequence (make-array (- 512 remainder)
-                                    :element-type '(unsigned-byte 8)
-                                    :initial-element 0)
-                        stream)))))
-
-(defun write-tar-eof (stream)
-  "Write two 512-byte zero blocks to mark end of tar archive."
-  (let ((zeros (make-array 1024 :element-type '(unsigned-byte 8) :initial-element 0)))
-    (write-sequence zeros stream)))
-
-(defun write-octal (buf offset value width)
-  "Write VALUE as octal ASCII string into BUF at OFFSET with WIDTH characters."
-  (let ((str (format nil "~v,'0o" (1- width) value)))
-    (loop for i from 0 below (min (length str) (1- width))
-          do (setf (aref buf (+ offset i)) (char-code (char str i))))
-    (setf (aref buf (+ offset (1- width))) 0)))
 
 (defun build-layer-from-directory (directory role &key (strip-prefix directory) tar-prefix)
   "Build a tar+gzip layer from all files in DIRECTORY.

@@ -1,9 +1,7 @@
 (defpackage :cl-repository-client/tests/stream-extract-test
   (:use :cl :rove)
   (:import-from :cl-repository-client/installer
-                #:call-with-gunzip-stream
-                #:extract-layer
-                #:stream-gunzip-p))
+                #:extract-layer))
 (in-package :cl-repository-client/tests/stream-extract-test)
 
 (defun read-all-octets (stream)
@@ -19,22 +17,6 @@
       (dolist (chunk (nreverse chunks) out)
         (replace out chunk :start1 pos)
         (incf pos (length chunk))))))
-
-(defparameter *hello-gzip*
-  #(31 139 8 0 79 54 222 106 2 255
-    203 72 205 201 201 7 0
-    134 166 16 54 5 0 0 0)
-  "gzip member for the octets of \"hello\".")
-
-(deftest stream-gunzip-p-off-abcl
-  #-abcl (ok (stream-gunzip-p))
-  #+abcl (ok (null (stream-gunzip-p))))
-
-(deftest call-with-gunzip-stream-round-trips-hello
-  (call-with-gunzip-stream
-   *hello-gzip*
-   (lambda (stream)
-     (ok (equalp (read-all-octets stream) #(104 101 108 108 111))))))
 
 (defun crc32 (octets)
   (let ((crc #xffffffff))
@@ -90,7 +72,11 @@
     (when mode
       (replace header (ascii-octets (format nil "~7,'0o" mode)) :start1 100))
     (replace header (ascii-octets (format nil "~11,'0o " (length content))) :start1 124)
-    (setf (aref header 156) (char-code #\0))
+    (progn
+      (setf (aref header 156) (char-code #\0))
+      (fill header (char-code #\Space) :start 148 :end 156)
+      (replace header (ascii-octets (format nil "~6,'0o" (reduce #'+ header))) :start1 148)
+      (setf (aref header 154) 0))
     (concatenate '(simple-array (unsigned-byte 8) (*))
                  header
                  content
