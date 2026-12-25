@@ -1320,49 +1320,50 @@ install tree, since the project's .asd is read in this image."
       ;; the newer copy (#169). Inside a scope that runs it here (cl-repo test
       ;; in process, grovel) this is that scope, which warns.
       (with-loaded-systems-pinned (:except (list dir) :keep *reload-unsafe-systems* :warn-shadowing nil)
-        (let ((*sync-stack* (cons (namestring dir) *sync-stack*))
-              ;; one registry cache for the whole sync (CL-REPOSITORY#136)
-              (cl-repository-client/constraint-builder:*resolution-cache*
-                (or cl-repository-client/constraint-builder:*resolution-cache*
-                    (cl-repository-client/constraint-builder:make-resolution-cache)))
-              (cl-oci-client/pull:*pull-cache*
-                (or cl-oci-client/pull:*pull-cache* (make-hash-table :test 'equal))))
-          (ensure-default-registry)
-          (register-project dir)
-          (clear-project-systems dir)
-          (multiple-value-prog1
-              (cond
-                ((eq locked :restore)
-                 (cmd-restore :registry-url *default-registry* :namespace *default-namespace*))
-                ((and outer *use-lockfile*
-                      (let ((*target-lisps* run))
-                        (sync-from-lockfile dir system :strict locked))))
-                (t
-                 (let ((*target-lisps* (if outer (lock-targets dir run) run)))
-                   ;; stale trees of the closure first, so a system an old image
-                   ;; carried counts as missing (#295); then the trees the walk
-                   ;; reached that were not installed now
-                   (let ((checked (make-hash-table :test 'equal)))
+        (cl-oci-client/http:with-batch-connections ()
+          (let ((*sync-stack* (cons (namestring dir) *sync-stack*))
+                ;; one registry cache for the whole sync (CL-REPOSITORY#136)
+                (cl-repository-client/constraint-builder:*resolution-cache*
+                  (or cl-repository-client/constraint-builder:*resolution-cache*
+                      (cl-repository-client/constraint-builder:make-resolution-cache)))
+                (cl-oci-client/pull:*pull-cache*
+                  (or cl-oci-client/pull:*pull-cache* (make-hash-table :test 'equal))))
+            (ensure-default-registry)
+            (register-project dir)
+            (clear-project-systems dir)
+            (multiple-value-prog1
+                (cond
+                  ((eq locked :restore)
+                   (cmd-restore :registry-url *default-registry* :namespace *default-namespace*))
+                  ((and outer *use-lockfile*
+                        (let ((*target-lisps* run))
+                          (sync-from-lockfile dir system :strict locked))))
+                  (t
+                   (let ((*target-lisps* (if outer (lock-targets dir run) run)))
+                     ;; stale trees of the closure first, so a system an old image
+                     ;; carried counts as missing (#295); then the trees the walk
+                     ;; reached that were not installed now
+                     (let ((checked (make-hash-table :test 'equal)))
+                       (unless *dry-run*
+                         (refresh-project-trees dir system :checked checked :qlfile nil))
+                       (sync-resolving dir system)
+                       (unless *dry-run*
+                         (when (refresh-project-trees dir system :installs installs :checked checked)
+                           (sync-resolving dir system))))
                      (unless *dry-run*
-                       (refresh-project-trees dir system :checked checked :qlfile nil))
-                     (sync-resolving dir system)
-                     (unless *dry-run*
-                       (when (refresh-project-trees dir system :installs installs :checked checked)
-                         (sync-resolving dir system))))
-                   (unless *dry-run*
-                     (settle-package-lines dir system)
-                     (when outer
-                       (when *use-lockfile*
-                         (settle-resolved-client-tree dir system))
-                       (isolate-client-dependents dir system)))
-                   (when (and outer *use-lockfile* (not *dry-run*))
-                     (write-project-lock dir system installs)))))
+                       (settle-package-lines dir system)
+                       (when outer
+                         (when *use-lockfile*
+                           (settle-resolved-client-tree dir system))
+                         (isolate-client-dependents dir system)))
+                     (when (and outer *use-lockfile* (not *dry-run*))
+                       (write-project-lock dir system installs)))))
               ;; the checkout's own published natives (#506): after the dependencies
               ;; and the lock, which it never enters; before anything reads the .asd
               ;; for the test (it picks grovel-cache/ at read time)
               (when (and own-overlay outer (not *dry-run*) (project-directory-p dir)
                          (supply-own-overlays dir system))
-                (clear-project-systems dir))))))))
+                (clear-project-systems dir)))))))))
 
 (defun project-directory-p (directory)
   "True when DIRECTORY holds a project: a top-level .asd file or a qlfile."
