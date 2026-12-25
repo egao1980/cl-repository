@@ -32,7 +32,9 @@ New package `cl-repository-client/own-overlay` (file `src/client/own-overlay.lis
   install directory of that published version for the current platform, or NIL.
   Default INSTALL pulls `<system>:<version>` from the registries source policy
   allows, as dependency installs do (platform overlay included), and returns
-  its install directory, NIL when no registry has that tag.
+  its install directory, NIL when no registry has that tag It installs into
+  `own-overlay/systems/` beside the systems store, never the store itself: a
+  copy there shadowed the checkout in later ASDF loads (#594).
   NIL from INSTALL: signal the warning `own-overlay-unavailable`, return NIL,
   write nothing.
 - Condition `own-overlay-unavailable` (a `warning`), readers

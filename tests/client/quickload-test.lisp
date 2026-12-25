@@ -323,6 +323,39 @@
           (asdf:clear-system s))
         (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
+(deftest test-closure-holds-defsystem-depends-on-of-a-dependency
+  "#593: a dependency's :defsystem-depends-on (asdf-native, cffi-grovel) and
+   what they depend on are in the closure, so cl-repo lock records what
+   cl-repo bundle loads."
+  (with-asdf-state ()
+    (let* ((dir (uiop:ensure-directory-pathname
+                 (uiop:ensure-pathname
+                  (format nil "~a/cl-repo-593-~36r/" (uiop:temporary-directory) (random (expt 36 6))))))
+           (names '("cl-593-root" "cl-593-pkg" "cl-593-definer" "cl-593-helper"))
+           (write-asd (lambda (name text)
+                        (with-open-file (out (merge-pathnames (format nil "~a.asd" name) dir)
+                                             :direction :output :if-exists :supersede)
+                          (write-string text out)))))
+      (ensure-directories-exist dir)
+      (funcall write-asd "cl-593-root" "(defsystem \"cl-593-root\" :depends-on (\"cl-593-pkg\"))")
+      (funcall write-asd "cl-593-pkg"
+               "(defsystem \"cl-593-pkg\" :defsystem-depends-on ((:version \"cl-593-definer\" \"0.1\")))")
+      (funcall write-asd "cl-593-definer"
+               "(defsystem \"cl-593-definer\" :version \"0.2\" :depends-on (\"cl-593-helper\"))")
+      (funcall write-asd "cl-593-helper" "(defsystem \"cl-593-helper\")")
+      (push dir asdf:*central-registry*)
+      (unwind-protect
+           (multiple-value-bind (missing minimums closure)
+               (collect-missing-asdf-deps '("cl-593-root"))
+             (declare (ignore minimums))
+             (ok (null missing) (format nil "nothing missing: ~s" missing))
+             (ok (subsetp names closure :test #'string=)
+                 (format nil "closure ~s holds ~s" closure names)))
+        (setf asdf:*central-registry* (remove dir asdf:*central-registry* :test #'equal))
+        (dolist (s names)
+          (asdf:clear-system s))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
+
 (deftest test-installed-but-too-old-is-resolved-again
   "lisp-mcp needs mcp-protocol 0.3.0; an installed 0.2.0 counted as \"already
    available via ASDF\", nothing was installed, and sync ended with \"system

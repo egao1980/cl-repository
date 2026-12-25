@@ -33,7 +33,7 @@
 ("chipz" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/chipz" :ref nil :branch nil :tag nil)
-  :version "github-b8d154511585f3d9c1e34e59c2bce83d142260bf"))
+  :version "github-44dee4054c7c2787095e97a1c7b879c934614a18"))
 ("flexi-streams" .
  (:class qlot/source/ql:source-ql
   :initargs (:%version :latest)
@@ -161,7 +161,7 @@
 ("cl-stack-ssl" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cl-stack-ssl" :ref nil :branch nil :tag nil)
-  :version "github-9e297b5da2738f76d096a72691e24d0a0a387701"))
+  :version "github-aae48f9c094caba0b5400a04e456b79cfb1ba037"))
 ("http-backend-async" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-backend-async" :ref nil :branch nil :tag nil)
