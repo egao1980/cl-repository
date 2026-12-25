@@ -182,8 +182,9 @@
    is not called. Otherwise call INSTALL with SYSTEM and the .asd's literal
    :version, and COPY-OWN-OVERLAY from the directory it returns. INSTALL
    returning NIL (or no literal :version): warn OWN-OVERLAY-UNAVAILABLE, write
-   nothing, NIL. Restart CONTINUE around INSTALL goes on without the natives.
-   → the relative paths written, as COPY-OWN-OVERLAY."
+   nothing, NIL. Restart CONTINUE around INSTALL goes on without the natives
+   and without that warning (the handler reported why). → the relative paths
+   written, as COPY-OWN-OVERLAY."
   (check-type system string)
   (let* ((checkout (uiop:ensure-directory-pathname checkout))
          (asd (merge-pathnames (format nil "~a.asd" system) checkout)))
@@ -193,7 +194,9 @@
                        (restart-case (funcall install system version)
                          (continue ()
                            :report "Go on without the system's own published natives."
-                           nil)))))
+                           ;; the handler that chose this said why: no second
+                           ;; warning that nothing is published (#560)
+                           (return-from supply-own-overlay nil))))))
         (cond (dir (copy-own-overlay dir checkout))
               (t (warn 'own-overlay-unavailable :system system :version version)
                  nil))))))

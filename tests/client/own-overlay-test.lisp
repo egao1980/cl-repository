@@ -177,6 +177,22 @@
         (ok (null (%oo :install-own-version "oo-559" "1.0.0"))
             "denied: not used")))))
 
+(deftest supply-own-overlay-continue-gives-no-unavailable-warning
+  "#560: a handler that invokes CONTINUE (offline) gets no second warning."
+  (with-dirs ((checkout (%checkout *native-asd*)))
+    (let ((warnings '())
+          (result :unset))
+      (handler-bind ((warning (lambda (c) (push c warnings) (muffle-warning c)))
+                     (error (lambda (e)
+                              (let ((r (find-restart 'continue e)))
+                                (when r (invoke-restart r))))))
+        (setf result (%oo :supply-own-overlay checkout "oo-506"
+                          :install (lambda (name version)
+                                     (declare (ignore name version))
+                                     (error "registry unreachable")))))
+      (ok (null result) "nothing written")
+      (ok (null warnings) (format nil "no warning: ~a" warnings)))))
+
 #+sbcl
 (deftest cmd-test-and-cmd-sync-take-own-overlay
   (dolist (cmd '(cl-repository-client/project:cmd-test cl-repository-client/project:cmd-sync))
