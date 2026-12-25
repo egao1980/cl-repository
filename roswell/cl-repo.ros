@@ -26,158 +26,219 @@ exec ros +Q -- $0 "$@"
            (finish-output *error-output*))
           (uiop:quit 1))))
 
-(progn
-  (labels ((newest-client (dest)
-             ;; The newest DEST/cl-oci-<version>/ that holds the client, as the
-             ;; command install.sh writes finds it. A copy of this script outside a
-             ;; client tree (ros install puts one in ~/.roswell/bin) with no
-             ;; CL_REPOSITORY_DEST finds install.sh's client this way (#511).
-             (flet ((version (dir)
-                      (let ((name (car (last (pathname-directory dir)))))
-                        (loop with start = (length "cl-oci-")
-                              for end = (position #\. name :start start)
-                              collect (or (parse-integer name :start start :end end :junk-allowed t) 0)
-                              while end
-                              do (setf start (1+ end)))))
-                    (newer (a b)
-                      (loop for x in a for y in (append b (make-list (length a) :initial-element 0))
-                            when (/= x y) return (> x y))))
-               (let ((clients (remove-if-not
-                               (lambda (dir) (probe-file (merge-pathnames "cl-repository-client.asd" dir)))
-                               (directory (merge-pathnames "cl-oci-*/" dest)))))
-                 (or (first (sort clients #'newer :key #'version))
-                     (error "cl-repo: cannot find cl-repository-client. Install it or set CL_REPOSITORY_DEST.")))))
-           (client-tree ()
-             (or (uiop:getenv-absolute-directory "CL_REPOSITORY_CLIENT_DIR")
-                 (let* ((script *load-pathname*)
-                        (dir (and script (uiop:pathname-directory-pathname script)))
-                        (parent (and dir (uiop:pathname-parent-directory-pathname dir))))
-                   (when (and parent
-                              (probe-file (merge-pathnames "cl-repository-client.asd" parent)))
-                     parent))
-                 (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")
-                 (newest-client (merge-pathnames ".cl-repository-client/" (user-homedir-pathname))))))
-    ;; Run straight from an installed client (install.sh's
-    ;; <dest>/cl-oci-<ver>/, a setup-client tree) with no CL_REPOSITORY_DEST,
-    ;; as `ros -L ccl-bin +Q -- <dest>/cl-oci-<ver>/roswell/cl-repo.ros` does:
-    ;; the dependencies are the client's siblings, so the parent is the dest
-    ;; (#355). Set in the environment: the client and the images it starts
-    ;; read it there. A checkout (not named cl-oci-*) gets no default.
-    ;; CL_REPOSITORY_CLIENT_DIR may name the client alone (setup-client exports
-    ;; it so); its dependencies sit under CL_REPOSITORY_DEST.
-    (let* ((client (truename (client-tree)))
-           (name (car (last (pathname-directory client))))
-           (explicit (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST"))
-           (dest (cond (explicit (truename explicit))
-                       ((and (stringp name) (uiop:string-prefix-p "cl-oci-" name))
-                        (uiop:pathname-parent-directory-pathname client))))
-           (trees (remove-duplicates (remove nil (list client dest))
-                                     :test #'uiop:pathname-equal)))
+;;; One setup for this script and the saved image (#535). Per process, from
+;;; this environment: the source registry, the newest-release search, the
+;;; client's output translations, the fasl lock, CL_REPOSITORY_DEST. Once per
+;;; image: loading the client. The saved image (roswell/cl-repo builds it,
+;;; CL_REPO_SAVE_IMAGE at the end of this file) calls SETUP again at start:
+;;; ASDF clears its configuration when an image is saved, and the image must
+;;; not keep the build's. It holds the client, so it skips the load. Plain
+;;; CL + ASDF: this runs before any system loads; later systems are named by
+;;; string.
+(defpackage :cl-repo-launch
+  (:use :cl)
+  (:export #:setup #:*script*))
+
+(in-package :cl-repo-launch)
+
+(defvar *script* nil
+  "This script's pathname as Roswell loaded it. A saved image keeps it:
+   *LOAD-PATHNAME* is NIL there.")
+
+(defvar *client-loaded* nil
+  "True once this image holds cl-repository-client: a saved image does.")
+
+(defun newest-client (dest)
+  ;; The newest DEST/cl-oci-<version>/ that holds the client, as the
+  ;; command install.sh writes finds it. A copy of this script outside a
+  ;; client tree (ros install puts one in ~/.roswell/bin) with no
+  ;; CL_REPOSITORY_DEST finds install.sh's client this way (#511).
+  (flet ((version (dir)
+           (let ((name (car (last (pathname-directory dir)))))
+             (loop with start = (length "cl-oci-")
+                   for end = (position #\. name :start start)
+                   collect (or (parse-integer name :start start :end end :junk-allowed t) 0)
+                   while end
+                   do (setf start (1+ end)))))
+         (newer (a b)
+           (loop for x in a for y in (append b (make-list (length a) :initial-element 0))
+                 when (/= x y) return (> x y))))
+    (let ((clients (remove-if-not
+                    (lambda (dir) (probe-file (merge-pathnames "cl-repository-client.asd" dir)))
+                    (directory (merge-pathnames "cl-oci-*/" dest)))))
+      (or (first (sort clients #'newer :key #'version))
+          (error "cl-repo: cannot find cl-repository-client. Install it or set CL_REPOSITORY_DEST.")))))
+
+(defun client-tree (script)
+  (or (uiop:getenv-absolute-directory "CL_REPOSITORY_CLIENT_DIR")
+      (let* ((dir (and script (uiop:pathname-directory-pathname script)))
+             (parent (and dir (uiop:pathname-parent-directory-pathname dir))))
+        (when (and parent
+                   (probe-file (merge-pathnames "cl-repository-client.asd" parent)))
+          parent))
+      (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")
+      (newest-client (merge-pathnames ".cl-repository-client/" (user-homedir-pathname)))))
+
+(defun client-and-dest (script)
+  "The client directory and its dest (NIL for a checkout with no
+   CL_REPOSITORY_DEST)."
+  ;; Run straight from an installed client (install.sh's
+  ;; <dest>/cl-oci-<ver>/, a setup-client tree) with no CL_REPOSITORY_DEST,
+  ;; as `ros -L ccl-bin +Q -- <dest>/cl-oci-<ver>/roswell/cl-repo.ros` does:
+  ;; the dependencies are the client's siblings, so the parent is the dest
+  ;; (#355). A checkout (not named cl-oci-*) gets no default.
+  ;; CL_REPOSITORY_CLIENT_DIR may name the client alone (setup-client exports
+  ;; it so); its dependencies sit under CL_REPOSITORY_DEST.
+  (let* ((client (truename (client-tree script)))
+         (name (car (last (pathname-directory client))))
+         (explicit (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")))
+    (values client
+            (cond (explicit (truename explicit))
+                  ((and (stringp name) (uiop:string-prefix-p "cl-oci-" name))
+                   (uiop:pathname-parent-directory-pathname client))))))
+
+(defun prefer-newest-releases (client dest)
+  ;; CL_REPOSITORY_DEST holds NAME-VERSION/ directories, several releases
+  ;; of one dependency after additive upgrades. ASDF alone takes the
+  ;; first .asd in path order, the oldest (cl-repository#207): map each
+  ;; such system to its newest release before the client loads. The
+  ;; client's own directory keeps what it provides. The two files are
+  ;; plain CL + ASDF, loaded as source here and compiled with the client;
+  ;; an image that holds the client has them already.
+  (when (and dest (not (uiop:pathname-equal dest client)))
+    (handler-case
+        (let ((*standard-output* (make-broadcast-stream)))
+          (unless (find-package "CL-REPOSITORY-CLIENT/CLIENT-TREE")
+            (dolist (file '("src/client/version-utils.lisp" "src/client/client-tree.lisp"))
+              (load (merge-pathnames file client) :verbose nil :print nil)))
+          (uiop:symbol-call :cl-repository-client/client-tree :install-client-tree-search
+                            dest :keep (list client)))
+      (error (e)
+        (format *error-output* "~&cl-repo: newest releases of ~A not preferred: ~A~%" dest e)))))
+
+(defun client-output-translations (script)
+  ;; Keep the launcher separate from Quicklisp (#121) and from the
+  ;; project image (#463), with a directory per Lisp build (#408).
+  (unless (or (member :quicklisp *features*)
+              (uiop:getenvp "ASDF_OUTPUT_TRANSLATIONS"))
+    (let* ((key (merge-pathnames "fasl-key.lisp" script))
+           ;; A newer launcher can run beside an older installed client.
+           (init (and (or (find-package "CL-REPO-FASL-KEY")
+                          (and (probe-file key) (load key :verbose nil :print nil)))
+                      (find-package "CL-REPO-FASL-KEY")
+                      (find-symbol "INITIALIZE-CLIENT-OUTPUT-TRANSLATIONS" "CL-REPO-FASL-KEY"))))
+      (if (and init (fboundp init))
+          (funcall init)
+          (asdf:initialize-output-translations
+           `(:output-translations
+             (t (,(if (find-package "CL-REPO-FASL-KEY")
+                      (uiop:symbol-call :cl-repo-fasl-key :fasl-root)
+                      (uiop:xdg-cache-home "common-lisp" "cl-repo" :implementation))
+                 :**/ :*.*.*))
+             :inherit-configuration))))))
+
+(defun fasl-lock (script)
+  ;; A lock per fasl in that root, so parallel cl-repo images do not
+  ;; delete each other's fasls mid-load (#162). The file beside this
+  ;; script; cl-repository-client/asdf-integration:fasl-lock-form loads it
+  ;; into the images cl-repo starts. Its methods stay in a saved image.
+  (let ((lock (merge-pathnames "fasl-lock.lisp" script)))
+    (when (and (not (find-package "CL-REPO-FASL-LOCK")) (probe-file lock))
+      (load lock :verbose nil :print nil))))
+
+(defun load-client (script)
+  ;; What building and loading the client prints never goes to stdout,
+  ;; which is the command's (V=$(cl-repo --version)). After an upgrade it
+  ;; is the client's whole compile, tens of thousands of lines; on every
+  ;; run, notes such as cl-unicode's ";;; Computing Hangul syllable names".
+  ;; It is kept back (#194). CL_REPO_VERBOSE (not empty, not 0) sends it
+  ;; to stderr as it comes, and an error first sends what was kept to
+  ;; stderr. Two kinds of warning reach stderr either way: cl-repo's own
+  ;; (the HTTP backend fallback) and one a file signals as it loads
+  ;; (cl-stack-ssl's OpenSSL choice); the compiler's do not.
+  (let* ((stderr *error-output*)
+         (script (probe-file script))
+         (verbose (let ((v (uiop:getenv "CL_REPO_VERBOSE")))
+                    (and v (string/= v "") (string/= v "0"))))
+         (transcript (if verbose stderr (make-string-output-stream))))
+    (labels ((release ()
+               (unless verbose
+                 (setf verbose t)
+                 (write-string (get-output-stream-string transcript) stderr)
+                 (force-output stderr)
+                 (setf *standard-output* stderr
+                       *error-output* stderr)))
+             (shown-warning-p (c)
+               (and (not verbose)
+                    (not (typep c 'style-warning))
+                    (not (typep c 'uiop:compile-condition))
+                    (null *compile-file-pathname*)
+                    (or (uiop:string-prefix-p "cl-repo:" (princ-to-string c))
+                        ;; a fasl or an .asd, not this script
+                        (and *load-truename* (not (equal *load-truename* script)))))))
+      (let ((*standard-output* transcript)
+            (*error-output* transcript))
+        (handler-bind ((serious-condition (lambda (c)
+                                            (declare (ignore c))
+                                            (release)))
+                       (warning (lambda (c)
+                                  (when (shown-warning-p c)
+                                    (format stderr "~&WARNING: ~a~%" c)
+                                    (force-output stderr)
+                                    (let ((muffle (find-restart 'muffle-warning c)))
+                                      (when muffle
+                                        (invoke-restart muffle)))))))
+          ;; ABCL: JNA on the class path before cffi-abcl loads with the
+          ;; client (#403); abcl-jna.lisp beside this script.
+          #+abcl
+          (let ((jna (merge-pathnames "abcl-jna.lisp" script)))
+            (when (probe-file jna)
+              (load jna :verbose nil :print nil)
+              (uiop:symbol-call :cl-repo-abcl-jna :ensure-jna)))
+          (asdf:load-system "cl-repository-client")
+          ;; Choose the HTTP backend now, outside ASDF's load of the client.
+          (uiop:symbol-call :cl-oci-client/http :ensure-http-backend))))))
+
+(defun default-dest ()
+  ;; Set in the environment: the client and the images it starts read it
+  ;; there. ABCL cannot (SETF UIOP:GETENV): process-protocol's portable
+  ;; setter, loaded with the client (named by string: this file is read
+  ;; before it loads).
+  (unless (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")
+    (let* ((client (truename (asdf:system-source-directory "cl-repository-client")))
+           (name (car (last (pathname-directory client)))))
+      (when (and (stringp name) (uiop:string-prefix-p "cl-oci-" name))
+        (funcall (fdefinition (list 'setf (uiop:find-symbol* '#:environment-variable '#:process-protocol)))
+                 (uiop:native-namestring (uiop:pathname-parent-directory-pathname client))
+                 "CL_REPOSITORY_DEST")))))
+
+(defun setup (script)
+  "Configure this process for cl-repo from the environment; load the client
+   unless this image holds it. SCRIPT: this file's pathname."
+  (let ((script (merge-pathnames script)))
+    (setf *script* script)
+    (multiple-value-bind (client dest) (client-and-dest script)
       (asdf:initialize-source-registry
        ;; A checkout's .qlot/ (old cl+ssl, quri, ...) and .cl-repository/
        ;; trees would shadow the client's dependencies.
        `(:source-registry (:also-exclude ".qlot" ".cl-repository")
-                          ,@(mapcar (lambda (tree) `(:tree ,(namestring tree))) trees)
+                          ,@(mapcar (lambda (tree) `(:tree ,(namestring tree)))
+                                    (remove-duplicates (remove nil (list client dest))
+                                                       :test #'uiop:pathname-equal))
          :ignore-inherited-configuration))
-      ;; CL_REPOSITORY_DEST holds NAME-VERSION/ directories, several releases
-      ;; of one dependency after additive upgrades. ASDF alone takes the
-      ;; first .asd in path order, the oldest (cl-repository#207): map each
-      ;; such system to its newest release before the client loads. The
-      ;; client's own directory keeps what it provides. The two files are
-      ;; plain CL + ASDF, loaded as source here and compiled with the client.
-      (when (and dest (not (uiop:pathname-equal dest client)))
-        (handler-case
-            (let ((*standard-output* (make-broadcast-stream)))
-              (dolist (file '("src/client/version-utils.lisp" "src/client/client-tree.lisp"))
-                (load (merge-pathnames file client) :verbose nil :print nil))
-              (uiop:symbol-call :cl-repository-client/client-tree :install-client-tree-search
-                                dest :keep (list client)))
-          (error (e)
-            (format *error-output* "~&cl-repo: newest releases of ~A not preferred: ~A~%" dest e))))
-      ;; Keep the launcher separate from Quicklisp (#121) and from the
-      ;; project image (#463), with a directory per Lisp build (#408).
-      (unless (or (member :quicklisp *features*)
-                  (uiop:getenvp "ASDF_OUTPUT_TRANSLATIONS"))
-        (let* ((key (and *load-pathname* (merge-pathnames "fasl-key.lisp" *load-pathname*)))
-               ;; A newer launcher can run beside an older installed client.
-               (init (and key (probe-file key) (load key :verbose nil :print nil)
-                          (find-symbol "INITIALIZE-CLIENT-OUTPUT-TRANSLATIONS" "CL-REPO-FASL-KEY"))))
-          (if (and init (fboundp init))
-              (funcall init)
-              (asdf:initialize-output-translations
-               `(:output-translations
-                 (t (,(if (find-package "CL-REPO-FASL-KEY")
-                          (uiop:symbol-call :cl-repo-fasl-key :fasl-root)
-                          (uiop:xdg-cache-home "common-lisp" "cl-repo" :implementation))
-                     :**/ :*.*.*))
-                 :inherit-configuration)))))
-      ;; A lock per fasl in that root, so parallel cl-repo images do not
-      ;; delete each other's fasls mid-load (#162). The file beside this
-      ;; script; cl-repository-client/asdf-integration:fasl-lock-form loads it
-      ;; into the images cl-repo starts.
-      (let ((lock (and *load-pathname* (merge-pathnames "fasl-lock.lisp" *load-pathname*))))
-        (when (and lock (probe-file lock))
-          (load lock :verbose nil :print nil)))
-      ;; What building and loading the client prints never goes to stdout,
-      ;; which is the command's (V=$(cl-repo --version)). After an upgrade it
-      ;; is the client's whole compile, tens of thousands of lines; on every
-      ;; run, notes such as cl-unicode's ";;; Computing Hangul syllable names".
-      ;; It is kept back (#194). CL_REPO_VERBOSE (not empty, not 0) sends it
-      ;; to stderr as it comes, and an error first sends what was kept to
-      ;; stderr. Two kinds of warning reach stderr either way: cl-repo's own
-      ;; (the HTTP backend fallback) and one a file signals as it loads
-      ;; (cl-stack-ssl's OpenSSL choice); the compiler's do not.
-      (let* ((stderr *error-output*)
-             (script *load-truename*)
-             (verbose (let ((v (uiop:getenv "CL_REPO_VERBOSE")))
-                        (and v (string/= v "") (string/= v "0"))))
-             (transcript (if verbose stderr (make-string-output-stream))))
-        (labels ((release ()
-                   (unless verbose
-                     (setf verbose t)
-                     (write-string (get-output-stream-string transcript) stderr)
-                     (force-output stderr)
-                     (setf *standard-output* stderr
-                           *error-output* stderr)))
-                 (shown-warning-p (c)
-                   (and (not verbose)
-                        (not (typep c 'style-warning))
-                        (not (typep c 'uiop:compile-condition))
-                        (null *compile-file-pathname*)
-                        (or (uiop:string-prefix-p "cl-repo:" (princ-to-string c))
-                            ;; a fasl or an .asd, not this script
-                            (and *load-truename* (not (equal *load-truename* script)))))))
-          (let ((*standard-output* transcript)
-                (*error-output* transcript))
-            (handler-bind ((serious-condition (lambda (c)
-                                                (declare (ignore c))
-                                                (release)))
-                           (warning (lambda (c)
-                                      (when (shown-warning-p c)
-                                        (format stderr "~&WARNING: ~a~%" c)
-                                        (force-output stderr)
-                                        (let ((muffle (find-restart 'muffle-warning c)))
-                                          (when muffle
-                                            (invoke-restart muffle)))))))
-              ;; ABCL: JNA on the class path before cffi-abcl loads with the
-              ;; client (#403); abcl-jna.lisp beside this script.
-              #+abcl
-              (let ((jna (merge-pathnames "abcl-jna.lisp" script)))
-                (when (probe-file jna)
-                  (load jna :verbose nil :print nil)
-                  (uiop:symbol-call :cl-repo-abcl-jna :ensure-jna)))
-              (asdf:load-system "cl-repository-client")
-              ;; Choose the HTTP backend now, outside ASDF's load of the client.
-              (uiop:symbol-call :cl-oci-client/http :ensure-http-backend))))))))
+      (prefer-newest-releases client dest)
+      (client-output-translations script)
+      (fasl-lock script)
+      (unless *client-loaded*
+        (load-client script)
+        (setf *client-loaded* t))
+      (default-dest))))
 
-;; ABCL cannot (SETF UIOP:GETENV). Bootstrap with the resolved trees above,
-;; then use the portable setter once the client has loaded process-protocol.
-(unless (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")
-  (let* ((client (truename (asdf:system-source-directory "cl-repository-client")))
-         (name (car (last (pathname-directory client)))))
-    (when (and (stringp name) (uiop:string-prefix-p "cl-oci-" name))
-      (setf (process-protocol:environment-variable "CL_REPOSITORY_DEST")
-            (uiop:native-namestring (uiop:pathname-parent-directory-pathname client))))))
+(in-package :cl-user)
+
+;; Script run: configure this process and load the client. The saved image
+;; calls the same function at start (IMAGE-TOPLEVEL below).
+(cl-repo-launch:setup *load-pathname*)
 
 (defpackage :ros.script.cl-repo
   (:use :cl)
@@ -299,6 +360,10 @@ exec ros +Q -- $0 "$@"
   (format t "  --version <ver>       Force the package version for publish~%")
   (format t "  --system <name>       ASDF system when the directory has several .asd files~%")
   (format t "  --protect <name>      Protect a system from updates (repeatable)~%")
+  (format t "~%Environment (the launcher):~%")
+  (format t "  CL_REPO_IMAGE=0       Load the client in each run; by default SBCL runs a saved image of it~%")
+  (format t "  CL_REPO_IMAGE_DIR     Root of the saved images (default ~~/.cache/common-lisp/cl-repo/images)~%")
+  (format t "  CL_REPO_DYNAMIC_SPACE_MB  SBCL heap in MB for cl-repo and its test image (default 4096)~%")
   (format t "~%Source policy (for 'load'):~%")
   (format t "  --with <name>         Extra dependency to resolve alongside (repeatable)~%")
   (format t "  --deny <name>         Deny system from all sources (repeatable)~%")
@@ -682,3 +747,106 @@ exec ros +Q -- $0 "$@"
         (error (e)
           (format *error-output* "~&Error: ~a~%" e)
           (ros:quit 1))))))
+
+;;; The saved image (#535). roswell/cl-repo runs this script with
+;;; CL_REPO_SAVE_IMAGE=<path> to build it: the client is loaded and MAIN is
+;;; defined above, then the last form saves an SBCL executable there and the
+;;; process ends before Roswell would call MAIN. The image starts in
+;;; IMAGE-TOPLEVEL, which does what Roswell and SETUP do for a script run.
+#+sbcl
+(defvar *built-from* nil
+  "(runtime core home) of the SBCL that saved this image: the Lisp cl-repo
+   starts its test image, bundles and children with.")
+
+#+sbcl
+(defun contrib-provider (home)
+  "A module provider for SBCL's contribs under HOME. The image found its home
+   at build time only (SBCL_HOME, set by Roswell): REQUIRE of a contrib the
+   client did not load would fail without it."
+  (lambda (name)
+    (let ((fasl (merge-pathnames (make-pathname :directory '(:relative "contrib")
+                                                :name (string-downcase (string name))
+                                                :type "fasl")
+                                 home)))
+      (when (probe-file fasl)
+        (load fasl)
+        t))))
+
+#+sbcl
+(defun run-the-script (args)
+  "The SBCL this image was saved from is gone (a reinstall at the same
+   version): drop the image and its stamp, so the next start builds it
+   again, and run this command through the script. Returns its exit code."
+  (let ((image sb-ext:*runtime-pathname*))
+    (format *error-output* "~&cl-repo: ~a is gone; loading the client (the next run rebuilds the saved image)~%"
+            (first *built-from*))
+    (finish-output *error-output*)
+    (dolist (file (list (concatenate 'string image ".stamp") image))
+      (when (probe-file file)
+        (handler-case (delete-file file)
+          (file-error () nil))))
+    (nth-value 2 (uiop:run-program
+                  (append (list "ros" (format nil "dynamic-space-size=~d"
+                                              (floor (sb-ext:dynamic-space-size) (* 1024 1024)))
+                                "+Q" "--" (uiop:native-namestring cl-repo-launch:*script*))
+                          args)
+                  :input :interactive :output :interactive :error-output :interactive
+                  :ignore-error-status t))))
+
+#+sbcl
+(defun image-toplevel ()
+  ;; Same call as roswell/cl-repo's -e form: before anything else traps.
+  #+darwin
+  (sb-alien:alien-funcall
+   (sb-alien:extern-alien "task_set_exception_ports"
+                          (function sb-alien:int sb-alien:unsigned sb-alien:unsigned
+                                    sb-alien:unsigned sb-alien:int sb-alien:int))
+   (sb-alien:extern-alien "mach_task_self_" sb-alien:unsigned)
+   #x7e 0 1 #+arm64 5 #-arm64 13)
+  ;; As Roswell's --disable-debugger: an unhandled error exits 1.
+  (sb-ext:disable-debugger)
+  (uiop:call-image-restore-hook)
+  ;; SBCL took the runtime options; the launcher's --end-runtime-options
+  ;; leads what is left.
+  (let ((args (rest sb-ext:*posix-argv*)))
+    (when (equal (first args) "--end-runtime-options")
+      (pop args))
+    (destructuring-bind (runtime core home) *built-from*
+      (unless (and (probe-file runtime) (probe-file core))
+        (sb-ext:exit :code (run-the-script args) :abort t))
+      ;; In a saved executable runtime and core are the image itself, and
+      ;; process-protocol:fresh-image-command has no command: the test image,
+      ;; bundle's child and contrib look-ups use the Roswell SBCL, as in a
+      ;; script run.
+      (setf sb-ext:*runtime-pathname* runtime
+            sb-ext:*core-pathname* core)
+      (when home
+        (setf sb-ext:*module-provider-functions*
+              (append sb-ext:*module-provider-functions* (list (contrib-provider home))))
+        (unless (uiop:getenvp "SBCL_HOME")
+          (setf (process-protocol:environment-variable "SBCL_HOME")
+                (uiop:native-namestring home)))))
+    (cl-repo-launch:setup cl-repo-launch:*script*)
+    (setf ros:*argv* args)
+    (ros:quit (apply 'main args))))
+
+#+sbcl
+(defun save-image (path)
+  "Save this process, the loaded client, as an SBCL executable at PATH. Does
+   not return."
+  (setf *built-from* (list sb-ext:*runtime-pathname* sb-ext:*core-pathname*
+                           (process-protocol:lisp-home)))
+  (process-protocol:unset-environment-variable "CL_REPO_SAVE_IMAGE")
+  ;; ASDF clears its configuration; libraries let go of foreign state and
+  ;; reopen it in the restore hook.
+  (uiop:call-image-dump-hook)
+  (finish-output *standard-output*)
+  (finish-output *error-output*)
+  (sb-ext:save-lisp-and-die path :executable t
+                                 :save-runtime-options :accept-runtime-options
+                                 :toplevel #'image-toplevel))
+
+#+sbcl
+(let ((path (uiop:getenv "CL_REPO_SAVE_IMAGE")))
+  (when (and path (plusp (length path)))
+    (save-image path)))

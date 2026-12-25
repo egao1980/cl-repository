@@ -136,7 +136,10 @@ echo "Installing the cl-repository client into $DEST (building in $release)"
 (cd "$work" && env -u CL_REPOSITORY_LISP CL_REPOSITORY_DEST="$release" bash "$setup") \
   || die "installing the client failed; $DEST is unchanged"
 
-echo "Checking the new client"
+# The check is the new client's first start: with SBCL as Roswell's default
+# Lisp it builds its saved image (#535), so later starts skip loading the
+# client.
+echo "Checking the new client. Building the saved image (SBCL; once per release)"
 version="$(check_client "$release")" \
   || die "the new client does not start (cl-repo --version failed); $DEST is unchanged"
 echo "  $version"

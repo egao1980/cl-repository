@@ -590,6 +590,8 @@
                               (format nil "PATH=~a:~a" (uiop:native-namestring dir)
                                             (uiop:getenv "PATH"))
                               (format nil "FAKE_ROS_MODE=~a" mode)
+                              "CL_REPO_IMAGE=0"
+                              (format nil "CL_REPO_IMAGE_DIR=~a" (uiop:native-namestring (merge-pathnames "images/" dir)))
                               "sh" (uiop:native-namestring launcher))
                         args)
                 :ignore-error-status t :output :string :error-output :string)

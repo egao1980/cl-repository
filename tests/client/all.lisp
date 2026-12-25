@@ -26,4 +26,5 @@
    :cl-repository-client/tests/scaffold-test
    :cl-repository-client/tests/bundle-test
    :cl-repository-client/tests/own-overlay-test
-   :cl-repository-client/tests/commands-test))
+   :cl-repository-client/tests/commands-test
+   :cl-repository-client/tests/saved-image-test))

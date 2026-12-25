@@ -26,6 +26,8 @@ curl -fsSL https://raw.githubusercontent.com/egao1980/cl-repository/main/install
 
 クライアントは `~/.cl-repository-client`、コマンドは `~/.local/bin/cl-repo` に入ります。アップグレードは同じ行をもう一度実行します。新しいリリースは古いものの隣でビルド・確認され、失敗すれば古いものが残ります。`cl-repo --version` でインストール済みのリリースを表示します。
 
+**保存イメージ。** Roswell の既定の Lisp が SBCL なら、`cl-repo` はプロセスごとにクライアントをロードせず、クライアントをロード済みの保存実行ファイルを起動します。macOS arm64 では `cl-repo --version` が 0.9 秒から約 0.2 秒になります。インストール時の確認がこれをビルドします。場所は `~/.cache/common-lisp/cl-repo/images/<client>/<lisp>/cl-repo` で、ルートは `CL_REPO_IMAGE_DIR` で変えられます。クライアントのディレクトリ、Lisp、OS が変わると作り直します。`CL_REPO_IMAGE=0` で以前のようにクライアントをロードします。たとえばクライアントの checkout を編集している間です（イメージは編集を見ません）。
+
 **ほかのインストール方法。** クライアントは公開 OCI イメージなので、`install.sh` を使わずに `oras` で取ってこられます。普通の ASDF システムとして Lisp にロードすることもできます。SBCL 以外の Lisp でも動きます。[oras でクライアントを入れる](docs/reference.ja.md#oras-でクライアントを入れる)と[他の Lisp: CCL](docs/reference.ja.md#他の-lisp-ccl)を参照してください。
 
 ## はじめに

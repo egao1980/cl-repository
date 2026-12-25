@@ -3,6 +3,24 @@
 # runs this when the client has it, so start-up fixes arrive with client
 # upgrades.
 #
+# Saved image (#535): with SBCL as Roswell's default Lisp, cl-repo starts a
+# saved executable of the loaded client instead of loading the client from
+# fasls in every process. The image lives at
+#   <images>/<client>/<lisp-key>/cl-repo   (cl-repo.exe on Windows)
+# <images>: $CL_REPO_IMAGE_DIR, else ${XDG_CACHE_HOME:-$HOME/.cache}/common-lisp/cl-repo/images.
+# <client>: the client directory (CL_REPOSITORY_CLIENT_DIR, else the parent
+# of this directory), physical, without its leading and trailing /.
+# <lisp-key>: Roswell's default Lisp and its version, e.g. sbcl-bin-2.6.11.
+# The first run builds it (cl-repo.ros with CL_REPO_SAVE_IMAGE set, under a
+# lock, into a temporary file renamed onto it). A stamp beside it records
+# what it last started under (client, Lisp, OS, arch, size); when that
+# changes, `<image> --end-runtime-options --version` probes it once and an
+# image that does not start is rebuilt once. A failed build warns, records
+# its key in <image>.failed and runs the script, also in later runs while
+# that key matches. CL_REPO_IMAGE=0 runs the script. Lisps other than SBCL
+# run the script. Same stamp, probe and lock as lisp-workspace's
+# scripts/lisp-mcp.sh. The install check (install.sh) builds the image.
+#
 # macOS: an application with an in-process crash reporter hands its Mach
 # exception port to the processes it starts (Zed does, for its terminals and
 # agents). SBCL gets its traps (brk) as signals only when no port takes them;
@@ -13,7 +31,8 @@
 # script; every Lisp cl-repo starts inherits the cleared ports. Elsewhere it
 # is (progn). Same call as process-protocol:reset-inherited-exception-ports
 # (0.6.0, lisp-mcp#53); inlined here because it must run before Roswell
-# starts and before any system can load. Keep the two in step.
+# starts and before any system can load. Keep the two in step (and the saved
+# image's toplevel in cl-repo.ros).
 #
 # Heap: SBCL's dynamic-space size, in MB, as test-system.yml's
 # sbcl-dynamic-space-mb (4096). macOS SBCL defaults to 1 GB, and a cold
@@ -29,6 +48,9 @@ case "$heap" in
     echo "cl-repo: CL_REPO_DYNAMIC_SPACE_MB must be a size in MB, empty or 0 (got '$heap')" >&2
     exit 2 ;;
 esac
+# Only the build sets it, on its own command line: never inherited.
+unset CL_REPO_SAVE_IMAGE
+ports='(progn #+(and sbcl darwin) (sb-alien:alien-funcall (sb-alien:extern-alien "task_set_exception_ports" (function sb-alien:int sb-alien:unsigned sb-alien:unsigned sb-alien:unsigned sb-alien:int sb-alien:int)) (sb-alien:extern-alien "mach_task_self_" sb-alien:unsigned) #x7e 0 1 #+arm64 5 #-arm64 13))'
 #
 # Completion marker (#280): `cl-repo test` passes only when the suite
 # returned. A Lisp that exits 0 midway (CCL after a thread-0 hand-off, #276)
@@ -38,16 +60,171 @@ esac
 # names it in CL_REPO_TEST_MARKER and runs the client as a child: cmd-test
 # writes "started" there, then "done" once the suite has returned. Exit 0
 # with "started" fails the command. Other commands exec the client as before.
+#
+# SBCL runtime options: a saved image takes --dynamic-space-size,
+# --control-stack-size, --tls-limit and --[no-]merge-core-pages from
+# anywhere before a literal --, also after --end-runtime-options (SBCL
+# 2.6.11). A command line with one of them before any -- (the `cl-repo sbcl
+# --dynamic-space-size N` short form) runs the script, so the option stays
+# the command's.
 testing=""
+runtime_word=""
 for arg in "$@"; do
   case "$arg" in
     --) break ;;
-    test) testing=1; break ;;
+    test) testing=1 ;;
+    --dynamic-space-size|--control-stack-size|--tls-limit|--merge-core-pages|--no-merge-core-pages)
+      runtime_word=1 ;;
   esac
 done
-set -- ${heap:+"dynamic-space-size=$heap"} +Q -e '(progn #+(and sbcl darwin) (sb-alien:alien-funcall (sb-alien:extern-alien "task_set_exception_ports" (function sb-alien:int sb-alien:unsigned sb-alien:unsigned sb-alien:unsigned sb-alien:int sb-alien:int)) (sb-alien:extern-alien "mach_task_self_" sb-alien:unsigned) #x7e 0 1 #+arm64 5 #-arm64 13))' -- "$here/cl-repo.ros" "$@"
+
+ros_lisp() {  # sets impl and ver from Roswell's config (no Lisp starts)
+  impl="" ver=""
+  _config="${ROSWELL_HOME:-$HOME/.roswell}/config"
+  if [ -f "$_config" ]; then
+    _tab="$(printf '\t')"
+    while IFS="$_tab" read -r _k _ _v; do
+      case "$_k" in
+        default.lisp) impl="$_v" ;;
+      esac
+    done <"$_config"
+    impl="${impl:-sbcl-bin}"
+    while IFS="$_tab" read -r _k _ _v; do
+      if [ "$_k" = "$impl.version" ]; then ver="$_v"; break; fi
+    done <"$_config"
+  fi
+  impl="${impl:-sbcl-bin}"
+  # "system" is whatever sbcl is on PATH; --version is answered by the runtime alone
+  if [ "$ver" = system ]; then
+    case "$impl" in
+      sbcl*) ver="$(sbcl --version 2>/dev/null | awk '{ print $2; exit }')" || ver="" ;;
+    esac
+  fi
+  :
+}
+
+fail_key() { printf '%s %s %s\n' "$client" "$lisp_key" "$os"; }
+
+stamp_key() {  # what $image was built and last started under
+  printf '%s %s %s %s\n' "$client" "$lisp_key" "$os" "$(( $(wc -c <"$image") ))"
+}
+
+stamp_ok() {
+  [ -f "$stamp" ] || return 1
+  # shellcheck disable=SC3013 # -nt: dash, bash, busybox ash and Git Bash have it
+  [ "$image" -nt "$stamp" ] && return 1
+  IFS= read -r _line <"$stamp" || return 1
+  [ "$_line" = "$(stamp_key)" ]
+}
+
+write_stamp() { stamp_key >"$stamp.tmp.$$" && mv -f "$stamp.tmp.$$" "$stamp"; }
+
+with_timeout() {  # with_timeout SECONDS CMD...: 124 or 142 when it ran out of time
+  _secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$_secs" "$@"
+  elif command -v perl >/dev/null 2>&1; then perl -e 'alarm shift; exec @ARGV or exit 127' "$_secs" "$@"
+  else "$@"; fi
+}
+
+probe() {  # does $image start? --version, stdin closed, 20 s
+  [ -x "$image" ] || return 1
+  with_timeout 20 "$image" --end-runtime-options --version </dev/null >/dev/null 2>&1
+}
+
+unlock() { rm -f "$tmp"; rmdir "$lock" 2>/dev/null || true; }
+
+build() {  # build [rebuild]: $image once, under the lock, into a temporary file, then renamed
+  mkdir -p "$dir" 2>/dev/null || return 1
+  until mkdir "$lock" 2>/dev/null; do
+    # no lock there: the directory is not writable, waiting would never end
+    [ -d "$lock" ] || return 1
+    # a stale lock (a build killed mid-way) is older than half an hour
+    if [ -n "$(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null)" ]; then rmdir "$lock" 2>/dev/null || true; continue; fi
+    echo "cl-repo: waiting for another build of $image" >&2
+    sleep 3
+  done
+  trap 'unlock' EXIT
+  trap 'unlock; exit 130' INT
+  trap 'unlock; exit 143' TERM
+  trap 'unlock; exit 129' HUP
+  _status=0
+  # rebuild (the image did not start): unless another start rebuilt it meanwhile
+  if [ ! -x "$image" ] || { [ "${1:-}" = rebuild ] && ! probe; }; then
+    _save="$tmp"
+    if command -v cygpath >/dev/null 2>&1; then _save="$(cygpath -m "$tmp")"; fi
+    if CL_REPO_SAVE_IMAGE="$_save" ros ${heap:+"dynamic-space-size=$heap"} +Q -e "$ports" -- "$build_script" \
+         </dev/null >"$log" 2>&1 && [ -x "$tmp" ] && [ -s "$tmp" ]; then
+      mv -f "$tmp" "$image" || _status=$?
+    else
+      _status=1
+    fi
+  fi
+  unlock
+  trap - EXIT INT TERM HUP
+  [ "$_status" -eq 0 ] && rm -f "$failed"
+  return "$_status"
+}
+
+ensure_image() {  # 0: $image starts (or did not answer in time); 1: an earlier build failed; 2: this one did
+  if [ -f "$failed" ]; then
+    IFS= read -r _line <"$failed" || _line=""
+    [ "$_line" = "$(fail_key)" ] && return 1
+  fi
+  if [ ! -x "$image" ]; then
+    echo "cl-repo: building the saved image $image (once per client and Lisp)" >&2
+    build || return 2
+  fi
+  stamp_ok && return 0
+  _status=0
+  probe || _status=$?
+  case $_status in
+    0) write_stamp; return 0 ;;
+    124|142) return 0 ;;
+  esac
+  build rebuild || return 2
+  probe || return 2
+  write_stamp
+}
+
+image_mode() {  # sets client, lisp_key, os and the image paths; 1: run the script
+  [ "${CL_REPO_IMAGE:-}" = 0 ] && return 1
+  [ -n "$runtime_word" ] && return 1
+  ros_lisp
+  case "$impl" in sbcl*) ;; *) return 1 ;; esac
+  lisp_key="$impl-${ver:-unknown}"
+  client="$(cd "${CL_REPOSITORY_CLIENT_DIR:-$here/..}" 2>/dev/null && pwd -P)" || return 1
+  client="${client#/}"
+  client="${client%/}"
+  [ -n "$client" ] || return 1
+  os="$(uname -srm)"
+  dir="${CL_REPO_IMAGE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/common-lisp/cl-repo/images}/$client/$lisp_key"
+  image="$dir/cl-repo"
+  case "$os" in MINGW*|MSYS*|CYGWIN*) image="$image.exe" ;; esac
+  stamp="$image.stamp" lock="$image.lock" failed="$image.failed" log="$image.log" tmp="$image.tmp.$$"
+  # the client's own script; a client directory without one (setup-client's
+  # CL_REPOSITORY_CLIENT_DIR) is built by the script beside this launcher
+  build_script="/$client/roswell/cl-repo.ros"
+  [ -f "$build_script" ] || build_script="$here/cl-repo.ros"
+  :
+}
+
+use_image=""
+if image_mode; then
+  _status=0
+  ensure_image || _status=$?
+  case $_status in
+    0) use_image=1 ;;
+    2) echo "cl-repo: the saved image could not be built; loading the client (see $log)" >&2
+       fail_key >"$failed" 2>/dev/null || true ;;
+  esac
+fi
+if [ -n "$use_image" ]; then
+  set -- "$image" ${heap:+--dynamic-space-size "$heap"} --end-runtime-options "$@"
+else
+  set -- ros ${heap:+"dynamic-space-size=$heap"} +Q -e "$ports" -- "$here/cl-repo.ros" "$@"
+fi
 if [ -z "$testing" ]; then
-  exec ros "$@"
+  exec "$@"
 fi
 marker="$(mktemp "${TMPDIR:-/tmp}/cl-repo-test-marker.XXXXXX")" || {
   echo "cl-repo: cannot create the test completion marker" >&2
@@ -64,7 +241,7 @@ if command -v cygpath >/dev/null 2>&1; then
 fi
 export CL_REPO_TEST_MARKER
 status=0
-ros "$@" || status=$?
+"$@" || status=$?
 if [ "$status" -eq 0 ] && [ "$(tr -d ' \t\r\n' < "$marker")" = started ]; then
   echo "cl-repo: testing failed: the test image exited before the test-op finished (exit code 0, no completion marker)" >&2
   status=1
