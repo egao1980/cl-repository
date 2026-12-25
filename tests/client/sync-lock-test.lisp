@@ -2592,3 +2592,17 @@
         (ok (installed-p calls "cl-repo-lk-e"))
         (ok (equal '("fakelisp") (lock-lisps dir "cl-repo-lk-e")))
         (ok (quiet-p (sync dir :lisp "fakelisp/1.0" :locked t)))))))
+
+(deftest issue-577-builtin-systems-from-lisp-home
+  "The running SBCL's contribs come from process-protocol:lisp-home, not
+   SBCL_HOME: the saved image's home is set by use-lisp-runtime."
+  #+sbcl
+  (if (not (process-protocol:lisp-home))
+      (skip "this SBCL has no home with contribs")
+      (with-fixture (put environment)
+        (funcall put "SBCL_HOME" "")
+        (let ((systems (cl-repository-client/target-lisps:target-systems
+                        (cl-repository-client/target-lisps:running-target t))))
+          (ok (member "sb-cover" systems :test #'string=) (format nil "~s" systems))
+          (ok (member "asdf" systems :test #'string=)))))
+  #-sbcl (skip "SBCL contribs"))
