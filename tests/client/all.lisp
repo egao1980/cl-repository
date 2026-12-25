@@ -24,4 +24,5 @@
    :cl-repository-client/tests/client-tree-test
    :cl-repository-client/tests/prune-test
    :cl-repository-client/tests/scaffold-test
-   :cl-repository-client/tests/bundle-test))
+   :cl-repository-client/tests/bundle-test
+   :cl-repository-client/tests/own-overlay-test))

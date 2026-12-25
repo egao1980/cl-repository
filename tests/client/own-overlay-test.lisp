@@ -1,0 +1,168 @@
+(defpackage :cl-repository-client/tests/own-overlay-test
+  (:use :cl :rove))
+(in-package :cl-repository-client/tests/own-overlay-test)
+
+;;; cl-repository#506: the tested system's own published overlay. Contract:
+;;; own-overlay-brief.md. The package does not exist before the feature, so
+;;; it is reached at run time: the suite loads either way.
+
+(defun %oo (name &rest args)
+  (apply #'uiop:symbol-call :cl-repository-client/own-overlay name args))
+
+(defun %oo-symbol (name)
+  (uiop:find-symbol* name :cl-repository-client/own-overlay nil))
+
+(defun %scratch (tag)
+  (let ((dir (uiop:ensure-directory-pathname
+              (format nil "~a/cl-repo-506-~a-~36r/" (uiop:temporary-directory) tag
+                      (random (expt 36 6) (make-random-state t))))))
+    (ensure-directories-exist dir)
+    dir))
+
+(defun %put (dir name text)
+  (let ((file (merge-pathnames name dir)))
+    (ensure-directories-exist file)
+    (with-open-file (o file :direction :output :if-exists :supersede)
+      (write-string text o))
+    file))
+
+(defun %text (dir name)
+  (let ((file (probe-file (merge-pathnames name dir))))
+    (and file (uiop:read-file-string file))))
+
+(defparameter *native-asd*
+  "#.(progn nil)
+(defsystem \"oo-506\"
+  :version \"1.2.3\"
+  :defsystem-depends-on (\"cffi-grovel\" \"asdf-native\")
+  :components ((:file \"package\")
+               (:native-library \"uv\" :versions (\"1\"))
+               (cffi-grovel:grovel-file \"grovel\")))
+"
+  "A checkout .asd with natives and a grovel file; #. as real ones have.")
+
+(defparameter *plain-asd*
+  "(defsystem \"oo-506\" :version \"1.2.3\" :components ((:file \"package\")))
+")
+
+(defun %install-tree ()
+  "A fake install of oo-506 1.2.3 with its platform overlay."
+  (let ((dir (%scratch "install")))
+    (%put dir "oo-506.asd" *native-asd*)
+    (%put dir "src/package.lisp" "(published source)")
+    (%put dir "README.md" "published readme")
+    (%put dir "native/libuv.1.dylib" "dylib bytes")
+    (%put dir "native/uv.dll" "dll bytes")
+    (%put dir "grovel-cache/grovel.cffi.lisp" "(grovel output)")
+    dir))
+
+(defun %checkout (asd)
+  (let ((dir (%scratch "checkout")))
+    (%put dir "oo-506.asd" asd)
+    (%put dir "src/package.lisp" "(checkout source)")
+    dir))
+
+(defmacro with-dirs ((&rest bindings) &body body)
+  `(let* ,bindings
+     (unwind-protect (progn ,@body)
+       (dolist (d (list ,@(mapcar #'first bindings)))
+         (uiop:delete-directory-tree d :validate t :if-does-not-exist :ignore)))))
+
+(defun %key-names (function-name)
+  "Names (strings) of the keyword parameters of FUNCTION-NAME."
+  (let ((list (uiop:symbol-call :sb-introspect :function-lambda-list function-name)))
+    (mapcar (lambda (p)
+              (let ((v (if (consp p) (first p) p)))
+                (string (if (consp v) (first v) v))))
+            (remove-if (lambda (p) (member p lambda-list-keywords))
+                       (rest (member '&key list))))))
+
+(deftest own-overlay-wanted-p-reads-the-asd-as-text
+  (with-dirs ((dir (%scratch "wanted")))
+    (ok (%oo :own-overlay-wanted-p (%put dir "a.asd" *native-asd*))
+        "native-library and grovel-file: wanted (and #. is not evaluated)")
+    (ok (%oo :own-overlay-wanted-p
+             (%put dir "b.asd" "(defsystem \"b\" :components ((:CFFI-GROVEL-FILE \"g\")))"))
+        "cffi-grovel, upper case: wanted")
+    (ng (%oo :own-overlay-wanted-p (%put dir "c.asd" *plain-asd*)) "no natives: not wanted")
+    (ng (%oo :own-overlay-wanted-p (merge-pathnames "missing.asd" dir)) "no file: not wanted")))
+
+(deftest copy-own-overlay-fills-native-and-grovel-cache-only
+  (with-dirs ((install (%install-tree)) (checkout (%checkout *native-asd*)))
+    (let ((written (%oo :copy-own-overlay install checkout)))
+      (ok (equal '("grovel-cache/grovel.cffi.lisp" "native/libuv.1.dylib" "native/uv.dll")
+                 written)
+          "the overlay files, sorted")
+      (ok (equal "dylib bytes" (%text checkout "native/libuv.1.dylib")))
+      (ok (equal "(grovel output)" (%text checkout "grovel-cache/grovel.cffi.lisp")))
+      (ok (equal "(checkout source)" (%text checkout "src/package.lisp"))
+          "sources stay the checkout's")
+      (ok (null (%text checkout "README.md")) "nothing outside native/ and grovel-cache/")
+      (let ((marker (and (probe-file (merge-pathnames ".cl-repo-own-overlay.sexp" checkout))
+                         (with-open-file (in (merge-pathnames ".cl-repo-own-overlay.sexp" checkout))
+                           (let ((*read-eval* nil)) (read in))))))
+        (ok (equal (uiop:native-namestring install) (getf marker :from))
+            "the marker names the install")
+        (ok (equal written (getf marker :files)) "and lists the files"))
+      (ok (null (%oo :copy-own-overlay install checkout)) "a second call writes nothing"))))
+
+(deftest copy-own-overlay-never-overwrites
+  (with-dirs ((install (%install-tree)) (checkout (%checkout *native-asd*)))
+    (%put checkout "native/uv.dll" "locally built dll")
+    (let ((written (%oo :copy-own-overlay install checkout)))
+      (ok (equal '("grovel-cache/grovel.cffi.lisp" "native/libuv.1.dylib") written))
+      (ok (equal "locally built dll" (%text checkout "native/uv.dll"))
+          "the checkout's file is kept"))))
+
+(deftest copy-own-overlay-with-nothing-to-copy-writes-no-marker
+  (with-dirs ((install (%scratch "bare-install")) (checkout (%checkout *native-asd*)))
+    (%put install "oo-506.asd" *native-asd*)
+    (ok (null (%oo :copy-own-overlay install checkout)))
+    (ok (null (probe-file (merge-pathnames ".cl-repo-own-overlay.sexp" checkout))))))
+
+(deftest supply-own-overlay-installs-the-checkouts-version
+  (with-dirs ((install (%install-tree)) (checkout (%checkout *native-asd*)))
+    (let* ((calls '())
+           (written (%oo :supply-own-overlay checkout "oo-506"
+                         :install (lambda (name version)
+                                    (push (list name version) calls)
+                                    install))))
+      (ok (equal '(("oo-506" "1.2.3")) calls) "asked for the checkout's name and .asd version")
+      (ok (equal '("grovel-cache/grovel.cffi.lisp" "native/libuv.1.dylib" "native/uv.dll")
+                 written))
+      (ok (equal "dll bytes" (%text checkout "native/uv.dll"))))))
+
+(deftest supply-own-overlay-skips-a-system-without-natives
+  (with-dirs ((checkout (%checkout *plain-asd*)))
+    (let ((called nil))
+      (ok (null (%oo :supply-own-overlay checkout "oo-506"
+                     :install (lambda (name version)
+                                (declare (ignore name version))
+                                (setf called t)
+                                nil))))
+      (ng called "no registry lookup"))))
+
+(deftest supply-own-overlay-without-a-published-version-warns
+  (with-dirs ((checkout (%checkout *native-asd*)))
+    (let* ((type (%oo-symbol :own-overlay-unavailable))
+           (seen nil)
+           (result :unset))
+      (ok (and type (subtypep type 'warning)) "own-overlay-unavailable is a warning")
+      (handler-bind ((warning (lambda (c)
+                                (when (and type (typep c type))
+                                  (setf seen c)
+                                  (muffle-warning c)))))
+        (setf result (%oo :supply-own-overlay checkout "oo-506"
+                          :install (lambda (name version) (declare (ignore name version)) nil))))
+      (ok (null result) "nothing written")
+      (ok seen "the warning was signalled")
+      (when seen
+        (ok (equal "oo-506" (funcall (%oo-symbol :own-overlay-unavailable-system) seen)))
+        (ok (equal "1.2.3" (funcall (%oo-symbol :own-overlay-unavailable-version) seen))))
+      (ok (null (probe-file (merge-pathnames "native/" checkout))) "no native/ made"))))
+
+#+sbcl
+(deftest cmd-test-and-cmd-sync-take-own-overlay
+  (dolist (cmd '(cl-repository-client/project:cmd-test cl-repository-client/project:cmd-sync))
+    (ok (member "OWN-OVERLAY" (%key-names cmd) :test #'string=)
+        (format nil "~(~a~) takes :own-overlay" cmd))))

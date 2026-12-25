@@ -34,7 +34,7 @@
          (run (list system overlay))
          (locking (list (flag "locked") (flag "no-lock")
                         (option "client-tree" :choices '("install" "accept" "error"))))
-         (sync (append run (list (option "lisp")) locking registry))
+         (sync (append run (list (option "lisp") (flag "no-own-overlay")) locking registry))
          (lint (list (flag "strict") (flag "third-party")))
          (prune (list (flag "delete") (option "lock" :kind :list :complete :file))))
     (flet ((command (name &key options arguments subcommands (defaults common))

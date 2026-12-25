@@ -79,6 +79,8 @@ cl-repo install cffi:0.24.1          # 名前とバージョンでパッケー�
 
 `cl-repo sync` は依存閉包を `cl-repo.lock` に記録します。lock が最新である間（プロジェクトの `.asd`、`qlfile`、`qlfile.lock`、`cl-repo.conf` の内容が変わっていない間）、sync は lock からインストールします。そうでなければ解決し直して lock を書き直します。`--locked` は lock が最新でないと失敗し、`--no-lock` は lock を使いません。`cl-repo restore` は lock の全エントリを入れ直します。プロジェクトがクライアント自身のツリーからロードするパッケージも `:client-tree t` 付きで lock されます。クライアントがそのパッケージの別バージョンを持つと、`--client-tree install` か `--client-tree accept` でどちらを使うか指定するまで sync は失敗します。詳細: [docs/reference.ja.md](docs/reference.ja.md#lock-ファイル)。
 
+ネイティブライブラリや cffi-grovel ファイルを持つシステムは、自分自身の公開済みネイティブも受け取ります。`cl-repo sync` と `cl-repo test` は、checkout の `.asd` の `:version` と同じ公開バージョンの `native/` と `grovel-cache/` を checkout にコピーするので、クリーンなクローンが C ツールチェーンなしで動きます。checkout にないファイルだけを書き、`.cl-repo-own-overlay.sexp` に記録します。そのバージョンが公開されていなければ警告を出して続行します。`--no-own-overlay` で無効にできます。
+
 ### ストア
 
 パッケージはバージョンごとに 1 回だけ `~/.local/share/cl-repository/systems/NAME/VERSION/`（`XDG_DATA_HOME` があれば `$XDG_DATA_HOME/cl-repository/systems/`）にインストールされ、全プロジェクトで共有されます。sync はインストール済みの各ツリーを、registry がそのタグで配布するイメージ（または lock が固定する digest）と比べ、古いものを取り直します。新しいツリーは `staging/` に展開してから差し替え、古いツリーは `replaced/` に移すので、動いている Lisp は開いたファイルを使い続けられます。コンパイル結果は `$XDG_CACHE_HOME/common-lisp/cl-repo/<impl>/` に置かれます。

@@ -10,7 +10,7 @@
                 #:*install-recorder*)
   (:import-from :cl-repository-client/asd-rewrite #:asd-defsystem-depends-on)
   (:import-from :cl-oci-client/conditions #:registry-error #:not-found-error #:auth-error
-                #:credentials-rejected)
+                #:credentials-rejected #:registry-transport-error)
   (:import-from :cl-oci-client/pin #:with-loaded-systems-pinned #:pinned-system-p #:unpin-system)
   (:import-from :cl-repository-client/dep-satisfy #:system-satisfied-p #:asdf-dep-spec #:note-minimum)
   (:import-from :cl-repository-client/version-utils #:version< #:select-preferred-version)
@@ -40,6 +40,7 @@
                 #:abcl-jna-form)
   (:import-from :cl-repository-client/installer #:systems-root #:*requested-overlay*
                 #:system-install-path #:extract-layer)
+  (:import-from :cl-repository-client/own-overlay #:supply-own-overlay #:+own-overlay-marker+)
   (:import-from :cl-repository-client/qlot-integration
                 #:read-qlfile #:read-qlfile-lock #:locked-qlfile-entries
                 #:qlot-entry-kind #:qlot-entry-name #:qlot-entry-ref #:qlot-entry-snapshot)
@@ -855,6 +856,30 @@ install tree, since the project's .asd is read in this image."
         ((project-primary-systems dir))
         (t (discover-project-system dir) nil)))
 
+(defun supply-own-overlays (dir system)
+  "SUPPLY-OWN-OVERLAY for each primary system a sync of DIR walks (#506).
+   An unreachable registry is no reason to stop: the run goes on without
+   the natives, as with none published. True when a file was written."
+  (let ((any nil))
+    (dolist (name (remove-duplicates
+                   (mapcar #'asdf:primary-system-name (sync-system-names dir system))
+                   :test #'string-equal)
+                  any)
+      (let ((written
+              (handler-bind
+                  ((registry-transport-error
+                     (lambda (e)
+                       (let ((restart (find-restart 'continue e)))
+                         (when restart
+                           (msg "~&; cl-repo: ~a: own published natives not fetched: ~a~%"
+                                name e)
+                           (invoke-restart restart))))))
+                (supply-own-overlay dir name))))
+        (when written
+          (setf any t)
+          (msg "~&; cl-repo: ~a: ~d file~:p of its published overlay written (~{~a~^, ~}); listed in ~a~%"
+               name (length written) written +own-overlay-marker+))))))
+
 (defun sync-walk-options (name dir system)
   "Keyword arguments of the dependency walk for the project system NAME: its
    :ci :with and :env installs, *SYNC-WITH*, and (a whole-project sync, no
@@ -1242,7 +1267,7 @@ install tree, since the project's .asd is read in this image."
     (msg "~&; cl-repo: wrote cl-repo.lock (~d package~:p)~%" (length entries))
     entries))
 
-(defun cmd-sync (&key (directory (uiop:getcwd)) system overlay locked (lock t) lisp)
+(defun cmd-sync (&key (directory (uiop:getcwd)) system overlay locked (lock t) lisp (own-overlay t))
   "Install what the .asd and qlfile ask for.
    Without SYSTEM, every system the project's top-level .asd files define:
    each primary system, with its secondary systems (\"foo/agent\") as local
@@ -1259,6 +1284,10 @@ install tree, since the project's .asd is read in this image."
    rather than resolve. LOCKED :RESTORE (`cl-repo restore`) installs every
    entry of the lock again, current or not (CMD-RESTORE).
    LOCK NIL (--no-lock) resolves and neither reads nor writes the lock.
+   OWN-OVERLAY T (default; --no-own-overlay is NIL): each primary system of
+   the checkout with natives gets the native/ and grovel-cache/ files its
+   own published version carries (SUPPLY-OWN-OVERLAY, #506), never over a
+   checkout file and never into the lock.
    A sync that another sync runs (a qlfile's local or git entry) resolves and
    leaves its lock alone."
   (when (and locked (not (and lock *use-lockfile*)))
@@ -1297,32 +1326,39 @@ install tree, since the project's .asd is read in this image."
           (ensure-default-registry)
           (register-project dir)
           (clear-project-systems dir)
-          (cond
-            ((eq locked :restore)
-             (cmd-restore :registry-url *default-registry* :namespace *default-namespace*))
-            ((and outer *use-lockfile*
-                  (let ((*target-lisps* run))
-                    (sync-from-lockfile dir system :strict locked))))
-            (t
-             (let ((*target-lisps* (if outer (lock-targets dir run) run)))
-               ;; stale trees of the closure first, so a system an old image
-               ;; carried counts as missing (#295); then the trees the walk
-               ;; reached that were not installed now
-               (let ((checked (make-hash-table :test 'equal)))
-                 (unless *dry-run*
-                   (refresh-project-trees dir system :checked checked :qlfile nil))
-                 (sync-resolving dir system)
-                 (unless *dry-run*
-                   (when (refresh-project-trees dir system :installs installs :checked checked)
-                     (sync-resolving dir system))))
-               (unless *dry-run*
-                 (settle-package-lines dir system)
-                 (when outer
-                   (when *use-lockfile*
-                     (settle-resolved-client-tree dir system))
-                   (isolate-client-dependents dir system)))
-               (when (and outer *use-lockfile* (not *dry-run*))
-                 (write-project-lock dir system installs))))))))))
+          (multiple-value-prog1
+              (cond
+                ((eq locked :restore)
+                 (cmd-restore :registry-url *default-registry* :namespace *default-namespace*))
+                ((and outer *use-lockfile*
+                      (let ((*target-lisps* run))
+                        (sync-from-lockfile dir system :strict locked))))
+                (t
+                 (let ((*target-lisps* (if outer (lock-targets dir run) run)))
+                   ;; stale trees of the closure first, so a system an old image
+                   ;; carried counts as missing (#295); then the trees the walk
+                   ;; reached that were not installed now
+                   (let ((checked (make-hash-table :test 'equal)))
+                     (unless *dry-run*
+                       (refresh-project-trees dir system :checked checked :qlfile nil))
+                     (sync-resolving dir system)
+                     (unless *dry-run*
+                       (when (refresh-project-trees dir system :installs installs :checked checked)
+                         (sync-resolving dir system))))
+                   (unless *dry-run*
+                     (settle-package-lines dir system)
+                     (when outer
+                       (when *use-lockfile*
+                         (settle-resolved-client-tree dir system))
+                       (isolate-client-dependents dir system)))
+                   (when (and outer *use-lockfile* (not *dry-run*))
+                     (write-project-lock dir system installs)))))
+              ;; the checkout's own published natives (#506): after the dependencies
+              ;; and the lock, which it never enters; before anything reads the .asd
+              ;; for the test (it picks grovel-cache/ at read time)
+              (when (and own-overlay outer (not *dry-run*) (project-directory-p dir)
+                         (supply-own-overlays dir system))
+                (clear-project-systems dir))))))))
 
 (defun project-directory-p (directory)
   "True when DIRECTORY holds a project: a top-level .asd file or a qlfile."
@@ -1910,16 +1946,16 @@ install tree, since the project's .asd is read in this image."
             (write-test-marker marker "done"))))))
 
 (defun cmd-test (&rest args &key directory system overlay sync pre-test pre-test-file
-                              locked lock coverage lisp)
+                              locked lock coverage lisp own-overlay)
   "Sync, then asdf:test-system (%CMD-TEST, which has the defaults). Run from
    the cl-repo launcher, the launcher's completion marker reads \"done\" once
    the suite has returned (CALL-WITH-TEST-MARKER, #280)."
   (declare (ignore directory system overlay sync pre-test pre-test-file
-                   locked lock coverage lisp))
+                   locked lock coverage lisp own-overlay))
   (call-with-test-marker (lambda () (apply #'%cmd-test args))))
 
 (defun %cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file
-                    locked (lock t) coverage lisp)
+                    locked (lock t) coverage lisp (own-overlay t))
   "Sync, then asdf:test-system. A system with no test-op still exits 0.
    The suite runs in a fresh image (*TEST-IN-SUBPROCESS*); a failure signals
    TESTS-FAILED. PRE-TEST-FILE is loaded there once the install tree is on
@@ -1969,7 +2005,7 @@ install tree, since the project's .asd is read in this image."
             ;; the suite runs in the fresh image, which loads the locked versions
             (with-loaded-systems-pinned (:except checkout :keep *reload-unsafe-systems* :warn-shadowing nil)
               (cmd-sync :directory directory :system system :overlay overlay
-                        :locked locked :lock lock :lisp lisp)))
+                        :locked locked :lock lock :lisp lisp :own-overlay own-overlay)))
           ;; TEST-SETUP reads the project's .asd here: its :defsystem-depends-on
           ;; that this image runs stay the loaded copies (cffi 0.24.1.86 over
           ;; the client's 0.24.1: EXPORT name conflicts). The fresh image
@@ -1992,7 +2028,7 @@ install tree, since the project's .asd is read in this image."
         (with-loaded-systems-pinned (:except checkout)
           (when sync
             (cmd-sync :directory directory :system system :overlay overlay
-                      :locked locked :lock lock :lisp lisp))
+                      :locked locked :lock lock :lisp lisp :own-overlay own-overlay))
           (let ((name (prepare-test :directory directory :system system :synced sync)))
             (msg "~&; cl-repo: testing ~a in this image (~a ~a)~%" name
                  (lisp-implementation-type) (lisp-implementation-version))
@@ -2220,7 +2256,9 @@ install tree, since the project's .asd is read in this image."
    this image with the client's systems pinned, so it never reloads one of
    them from the install tree; one the project needs newer is upgraded or
    reported first (ENSURE-PROJECT-REQUIREMENTS)."
-  (cmd-sync :directory directory :system system :overlay overlay)
+  (cmd-sync :directory directory :system system :overlay overlay
+            ;; grovel makes the output itself: no published copy first
+            :own-overlay nil)
   (let* ((dir (uiop:ensure-directory-pathname directory))
          (name (or system (discover-project-system dir)))
          (key (machine-overlay-key dir))
