@@ -87,6 +87,22 @@
     (ng (%oo :own-overlay-wanted-p (%put dir "c.asd" *plain-asd*)) "no natives: not wanted")
     (ng (%oo :own-overlay-wanted-p (merge-pathnames "missing.asd" dir)) "no file: not wanted")))
 
+(deftest issue-571-client-sources-use-portable-external-formats
+  "cl-repository#571: ABCL has no :latin-1 external format, and
+   OWN-OVERLAY-WANTED-P failed every ABCL `ci install`. The client and its
+   launcher helpers name the encoding :iso-8859-1, which every Lisp knows."
+  (let* ((root (asdf:system-source-directory "cl-repository-client"))
+         (files (append (directory (merge-pathnames "src/client/**/*.lisp" root))
+                        (directory (merge-pathnames "roswell/*.lisp" root))))
+         (bad (remove-if-not
+               (lambda (f)
+                 (search ":external-format :latin-1"
+                         (uiop:read-file-string f :external-format :iso-8859-1)
+                         :test #'char-equal))
+               files)))
+    (ok (> (length files) 10) "the sources were found")
+    (ok (null bad) (format nil "no :latin-1 external format: ~s" bad))))
+
 (deftest copy-own-overlay-fills-native-and-grovel-cache-only
   (with-dirs ((install (%install-tree)) (checkout (%checkout *native-asd*)))
     (let ((written (%oo :copy-own-overlay install checkout)))
