@@ -3,6 +3,7 @@
   (:import-from :cl-oci/runtime #:msg #:*quiet*)
   (:import-from :cl-oci-client/registry #:registry-request-batch #:blob-timeout)
   (:import-from :cl-repository-client/registry-auth #:pull-registry)
+  (:import-from :cl-repository-client/registry-entry #:registry-url #:registry-namespace)
   (:import-from :cl-oci-client/pull #:pull-manifest #:pull-manifest-raw #:pull-blob
                 #:head-manifest #:parse-manifest-body #:*default-accept*
                 #:remember-pull)
@@ -219,7 +220,7 @@
       (%list-tags/retry registry repo attempts lister)))
 
 (defun registry-repository (entry name)
-  (format nil "~a/~a" (getf (rest entry) :namespace "cl-systems") (oci-package-name name)))
+  (format nil "~a/~a" (registry-namespace entry) (oci-package-name name)))
 
 (defun report-lookup-failure-p (url condition)
   "True when a failed lookup in the registry URL with CONDITION is worth a log

@@ -89,7 +89,7 @@
                           (and compression t))))))
 
 (defun cmd-bundle (&key (directory (uiop:getcwd)) system output compression
-                        (sync t) locked (lock t) (stream *standard-output*))
+                     (sync t) locked (lock t) (own-overlay t) (stream *standard-output*))
   "`cl-repo bundle`: sync (from cl-repo.lock when current), then save SYSTEM
    (default: the project's) as an executable in OUTPUT (default
    DIRECTORY/dist/<name>/) with its native libraries. COMPRESSION (or
@@ -103,7 +103,8 @@
              :message "needs SBCL, started from a runtime and a separate core (as cl-repo runs)"))
     (when sync
       (with-loaded-systems-pinned (:except (list checkout) :warn-shadowing nil)
-        (cmd-sync :directory directory :system system :locked locked :lock lock)))
+        (cmd-sync :directory directory :system system :locked locked :lock lock
+                  :own-overlay own-overlay)))
     (let* ((name (test-setup directory system :synced sync))
            (settings (bundle-settings name)))
       (unless (getf settings :entry-point)

@@ -2,6 +2,9 @@
   (:use :cl)
   (:import-from :cl-oci/runtime #:*quiet* #:*dry-run* #:msg)
   (:import-from :cl-repository-client/registry-auth #:pull-registry)
+  (:import-from :cl-repository-client/registry-entry
+                #:*default-namespace* #:make-registry-entry
+                #:registry-url #:registry-namespace #:registry-type)
   (:import-from :cl-oci-client/pull #:pull-manifest #:pull-blob #:*pull-cache*)
   (:import-from :cl-oci-client/content-discovery #:list-referrers)
   (:import-from :cl-oci-client/conditions #:registry-error #:registry-transport-error)
@@ -82,24 +85,21 @@
      ((\"http://localhost:5050\" :namespace \"cl-systems\")
       (\"https://ghcr.io\" :namespace \"ocicl\" :type :ocicl))")
 
-(defun add-registry (url &key (namespace "egao1980/cl-systems") (priority :append) (type :cl-repo))
+(defun add-registry (url &key namespace (priority :append) (type :cl-repo))
   "Add a registry to *registries*.
+   NAMESPACE NIL means *DEFAULT-NAMESPACE*.
    PRIORITY is :prepend (search first) or :append (search last).
    TYPE is :cl-repo (default) or :ocicl for OCICL-format registries.
    Avoids duplicates by URL+namespace."
-  (let ((entry (list url :namespace namespace :type type)))
+  (let ((entry (make-registry-entry url :namespace namespace :type type)))
     (unless (find-if (lambda (e)
-                       (and (string= (first e) url)
-                            (string= (registry-namespace e) namespace)))
+                       (and (string= (registry-url e) url)
+                            (string= (registry-namespace e) (registry-namespace entry))))
                      *registries*)
       (ecase priority
         (:prepend (push entry *registries*))
         (:append (setf *registries* (append *registries* (list entry)))))))
   *registries*)
-
-(defun registry-url (entry) (first entry))
-(defun registry-namespace (entry) (getf (rest entry) :namespace "egao1980/cl-systems"))
-(defun registry-type (entry) (getf (rest entry) :type :cl-repo))
 
 ;;; System presence checks
 
@@ -304,8 +304,9 @@
         (let ((registries (config-value config :registries)))
           (dolist (reg-entry (reverse registries))
             (when (and (listp reg-entry) (stringp (first reg-entry)))
-              (add-registry (first reg-entry)
-                            :namespace (or (getf (rest reg-entry) :namespace) "egao1980/cl-systems")
+              (add-registry (registry-url reg-entry)
+                            :namespace (registry-namespace reg-entry)
+                            :type (registry-type reg-entry)
                             :priority :append))))
         ;; Apply protected system prefixes from config
         (let ((protect (config-value config :protect)))

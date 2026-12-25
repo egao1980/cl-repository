@@ -4,11 +4,13 @@
   (:import-from :cl-repository-client/target-lisps #:*target-lisps* #:*install-target* #:run-targets)
   (:import-from :cl-oci-client/registry #:parse-reference #:registry
                 #:registry-request)
-  (:import-from :cl-repository-client/registry-auth #:pull-registry)
+  (:import-from :cl-repository-client/registry-auth #:pull-registry #:absent-package-error-p)
+  (:import-from :cl-repository-client/registry-entry
+                #:*default-namespace* #:make-registry-entry #:registry-url #:registry-namespace)
   (:import-from :cl-oci-client/pull #:pull-manifest #:pull-manifest-raw)
   (:import-from :cl-oci-client/content-discovery #:list-tags-paginated #:list-referrers)
   (:import-from :cl-oci-client/conditions #:registry-error #:auth-error #:not-found-error
-                #:credentials-rejected)
+                #:credentials-rejected #:registry-transport-error)
   (:import-from :cl-oci/image-index #:image-index #:image-index-manifests #:image-index-annotations)
   (:import-from :cl-oci/manifest #:manifest #:manifest-artifact-type #:manifest-annotations)
   (:import-from :cl-oci/descriptor #:descriptor-annotations #:descriptor-artifact-type)
@@ -60,9 +62,6 @@
 
 (defvar *default-registry* "https://ghcr.io"
   "Default OCI registry URL.")
-
-(defvar *default-namespace* "egao1980/cl-systems"
-  "Default repository namespace.")
 
 (defun catalog-root-repo (namespace)
   "Build the per-project catalog repository path for NAMESPACE."
@@ -167,78 +166,86 @@
                       (msg "~&~a ~a~%" name ver)))))))
         (msg "~&No systems installed.~%"))))
 
+(defun absent-or-raise (e)
+  "For HANDLER-CASE on REGISTRY-ERROR: NIL when E says the package is not
+   there (ABSENT-PACKAGE-ERROR-P), else E is signalled again (#520)."
+  (if (absent-package-error-p e) nil (error e)))
+
+(defun map-catalog-systems (function entry)
+  "Call FUNCTION with the name, version, provides and description (strings,
+   \"\" when absent; the name may be NIL) of each system the catalog of
+   registry ENTRY lists: root anchor, its referrers, one descriptor per
+   system. → :LISTED, :EMPTY (an anchor, nothing published) or :NO-ANCHOR.
+   A registry error other than an absent package is signalled."
+  (let* ((reg (pull-registry (registry-url entry)))
+         (root-repo (catalog-root-repo (registry-namespace entry)))
+         (root-digest (head-manifest-digest reg root-repo "latest")))
+    (if (null root-digest)
+        :no-anchor
+        (let ((idx (handler-case (list-referrers reg root-repo root-digest)
+                     (registry-error (e) (absent-or-raise e)))))
+          (if (and idx (image-index-manifests idx))
+              (progn
+                (dolist (desc (image-index-manifests idx))
+                  (let ((ann (descriptor-annotations desc)))
+                    (funcall function
+                             (gethash +cl-system-name+ ann)
+                             (gethash +ann-version+ ann "")
+                             (gethash +cl-provides+ ann "")
+                             (gethash +ann-description+ ann ""))))
+                :listed)
+              :empty)))))
+
 (defun cmd-list-remote ()
   "List all systems in configured registries via per-project catalog referrers."
   (dolist (entry *registries*)
-    (let* ((url (first entry))
-           (ns (getf (rest entry) :namespace "cl-systems"))
-           (reg (pull-registry url))
-           (root-repo (catalog-root-repo ns)))
-      (msg "~&Registry: ~a (~a)~%" url ns)
-      (handler-case
-          (let ((root-digest (head-manifest-digest reg root-repo "latest")))
-            (if root-digest
-                (let ((idx (list-referrers reg root-repo root-digest)))
-                  (if idx
-                      (dolist (desc (image-index-manifests idx))
-                        (let ((ann (descriptor-annotations desc)))
-                          (msg "~&  ~a ~a~%"
-                               (gethash +cl-system-name+ ann "?")
-                               (gethash +ann-version+ ann ""))))
-                      (msg "~&  No systems published.~%")))
-                (msg "~&  No root anchor found.~%")))
-        (error (e)
-          (msg "~&  Error: ~a~%" e))))))
+    (msg "~&Registry: ~a (~a)~%" (registry-url entry) (registry-namespace entry))
+    (handler-case
+        (case (map-catalog-systems (lambda (name version provides description)
+                                     (declare (ignore provides description))
+                                     (msg "~&  ~a ~a~%" (or name "?") version))
+                                   entry)
+          (:empty (msg "~&  No systems published.~%"))
+          (:no-anchor (msg "~&  No root anchor found.~%")))
+      ((or registry-error registry-transport-error) (e)
+        (msg "~&  Error: ~a~%" e)))))
 
 (defun cmd-search (query &key registry-url namespace)
-  "Search for systems. Queries per-project catalog referrers and filters by substring."
-  (let ((found nil))
-    (dolist (entry (or (when registry-url
-                         (list (list registry-url :namespace (or namespace *default-namespace*))))
-                       *registries*))
-      (let* ((url (first entry))
-             (ns (getf (rest entry) :namespace "cl-systems"))
-             (reg (pull-registry url))
-             (root-repo (catalog-root-repo ns)))
-        (handler-case
-            (let ((root-digest (head-manifest-digest reg root-repo "latest")))
-              (when root-digest
-                (let ((idx (list-referrers reg root-repo root-digest)))
-                  (when idx
-                    (dolist (desc (image-index-manifests idx))
-                      (let* ((ann (descriptor-annotations desc))
-                             (name (gethash +cl-system-name+ ann))
-                             (version (gethash +ann-version+ ann ""))
-                             (provides (gethash +cl-provides+ ann ""))
-                             (description (gethash +ann-description+ ann "")))
-                        (when (and name
-                                   (or (search query name :test #'char-equal)
-                                       (search query provides :test #'char-equal)
-                                       (search query description :test #'char-equal)))
-                          (push t found)
-                          (msg "~&~a ~a" name version)
-                          (when (plusp (length provides))
-                            (msg "  [provides: ~a]" provides))
-                          (when (plusp (length description))
-                            (msg "~%    ~a" description))
-                          (msg "~%"))))))))
-          (error () nil))))
+  "Search for systems. Queries per-project catalog referrers and filters by
+   substring; with no match, lists the tags of a package named QUERY. A
+   registry error other than an absent package is signalled, not read as
+   \"No results\" (#520)."
+  (let ((entries (if registry-url
+                     (list (make-registry-entry registry-url :namespace namespace))
+                     *registries*))
+        (found nil))
+    (dolist (entry entries)
+      (map-catalog-systems
+       (lambda (name version provides description)
+         (when (and name
+                    (or (search query name :test #'char-equal)
+                        (search query provides :test #'char-equal)
+                        (search query description :test #'char-equal)))
+           (setf found t)
+           (msg "~&~a ~a" name version)
+           (when (plusp (length provides))
+             (msg "  [provides: ~a]" provides))
+           (when (plusp (length description))
+             (msg "~%    ~a" description))
+           (msg "~%")))
+       entry))
     ;; Fallback: try direct tag listing
     (unless found
-      (dolist (entry (or (when registry-url
-                           (list (list registry-url :namespace (or namespace *default-namespace*))))
-                         *registries*))
-        (let* ((url (first entry))
-               (ns (getf (rest entry) :namespace "cl-systems"))
-               (repo (format nil "~a/~a" ns query))
-               (reg (pull-registry url)))
-          (handler-case
-              (let ((tags (list-tags-paginated reg repo)))
-                (when tags
-                  (dolist (tag tags)
-                    (msg "~&~a:~a~%" query tag))
-                  (setf found t)))
-            (error () nil)))))
+      (dolist (entry entries)
+        (let ((tags (handler-case
+                        (list-tags-paginated (pull-registry (registry-url entry))
+                                             (format nil "~a/~a" (registry-namespace entry)
+                                                     (oci-package-name query)))
+                      (registry-error (e) (absent-or-raise e)))))
+          (when tags
+            (dolist (tag tags)
+              (msg "~&~a:~a~%" query tag))
+            (setf found t)))))
     (unless found
       (msg "~&No results for \"~a\"~%" query))))
 
@@ -400,11 +407,12 @@ SOURCE-HANDLER is an optional function called for non-:ql entries."
 
 (defun resolve-lockfile-entry (name version)
   "Try to resolve digest info for NAME at VERSION from configured registries.
-   Returns a LOCKFILE-ENTRY or NIL."
+   Returns a LOCKFILE-ENTRY; one without a digest when no registry has it.
+   A registry error other than an absent package is signalled: a lock with
+   an empty digest is not written for an unreachable registry (#520)."
   (dolist (reg-entry *registries*)
-    (let* ((url (first reg-entry))
-           (ns (getf (rest reg-entry) :namespace *default-namespace*))
-           (repo (format nil "~a/~a" ns name))
+    (let* ((url (registry-url reg-entry))
+           (repo (format nil "~a/~a" (registry-namespace reg-entry) (oci-package-name name)))
            (reg (pull-registry url)))
       (handler-case
           (multiple-value-bind (body status headers)
@@ -418,7 +426,7 @@ SOURCE-HANDLER is an optional function called for non-:ql entries."
                                :version version
                                :index-digest digest
                                :registry url))))
-        (error () nil))))
+        (registry-error (e) (absent-or-raise e)))))
   ;; No registry had it — create entry without digest
   (msg "~&  Warning: ~a ~a not found in any registry, recording without digest~%" name version)
   (make-instance 'lockfile-entry
@@ -501,7 +509,8 @@ SOURCE-HANDLER is an optional function called for non-:ql entries."
 ;;; Helpers
 
 (defun head-manifest-digest (registry repository reference)
-  "HEAD a manifest and return its digest string."
+  "HEAD a manifest and return its digest string; NIL when the package or
+   tag is absent. Other registry errors are signalled."
   (handler-case
       (multiple-value-bind (body status headers)
           (registry-request registry :head
@@ -509,4 +518,4 @@ SOURCE-HANDLER is an optional function called for non-:ql entries."
                             :accept +oci-image-manifest-v1+)
         (declare (ignore body status))
         (gethash "docker-content-digest" headers))
-    (error () nil)))
+    (registry-error (e) (absent-or-raise e))))

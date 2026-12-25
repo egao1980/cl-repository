@@ -32,6 +32,7 @@
                 #:*installed-digests* #:load-digest-cache #:record-installed-digest)
   (:import-from :cl-repository-client/source-policy #:system-denied-p #:registry-allowed-p)
   (:import-from :cl-repository-client/quickload #:*registries* #:record-lockfile-entry)
+  (:import-from :cl-repository-client/registry-entry #:registry-namespace)
   (:import-from :cl-repository-client/constraint-builder #:list-tags/retry #:choosable-tags)
   (:import-from :cl-repository-client/commands
                 #:verify-lockfile-entry-digest #:*default-namespace* #:lockfile-digest-mismatch
@@ -198,9 +199,6 @@
     (sort packages #'string< :key #'car)))
 
 ;;; Digests for new entries, from what is already known
-
-(defun registry-namespace (entry)
-  (getf (rest entry) :namespace *default-namespace*))
 
 (defun package-registries (package)
   "The *REGISTRIES* entries source policy lets PACKAGE come from."

@@ -1,6 +1,7 @@
 (defpackage :cl-repository-client/project
   (:use :cl)
   (:import-from :cl-oci/runtime #:*quiet* #:*dry-run* #:msg)
+  (:import-from :cl-oci/system-names #:system-cl-repo-properties)
   (:import-from :cl-repository-client/commands
                 #:cmd-install #:cmd-restore #:cmd-lock
                 #:*default-registry* #:*default-namespace*)
@@ -41,6 +42,7 @@
   (:import-from :cl-repository-client/installer #:systems-root #:*requested-overlay*
                 #:system-install-path #:extract-layer)
   (:import-from :cl-repository-client/own-overlay #:supply-own-overlay #:+own-overlay-marker+)
+  (:import-from :cl-repository-client/registry-auth #:absent-package-error-p)
   (:import-from :cl-repository-client/qlot-integration
                 #:read-qlfile #:read-qlfile-lock #:locked-qlfile-entries
                 #:qlot-entry-kind #:qlot-entry-name #:qlot-entry-ref #:qlot-entry-snapshot)
@@ -333,16 +335,9 @@
                   collect name)
           #'string<)))
 
-(defun system-properties (system)
-  (slot-value system (find-symbol (string '#:properties) (find-package :asdf/component))))
-
 (defun cl-repo-plist (system-name)
-  (let* ((system (asdf:find-system system-name nil))
-         (props (and system (system-properties system))))
-    (etypecase (first props)
-      (keyword (getf props :cl-repo))
-      (cons (cdr (assoc :cl-repo props :test #'eq)))
-      (null nil))))
+  "The :cl-repo properties of SYSTEM-NAME, or NIL when it is not defined."
+  (system-cl-repo-properties (asdf:find-system system-name nil)))
 
 (defun expand-ci-env (env-specs)
   "Expand :ci :env. Returns (values systems-to-install systems-to-load)."
@@ -461,14 +456,6 @@
               (copy-source-tree source-dir dir)
               (note-installed-locally name tag dir))))
         name))))
-
-(defun absent-package-error-p (e)
-  "True when registry error E means the package is not there: 404, or a
-   401/403 (GHCR's answer to an anonymous pull of a repository that does not
-   exist). Refused credentials (CREDENTIALS-REJECTED) are not: they are a
-   misconfiguration, and treating them as absent hides it (#186)."
-  (and (typep e '(or not-found-error auth-error))
-       (not (typep e 'credentials-rejected))))
 
 (defun install-or-publish (reference publish)
   "Install REFERENCE. When the registry has no such package, call PUBLISH and
@@ -2180,20 +2167,22 @@ install tree, since the project's .asd is read in this image."
       (when installed
         (ignore-errors (set-signal :sigint saved))))))
 
-(defun cmd-run (argv &key (directory (uiop:getcwd)) system overlay)
+(defun cmd-run (argv &key (directory (uiop:getcwd)) system overlay (own-overlay t))
   "Sync (SYSTEM, else every project system), then exec ARGV. A lisp
    implementation is started with the source registry already configured.
    CL_SOURCE_REGISTRY is not exported. The startup form loads ASDF itself and
    names it only through FIND-SYMBOL, so it reads and runs whatever options
    come before it (ros +Q starts without ASDF). For sbcl it follows the runtime
    options (SBCL-STARTUP). The sync's own messages go to stderr: stdout is the
-   command's, for stdio servers (ACP, MCP) started this way (#130)."
+   command's, for stdio servers (ACP, MCP) started this way (#130).
+   OWN-OVERLAY as CMD-SYNC's: NIL keeps the checkout's natives as they are."
   (when (or (zerop (length (first argv))) (uiop:string-prefix-p "-" (first argv)))
     (error "cl-repo: run requires a command after -- (for example, cl-repo run -- sbcl --noinform)"))
   (let* ((spec (command-roswell-lisp argv))
          (*install-target* (second (run-targets (test-lisp-spec spec)))))
     (let ((*standard-output* *error-output*))
       (cmd-sync :directory directory :system system :overlay overlay
+                :own-overlay own-overlay
                 ;; `ros -L ecl/26.5.5 ...` runs the project on ECL (#469)
                 :lisp spec))
     (drop-own-sbcl-home)

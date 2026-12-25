@@ -161,8 +161,42 @@
         (ok (equal "1.2.3" (funcall (%oo-symbol :own-overlay-unavailable-version) seen))))
       (ok (null (probe-file (merge-pathnames "native/" checkout))) "no native/ made"))))
 
+(deftest install-own-version-refuses-a-denied-system-already-installed
+  "#559: source policy denies the system: an installed tree is not used."
+  (with-dirs ((store (%scratch "store")))
+    (let* ((cl-repository-client/installer::*systems-root* store)
+           (local (cl-repository-client/installer:system-install-path
+                   (cl-oci/system-names:oci-package-name "oo-559") "1.0.0")))
+      (%put local ".cl-repo-digest" "sha256:abc")
+      (ok (cl-repository-client/installer:installed-index-digest local)
+          "the fake install is recognised")
+      (ok (equal (truename local)
+                 (truename (%oo :install-own-version "oo-559" "1.0.0")))
+          "allowed: the installed tree is used")
+      (cl-repository-client/source-policy:with-policy-overrides (:deny '("oo-559"))
+        (ok (null (%oo :install-own-version "oo-559" "1.0.0"))
+            "denied: not used")))))
+
+(deftest supply-own-overlay-continue-gives-no-unavailable-warning
+  "#560: a handler that invokes CONTINUE (offline) gets no second warning."
+  (with-dirs ((checkout (%checkout *native-asd*)))
+    (let ((warnings '())
+          (result :unset))
+      (handler-bind ((warning (lambda (c) (push c warnings) (muffle-warning c)))
+                     (error (lambda (e)
+                              (let ((r (find-restart 'continue e)))
+                                (when r (invoke-restart r))))))
+        (setf result (%oo :supply-own-overlay checkout "oo-506"
+                          :install (lambda (name version)
+                                     (declare (ignore name version))
+                                     (error "registry unreachable")))))
+      (ok (null result) "nothing written")
+      (ok (null warnings) (format nil "no warning: ~a" warnings)))))
+
 #+sbcl
 (deftest cmd-test-and-cmd-sync-take-own-overlay
-  (dolist (cmd '(cl-repository-client/project:cmd-test cl-repository-client/project:cmd-sync))
+  ;; run and bundle sync too: --no-own-overlay reaches them (#561)
+  (dolist (cmd '(cl-repository-client/project:cmd-test cl-repository-client/project:cmd-sync
+                 cl-repository-client/project:cmd-run cl-repository-client/bundle:cmd-bundle))
     (ok (member "OWN-OVERLAY" (%key-names cmd) :test #'string=)
         (format nil "~(~a~) takes :own-overlay" cmd))))

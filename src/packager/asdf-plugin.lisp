@@ -1,6 +1,7 @@
 (defpackage :cl-repository-packager/asdf-plugin
   (:use :cl)
   (:import-from :cl-oci/runtime #:msg)
+  (:import-from :cl-oci/system-names #:system-cl-repo-properties)
   (:import-from :cl-repository-packager/build-matrix
                 #:package-spec #:parse-overlay-spec #:build-package #:build-result)
   (:export #:package-op
@@ -50,16 +51,6 @@
         nil)
        (t
         (string-downcase (string (second dep))))))))
-
-(defun system-cl-repo-properties (system)
-  "Extract :cl-repo value from SYSTEM's :properties.
-   Handles both plist (:cl-repo (...)) and alist ((:cl-repo . (...))) formats."
-  (let ((props (slot-value system (find-symbol (string '#:properties)
-                                               (find-package :asdf/component)))))
-    (etypecase (first props)
-      (keyword (getf props :cl-repo))
-      (cons (cdr (assoc :cl-repo props :test #'eq)))
-      (null nil))))
 
 (defun test-system-name-p (name)
   "True for ASDF names that look like test systems (not primary OCI packages)."

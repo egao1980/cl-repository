@@ -1,13 +1,13 @@
 (defpackage :cl-repository-client/own-overlay
   (:use :cl)
-  (:import-from :cl-oci-client/conditions
-                #:registry-error #:not-found-error #:auth-error #:credentials-rejected)
+  (:import-from :cl-oci-client/conditions #:registry-error)
+  (:import-from :cl-repository-client/registry-auth #:absent-package-error-p)
   (:import-from :cl-oci/system-names #:oci-package-name)
   (:import-from :cl-repository-client/installer
                 #:install-system #:install-result-path #:system-install-path
                 #:installed-index-digest)
   (:import-from :cl-repository-client/quickload #:*registries*)
-  (:import-from :cl-repository-client/commands #:*default-namespace*)
+  (:import-from :cl-repository-client/registry-entry #:registry-url #:registry-namespace #:registry-type)
   (:import-from :cl-repository-client/source-policy #:system-denied-p #:registry-allowed-p)
   (:import-from :cl-repository-client/dep-satisfy #:asd-form-version)
   (:import-from :cl-repository-client/asd-text #:find-defsystem-span #:plist-value-span)
@@ -79,18 +79,14 @@
 
 (defun copy-octets (from to)
   "Copy FROM's bytes to TO when TO does not exist. True when written. A
-   failed copy leaves no partial file."
-  (let ((done nil))
-    (with-open-file (out to :direction :output :element-type '(unsigned-byte 8)
-                            :if-exists nil :if-does-not-exist :create)
-      (when out
-        (unwind-protect
-             (with-open-file (in from :element-type '(unsigned-byte 8))
-               (uiop:copy-stream-to-stream in out :element-type '(unsigned-byte 8))
-               (setf done t))
-          (unless done
-            (close out :abort t)))))
-    done))
+   failed copy leaves no partial file: WITH-OPEN-FILE closes TO with :ABORT
+   on a non-local exit."
+  (with-open-file (out to :direction :output :element-type '(unsigned-byte 8)
+                          :if-exists nil :if-does-not-exist :create)
+    (when out
+      (with-open-file (in from :element-type '(unsigned-byte 8))
+        (uiop:copy-stream-to-stream in out :element-type '(unsigned-byte 8)))
+      t)))
 
 (defun write-own-overlay-marker (checkout install-dir files)
   "Merge FILES into CHECKOUT's marker; :FROM names INSTALL-DIR (this call's)."
@@ -139,12 +135,6 @@
                          (char= (char text (1- ve)) #\"))
                 (subseq text (1+ vs) (1- ve)))))))))
 
-(defun absent-error-p (e)
-  "True when registry error E means the package or tag is not there: 404,
-   or an anonymous 401/403. Refused credentials are a misconfiguration."
-  (and (typep e '(or not-found-error auth-error))
-       (not (typep e 'credentials-rejected))))
-
 (defun install-own-version (name version)
   "The default INSTALL of SUPPLY-OWN-OVERLAY: install NAME at exactly
    VERSION (its platform overlay included) from the registries source policy
@@ -157,13 +147,14 @@
   (let* ((package (oci-package-name name))
          (local (system-install-path package version)))
     (cond
-      ((and (uiop:directory-exists-p local) (installed-index-digest local)) local)
+      ;; denied first: an installed tree of a denied system is not used (#559)
       ((system-denied-p name) nil)
+      ((and (uiop:directory-exists-p local) (installed-index-digest local)) local)
       (t
        (dolist (entry *registries* nil)
-         (let ((url (first entry))
-               (ns (getf (rest entry) :namespace *default-namespace*))
-               (type (getf (rest entry) :type :cl-repo)))
+         (let ((url (registry-url entry))
+               (ns (registry-namespace entry))
+               (type (registry-type entry)))
            (when (registry-allowed-p name url)
              (let ((result (handler-case
                                (install-system url (if (eq type :ocicl)
@@ -171,7 +162,7 @@
                                                        (format nil "~a/~a" ns package))
                                                version :type type)
                              (registry-error (e)
-                               (if (absent-error-p e) nil (error e))))))
+                               (if (absent-package-error-p e) nil (error e))))))
                (when result
                  (return (install-result-path result)))))))))))
 
@@ -181,8 +172,9 @@
    is not called. Otherwise call INSTALL with SYSTEM and the .asd's literal
    :version, and COPY-OWN-OVERLAY from the directory it returns. INSTALL
    returning NIL (or no literal :version): warn OWN-OVERLAY-UNAVAILABLE, write
-   nothing, NIL. Restart CONTINUE around INSTALL goes on without the natives.
-   → the relative paths written, as COPY-OWN-OVERLAY."
+   nothing, NIL. Restart CONTINUE around INSTALL goes on without the natives
+   and without that warning (the handler reported why). → the relative paths
+   written, as COPY-OWN-OVERLAY."
   (check-type system string)
   (let* ((checkout (uiop:ensure-directory-pathname checkout))
          (asd (merge-pathnames (format nil "~a.asd" system) checkout)))
@@ -192,7 +184,9 @@
                        (restart-case (funcall install system version)
                          (continue ()
                            :report "Go on without the system's own published natives."
-                           nil)))))
+                           ;; the handler that chose this said why: no second
+                           ;; warning that nothing is published (#560)
+                           (return-from supply-own-overlay nil))))))
         (cond (dir (copy-own-overlay dir checkout))
               (t (warn 'own-overlay-unavailable :system system :version version)
                  nil))))))
