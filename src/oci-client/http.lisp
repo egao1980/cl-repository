@@ -37,7 +37,8 @@
   (:import-from :http #:request)
   (:import-from :bordeaux-threads #:make-lock #:with-lock-held)
   (:import-from :cl-oci-client/pin #:with-loaded-systems-pinned)
-  (:import-from :cl-oci-client/conditions #:registry-transport-error #:registry-unreachable)
+  (:import-from :cl-oci-client/conditions #:registry-transport-error #:registry-unreachable
+                #:condition-named-p)
   (:export #:ensure-http-backend
            #:http-backend-kind
            #:http-exchange
@@ -121,10 +122,12 @@ loaded: an earlier load failed part way and ASDF no longer retries it
     ;; ("vinsn immediate 260 (shift 0) out of range for operand class
     ;; :SIMM9"), and http-backend-async's SEND-ASYNC is one; fixed in CCL
     ;; after 1.14 (Clozure/ccl 873d392). The client falls back to dexador
-    ;; instead of failing every command (cl-repository#309).
-    ("CCL" "COMPILER-BUG"))
-  "(package name) of condition types that also mean the async stack cannot
-   load here. Looked up by name: those packages need not exist in this image.")
+    ;; instead of failing every command (cl-repository#309). Internal in
+    ;; CCL (the implementation's own type, no exported name for it).
+    ("CCL" "COMPILER-BUG" :internal t))
+  "(package name &key internal) of condition types that also mean the async
+   stack cannot load here, for CONDITION-NAMED-P: those packages need not
+   exist in this image.")
 
 (defun %backend-load-failure-p (condition)
   "Failures that mean the async stack cannot be loaded here (missing system,
@@ -138,10 +141,7 @@ failure), as opposed to bugs in it at run time."
       (typep condition 'asdf:load-system-definition-error)
       (typep condition 'uiop:compile-file-error)
       (typep condition 'uiop:compile-warned-error)
-      (some (lambda (entry)
-              (destructuring-bind (package name) entry
-                (let ((type (and (find-package package) (find-symbol name package))))
-                  (and type (typep condition type)))))
+      (some (lambda (entry) (apply #'condition-named-p condition entry))
             *backend-load-failure-types*)))
 
 (defun %make-async-backend ()

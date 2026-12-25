@@ -9,8 +9,25 @@
                 #:auth-error #:registry-error-body #:error-body-summary
                 #:registry-transport-error #:registry-transport-error-attempts
                 #:registry-transport-error-cause
-                #:registry-unreachable #:registry-unreachable-sent-p #:registry-unreachable-host))
+                #:registry-unreachable #:registry-unreachable-sent-p #:registry-unreachable-host
+                #:condition-named-p))
 (in-package :cl-oci-client/tests/transport-test)
+
+(define-condition issue-544-internal (error) ())
+
+(deftest issue-544-condition-named-p
+  "Condition types by package and name: external symbols naming a class only."
+  (let ((c (make-condition 'simple-error :format-control "x")))
+    (ok (condition-named-p c "COMMON-LISP" "SIMPLE-ERROR") "matching type")
+    (ok (condition-named-p c "COMMON-LISP" "ERROR") "a superclass")
+    (ok (not (condition-named-p c "COMMON-LISP" "WARNING")) "another type")
+    (ok (not (condition-named-p c "NO-SUCH-PACKAGE-544" "ERROR")) "absent package")
+    (ok (not (condition-named-p c "COMMON-LISP" "NO-SUCH-SYMBOL-544")) "absent symbol")
+    (ok (not (condition-named-p c "COMMON-LISP" "CAR")) "a symbol that is no type: NIL, no error"))
+  (let ((c (make-condition 'issue-544-internal))
+        (package (package-name (symbol-package 'issue-544-internal))))
+    (ok (not (condition-named-p c package "ISSUE-544-INTERNAL")) "internal: refused")
+    (ok (condition-named-p c package "ISSUE-544-INTERNAL" :internal t) "internal when asked")))
 
 ;;; A fake transport: an http-protocol backend whose SEND runs a handler on
 ;;; each request. The handler returns an HTTP-RESPONSE (see RESPOND) or
@@ -307,7 +324,7 @@
 (deftest backend-load-failure-by-name
   (testing "a type listed by name counts as a load failure"
     (let ((cl-oci-client/http::*backend-load-failure-types*
-            '(("CL-OCI-CLIENT/TESTS/TRANSPORT-TEST" "FAKE-COMPILER-BUG"))))
+            '(("CL-OCI-CLIENT/TESTS/TRANSPORT-TEST" "FAKE-COMPILER-BUG" :internal t))))
       (ok (cl-oci-client/http::%backend-load-failure-p
            (make-condition 'fake-compiler-bug :format-control "x" :format-arguments '())))
       (ng (cl-oci-client/http::%backend-load-failure-p
@@ -318,7 +335,7 @@
       (ng (cl-oci-client/http::%backend-load-failure-p
            (make-condition 'simple-error :format-control "x" :format-arguments '())))))
   (testing "CCL's compiler giving up on the async stack falls back to dexador"
-    (ok (member '("CCL" "COMPILER-BUG") cl-oci-client/http::*backend-load-failure-types*
+    (ok (member '("CCL" "COMPILER-BUG" :internal t) cl-oci-client/http::*backend-load-failure-types*
                 :test #'equal))
     #+ccl
     (ok (cl-oci-client/http::%backend-load-failure-p
