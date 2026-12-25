@@ -1,7 +1,8 @@
 (defpackage :cl-repository-client/asdf-integration
   (:use :cl)
   (:import-from :cl-repository-client/installer #:systems-root #:install-truename
-                #:install-result-path #:install-result-name #:install-result-fresh)
+                #:install-result-path #:install-result-name #:install-result-fresh
+                #:install-result-present)
   (:import-from :cl-repository-client/integrity #:load-manifest)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version)
   (:import-from :cl-oci-client/pin #:install-search-after-pin)
@@ -633,12 +634,27 @@
                 (update-own-copies (cons (install-result-name result) names))
                 t))))))))
 
+(defun registered-present-install-p (result)
+  "True when RESULT changed nothing in the store (INSTALL-RESULT-PRESENT)
+   and the source registry already finds its package's .asd in its tree."
+  (let ((path (install-result-path result))
+        (name (install-result-name result)))
+    (and (install-result-present result) path name
+         (let* ((file (registry-search name))
+                (file (and file (install-truename file)))
+                (dir (install-truename path)))
+           (and file dir (uiop:subpathp file dir) t)))))
+
 (defun note-installed-system (result)
-  "Make the systems of the install RESULT findable: register its new
-   directory alone (REGISTER-FRESH-INSTALL), or scan the store in full
+  "Make the systems of the install RESULT findable: nothing when the tree
+   already was the image and the registry finds the package there
+   (INSTALL-RESULT-PRESENT, #550: a warm sync scanned the store once per
+   qlfile entry), else register its new directory alone
+   (REGISTER-FRESH-INSTALL), or scan the store in full
    (CONFIGURE-ASDF-SOURCE-REGISTRY) when that is the only way to get the
-   answer a full scan gives. → :INCREMENTAL or :FULL."
-  (cond ((register-fresh-install result) :incremental)
+   answer a full scan gives. → :PRESENT, :INCREMENTAL or :FULL."
+  (cond ((registered-present-install-p result) :present)
+        ((register-fresh-install result) :incremental)
         (t (configure-asdf-source-registry) :full)))
 
 (defun settle-source-registry ()
