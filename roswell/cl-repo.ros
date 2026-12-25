@@ -254,7 +254,7 @@ exec ros +Q -- $0 "$@"
   (format t "~%Options:~%")
   (format t "  --locked              sync, test: install cl-repo.lock; fail if it is not current~%")
   (format t "  --no-lock             sync, test: resolve; neither read nor write cl-repo.lock~%")
-  (format t "  --no-own-overlay      sync, test: do not copy the system's own published native/ and~%")
+  (format t "  --no-own-overlay      sync, test, run, bundle: do not copy the system's own published native/ and~%")
   (format t "                        grovel-cache/ (its .asd version) into the checkout~%")
   (format t "  --client-tree <m>     sync, test: the client's own tree has another version of a package~%")
   (format t "                        than cl-repo.lock: install (the locked one, for the project),~%")
@@ -614,13 +614,15 @@ exec ros +Q -- $0 "$@"
                                               (uiop:getcwd)))))
                          :compression (getf opts :compression)
                          :locked (getf opts :locked)
-                         :lock (not (getf opts :no-lock))))
+                         :lock (not (getf opts :no-lock))
+                         :own-overlay (not (getf opts :no-own-overlay))))
 
             ((string-equal command "run")
              (unless cmd-args
                (format *error-output* "~&Error: run requires a command after --~%")
                (ros:quit 1))
-             (cmd-run cmd-args :system (getf opts :system) :overlay (overlay-opt opts)))
+             (cmd-run cmd-args :system (getf opts :system) :overlay (overlay-opt opts)
+                               :own-overlay (not (getf opts :no-own-overlay))))
 
             ((string-equal command "grovel")
              (cmd-grovel :directory (uiop:getcwd) :system (command-system cmd-args (getf opts :system))

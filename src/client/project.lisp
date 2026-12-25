@@ -2180,20 +2180,22 @@ install tree, since the project's .asd is read in this image."
       (when installed
         (ignore-errors (set-signal :sigint saved))))))
 
-(defun cmd-run (argv &key (directory (uiop:getcwd)) system overlay)
+(defun cmd-run (argv &key (directory (uiop:getcwd)) system overlay (own-overlay t))
   "Sync (SYSTEM, else every project system), then exec ARGV. A lisp
    implementation is started with the source registry already configured.
    CL_SOURCE_REGISTRY is not exported. The startup form loads ASDF itself and
    names it only through FIND-SYMBOL, so it reads and runs whatever options
    come before it (ros +Q starts without ASDF). For sbcl it follows the runtime
    options (SBCL-STARTUP). The sync's own messages go to stderr: stdout is the
-   command's, for stdio servers (ACP, MCP) started this way (#130)."
+   command's, for stdio servers (ACP, MCP) started this way (#130).
+   OWN-OVERLAY as CMD-SYNC's: NIL keeps the checkout's natives as they are."
   (when (or (zerop (length (first argv))) (uiop:string-prefix-p "-" (first argv)))
     (error "cl-repo: run requires a command after -- (for example, cl-repo run -- sbcl --noinform)"))
   (let* ((spec (command-roswell-lisp argv))
          (*install-target* (second (run-targets (test-lisp-spec spec)))))
     (let ((*standard-output* *error-output*))
       (cmd-sync :directory directory :system system :overlay overlay
+                :own-overlay own-overlay
                 ;; `ros -L ecl/26.5.5 ...` runs the project on ECL (#469)
                 :lisp spec))
     (drop-own-sbcl-home)

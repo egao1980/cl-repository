@@ -195,6 +195,8 @@
 
 #+sbcl
 (deftest cmd-test-and-cmd-sync-take-own-overlay
-  (dolist (cmd '(cl-repository-client/project:cmd-test cl-repository-client/project:cmd-sync))
+  ;; run and bundle sync too: --no-own-overlay reaches them (#561)
+  (dolist (cmd '(cl-repository-client/project:cmd-test cl-repository-client/project:cmd-sync
+                 cl-repository-client/project:cmd-run cl-repository-client/bundle:cmd-bundle))
     (ok (member "OWN-OVERLAY" (%key-names cmd) :test #'string=)
         (format nil "~(~a~) takes :own-overlay" cmd))))
