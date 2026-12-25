@@ -1,21 +1,16 @@
 ---
 system: cl-repository-client
 test-system: cl-repository-client/tests
-brief: saved-image-brief.md
+brief: image-setup-brief.md
 ---
 
-cl-repository#535: `cl-repo` starts a saved SBCL executable of the loaded
-client (built at install and on first need, per client directory and Roswell
-Lisp) instead of loading the client from fasls in every process.
+cl-repository#527: a child Lisp started by a test or tool loads
+`$CL_REPO_IMAGE_SETUP` and gets the image's setup (source registry, fasl
+translations, own copies).
 
-Implement as `saved-image-brief.md` says: image mode in `roswell/cl-repo`
-(path, stamp, probe, one rebuild, lock, failed-build fallback, heap and
-`--end-runtime-options`, the #280 test marker kept), the
-`CL_REPO_SAVE_IMAGE` save step and the saved toplevel in `roswell/cl-repo.ros`
-(one setup function shared by the script and the image restore), install.sh's
-note that its check builds the image, the help text and README for
-`CL_REPO_IMAGE` / `CL_REPO_IMAGE_DIR`. Follow lisp-workspace's
-`scripts/lisp-mcp.sh` for the stamp / probe / lock code. Sealed tests:
-`tests/client/saved-image-test.lisp`; the rest of the client suite stays
-green. Report `cl-repo --version` times (script vs image) on macOS, and on
-Windows through the windows CI leg when the coordinator runs it.
+Implement `image-setup-file` in `cl-repository-client/project` (exported), and
+set `CL_REPO_IMAGE_SETUP` for the `cl-repo test` image (in-process runs too)
+and the `cl-repo run` command, as `image-setup-brief.md` says. Sealed tests:
+`tests/client/image-setup-test.lisp`; the rest of the client suite stays
+green. Demo: a Rove test that starts a child SBCL with the variable and loads a
+project system there.
