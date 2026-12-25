@@ -386,6 +386,15 @@ Not covered yet: app bundles (`.app`, Windows GUI, AppImage, installers), CCL an
 
 **Errors exit non-zero.** When stdin is not a terminal (CI, a pipe, `</dev/null`), the Lisp that `cl-repo run` / `cl-repo ros` starts has its debugger off: an unhandled error prints, with a backtrace on SBCL, and exits 1 (#413). Before, the debugger read EOF and the Lisp exited 0, so a failed CI step passed. At a terminal the debugger stays. `CL_REPO_DEBUGGER=1` keeps it anywhere, `CL_REPO_DEBUGGER=0` turns it off anywhere.
 
+**A child Lisp gets the image's setup.** `cl-repo test` (the test image, or the client's own process with `CL_REPO_TEST_IN_PROCESS=1`) and `cl-repo run` set `CL_REPO_IMAGE_SETUP` to a Lisp file of the image's setup forms: ASDF, the fasl root and its lock, quiet-deps, the source registry, the own copies (#527). The `cl-repo run` file holds the run image's whole startup form, its debugger switch included (#413). A Lisp the suite or the command starts loads it and sees the same systems and fasls; it needs no client package, and loading it twice does no harm:
+
+```lisp
+(require :asdf)
+(load (uiop:getenv "CL_REPO_IMAGE_SETUP"))
+```
+
+The file sits in `$XDG_CACHE_HOME/common-lisp/cl-repo/image-setup/<sha256>.lisp`, one form per line (`cl-repository-client/project:image-setup-file`).
+
 
 ## Versions
 
@@ -551,6 +560,7 @@ Use `--force` to override all protection and force-update.
 | `CL_REPO_VERBOSE=1` | Print the client build output and the dependencies' compiler notes |
 | `CL_REPO_DEBUGGER` | `1` keeps, `0` turns off the debugger of the Lisp `cl-repo run` / `ros` starts; unset: kept only when stdin is a terminal ([Run a Lisp](#run-a-lisp)) |
 | `CL_REPO_TEST_IN_PROCESS=1` | Run `cl-repo test` in the client's image |
+| `CL_REPO_IMAGE_SETUP` | Set by `cl-repo test` / `cl-repo run`: the image's setup file, for a child Lisp to `load` ([Run a Lisp](#run-a-lisp)) |
 | `CL_REPOSITORY_LISP` | `cl-repo test`: the Roswell Lisp the suite runs on (`ccl-bin/1.14`, `ecl/26.5.5`); `--lisp` overrides it ([cl-repo test](#cl-repo-test)) |
 | `CL_REPO_TEST_MARKER` | Set by the `cl-repo` command for `test`: the completion marker file |
 | `CL_REPO_DYNAMIC_SPACE_MB` | Default SBCL heap for the client and the test image (4096 MB) |

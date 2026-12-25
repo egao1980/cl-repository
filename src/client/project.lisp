@@ -55,6 +55,9 @@
                 #:print-coverage-summary #:check-coverage-minimum)
   (:import-from :process-protocol #:set-signal #:get-signal #:signals-supported-p
                 #:process-signal-error)
+  (:import-from :cl-oci/digest #:compute-digest #:digest-hex)
+  (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file)
+  (:import-from :babel #:string-to-octets)
   (:export #:client-source-tree
            #:*sync-with*
            #:*use-lockfile*
@@ -104,7 +107,8 @@
            #:local-dependency-resolved
            #:test-lisp-unavailable
            #:no-tests-ran
-           #:*no-tests-conditions*))
+           #:*no-tests-conditions*
+           #:image-setup-file))
 (in-package :cl-repository-client/project)
 
 (defvar *default-ql-dist* "https://beta.quicklisp.org/dist/quicklisp.txt"
@@ -1803,6 +1807,40 @@ install tree, since the project's .asd is read in this image."
                           (namestrings asdf/source-registry:*source-registry-parameter*))
                   (cl-repository-client/asdf-integration:own-copies-form)))))
 
+(defun image-setup-file (forms)
+  "The pathname of a Lisp file holding FORMS (strings, one form each, as
+   FRESH-IMAGE-SETUP-FORMS returns), one per line, in order, nothing else.
+   CL:LOAD of it in a plain Lisp (no client, no Quicklisp) gives that Lisp
+   the setup: a child of an image cl-repo started gets the image's systems
+   and fasls through CL_REPO_IMAGE_SETUP (#527). Content-addressed:
+   <XDG cache>/common-lisp/cl-repo/image-setup/<sha256 of the text>.lisp;
+   an existing file is not rewritten, a new one is written atomically."
+  (check-type forms list)
+  (dolist (form forms)
+    (check-type form string)
+    (when (find-if (lambda (c) (member c '(#\Newline #\Return))) form)
+      (error "cl-repo: an image setup form spans lines: ~s" form)))
+  (let* ((octets (string-to-octets (format nil "~{~a~%~}" forms) :encoding :utf-8))
+         (file (uiop:subpathname (uiop:xdg-cache-home)
+                                 (format nil "common-lisp/cl-repo/image-setup/~a.lisp"
+                                         (digest-hex (compute-digest octets))))))
+    (unless (probe-file file)
+      (ensure-directories-exist file)
+      (with-atomic-output-file (s file :element-type '(unsigned-byte 8) :keep-identical t)
+        (write-sequence octets s)))
+    file))
+
+(defun call-with-image-setup (forms thunk)
+  "Call THUNK with CL_REPO_IMAGE_SETUP naming the IMAGE-SETUP-FILE of FORMS,
+   so children started inside inherit it (#527). The earlier value (or its
+   absence) comes back on any exit: nested in-process runs leave the outer
+   image's value alone."
+  (let ((value (uiop:native-namestring (image-setup-file forms)))
+        (old (process-protocol:environment-variable "CL_REPO_IMAGE_SETUP")))
+    (setf (process-protocol:environment-variable "CL_REPO_IMAGE_SETUP") value)
+    (unwind-protect (funcall thunk)
+      (setf (process-protocol:environment-variable "CL_REPO_IMAGE_SETUP") old))))
+
 (defun coverage-exclude-directories (directory)
   "The registry trees other than the checkout DIRECTORY: their systems are
    never instrumented, even when one lies inside the checkout."
@@ -1868,21 +1906,25 @@ install tree, since the project's .asd is read in this image."
                        (random (expt 2 64) (make-random-state t)))))
     (uiop:with-temporary-file (:pathname marker :prefix "cl-repo-test-done-"
                                :type "txt")
-      (let* ((code (nth-value 2 (uiop:run-program
-                                 (append command
-                                         (loop for form in (multiple-value-bind (first last)
-                                                               (test-image-guard-forms)
-                                                             (append first
-                                                                     (unless *quiet* (list *test-image-announce-form*))
-                                                                     (test-image-forms name extras pre-test-file
-                                                                                       own-directories
-                                                                                       marker token coverage)
-                                                                     last))
-                                               append (list "--eval" form)))
-                                 :ignore-error-status t
-                                 :output :interactive
-                                 :error-output :interactive
-                                 :input :interactive)))
+      (let* ((code (nth-value 2 (call-with-image-setup
+                                 ;; The forms TEST-IMAGE-FORMS puts first, in the same context (#527).
+                                 (fresh-image-setup-forms own-directories)
+                                 (lambda ()
+                                   (uiop:run-program
+                                    (append command
+                                            (loop for form in (multiple-value-bind (first last)
+                                                                  (test-image-guard-forms)
+                                                                (append first
+                                                                        (unless *quiet* (list *test-image-announce-form*))
+                                                                        (test-image-forms name extras pre-test-file
+                                                                                          own-directories
+                                                                                          marker token coverage)
+                                                                        last))
+                                                  append (list "--eval" form)))
+                                    :ignore-error-status t
+                                    :output :interactive
+                                    :error-output :interactive
+                                    :input :interactive)))))
              (records (and coverage (report-coverage coverage))))
         (unless (zerop code)
           (error 'tests-failed :system name :exit-code code))
@@ -2032,14 +2074,18 @@ install tree, since the project's .asd is read in this image."
           (let ((name (prepare-test :directory directory :system system :synced sync)))
             (msg "~&; cl-repo: testing ~a in this image (~a ~a)~%" name
                  (lisp-implementation-type) (lisp-implementation-version))
-            (when pre-test
-              (funcall pre-test))
-            (when pre-test-file
-              (load pre-test-file))
-            (let ((quiet (quiet-deps-form checkout)))
-              (when quiet (eval quiet)))
-            (asdf:load-system name)
-            (call-failing-on-no-tests name (lambda () (asdf:test-system name))))))))
+            ;; children of the suite load this image's setup (#527)
+            (call-with-image-setup
+             (fresh-image-setup-forms checkout)
+             (lambda ()
+               (when pre-test
+                 (funcall pre-test))
+               (when pre-test-file
+                 (load pre-test-file))
+               (let ((quiet (quiet-deps-form checkout)))
+                 (when quiet (eval quiet)))
+               (asdf:load-system name)
+               (call-failing-on-no-tests name (lambda () (asdf:test-system name))))))))))
 
 (defparameter *sbcl-script-runtime-options*
   '("--noinform" "--disable-ldb" "--lose-on-corruption" "--end-runtime-options")
@@ -2201,7 +2247,11 @@ install tree, since the project's .asd is read in this image."
     (drop-own-sbcl-home)
     (let* ((form (run-startup-form directory))
            (args (lisp-startup (first argv) form (rest argv)))
-           (code (run-foreground-command (cons (first argv) args))))
+           ;; the command and its children see the run image's own setup,
+           ;; *no-debugger-form* included: nothing left out (#527, #413)
+           (code (call-with-image-setup
+                  (list form)
+                  (lambda () (run-foreground-command (cons (first argv) args))))))
       (unless (zerop code)
         (uiop:quit code)))))
 

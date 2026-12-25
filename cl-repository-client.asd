@@ -49,6 +49,7 @@
                (:file "own-overlay-test")
                (:file "commands-test")
                (:file "saved-image-test")
+               (:file "image-setup-test")
                (:file "all"))
   :perform (test-op (o c)
                     (symbol-call :cl-repository-test-support :call-with-suite-asdf-state

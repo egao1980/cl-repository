@@ -386,6 +386,15 @@ cl-repo bundle my-app --output out/ --compression
 
 **エラーは非ゼロで終了する。** stdin が端末でないとき（CI、パイプ、`</dev/null`）、`cl-repo run` / `cl-repo ros` が起動する Lisp ではデバッガが無効になる。処理されないエラーは表示され（SBCL ではバックトレース付き）、終了コード 1 で終わる（#413）。以前はデバッガが EOF を読んで終了コード 0 で終わり、失敗した CI ステップが成功扱いになっていた。端末ではデバッガはそのまま。`CL_REPO_DEBUGGER=1` はどこでもデバッガを残し、`CL_REPO_DEBUGGER=0` はどこでも無効にする。
 
+**子 Lisp はイメージの設定を受け継ぐ。** `cl-repo test`（テストイメージ、または `CL_REPO_TEST_IN_PROCESS=1` のときのクライアント自身のプロセス）と `cl-repo run` は `CL_REPO_IMAGE_SETUP` に、イメージの設定フォーム（ASDF、fasl ルートとそのロック、quiet-deps、ソースレジストリ、自前のコピー）を持つ Lisp ファイルを設定する（#527）。`cl-repo run` のファイルには、デバッガの切り替え（#413）も含めて実行イメージの起動フォームがそのまま入る。テストやコマンドが起動する Lisp はそれをロードすれば同じシステムと fasl が見える。クライアントのパッケージは要らず、2 回ロードしても害はない：
+
+```lisp
+(require :asdf)
+(load (uiop:getenv "CL_REPO_IMAGE_SETUP"))
+```
+
+ファイルは `$XDG_CACHE_HOME/common-lisp/cl-repo/image-setup/<sha256>.lisp` にあり、1 行に 1 フォーム（`cl-repository-client/project:image-setup-file`）。
+
 
 ## バージョン
 
@@ -550,6 +559,7 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_VERBOSE=1` | クライアントのビルド出力と依存のコンパイラ note を表示 |
 | `CL_REPO_DEBUGGER` | `1` で `cl-repo run` / `ros` が起動する Lisp のデバッガを残し、`0` で無効にする。未設定なら stdin が端末のときだけ残す（[Lisp の実行](#lisp-の実行)） |
 | `CL_REPO_TEST_IN_PROCESS=1` | `cl-repo test` をクライアントのイメージ内で実行 |
+| `CL_REPO_IMAGE_SETUP` | `cl-repo test` / `cl-repo run` が設定する：子 Lisp が `load` するイメージの設定ファイル（[Lisp の実行](#lisp-の実行)） |
 | `CL_REPO_TEST_MARKER` | `test` のとき `cl-repo` コマンドが設定する完了マーカーファイル |
 | `CL_REPO_DYNAMIC_SPACE_MB` | クライアントとテストイメージの SBCL ヒープの既定値（4096 MB） |
 | `CL_REPO_HTTP_BACKEND` | `async`、`dexador`、`auto` |
