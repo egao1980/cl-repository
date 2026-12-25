@@ -386,7 +386,7 @@ cl-repo bundle my-app --output out/ --compression
 
 **エラーは非ゼロで終了する。** stdin が端末でないとき（CI、パイプ、`</dev/null`）、`cl-repo run` / `cl-repo ros` が起動する Lisp ではデバッガが無効になる。処理されないエラーは表示され（SBCL ではバックトレース付き）、終了コード 1 で終わる（#413）。以前はデバッガが EOF を読んで終了コード 0 で終わり、失敗した CI ステップが成功扱いになっていた。端末ではデバッガはそのまま。`CL_REPO_DEBUGGER=1` はどこでもデバッガを残し、`CL_REPO_DEBUGGER=0` はどこでも無効にする。
 
-**子 Lisp はイメージの設定を受け継ぐ。** `cl-repo test`（テストイメージ、または `CL_REPO_TEST_IN_PROCESS=1` のときのクライアント自身のプロセス）と `cl-repo run` は `CL_REPO_IMAGE_SETUP` に、イメージの設定フォーム（ASDF、fasl ルートとそのロック、quiet-deps、ソースレジストリ、自前のコピー）を持つ Lisp ファイルを設定する（#527）。`cl-repo run` のファイルにはデバッガの切り替えは入らない。テストやコマンドが起動する Lisp はそれをロードすれば同じシステムと fasl が見える。クライアントのパッケージは要らず、2 回ロードしても害はない：
+**子 Lisp はイメージの設定を受け継ぐ。** `cl-repo test`（テストイメージ、または `CL_REPO_TEST_IN_PROCESS=1` のときのクライアント自身のプロセス）と `cl-repo run` は `CL_REPO_IMAGE_SETUP` に、イメージの設定フォーム（ASDF、fasl ルートとそのロック、quiet-deps、ソースレジストリ、自前のコピー）を持つ Lisp ファイルを設定する（#527）。`cl-repo run` のファイルには、デバッガの切り替え（#413）も含めて実行イメージの起動フォームがそのまま入る。テストやコマンドが起動する Lisp はそれをロードすれば同じシステムと fasl が見える。クライアントのパッケージは要らず、2 回ロードしても害はない：
 
 ```lisp
 (require :asdf)

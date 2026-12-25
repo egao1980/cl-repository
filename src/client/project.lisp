@@ -2247,10 +2247,10 @@ install tree, since the project's .asd is read in this image."
     (drop-own-sbcl-home)
     (let* ((form (run-startup-form directory))
            (args (lisp-startup (first argv) form (rest argv)))
-           ;; the command and its children see the run image's setup, minus
-           ;; the debugger switch, which is not setup (#527, #413)
+           ;; the command and its children see the run image's own setup,
+           ;; *no-debugger-form* included: nothing left out (#527, #413)
            (code (call-with-image-setup
-                  (list (run-startup-form directory :debugger t))
+                  (list form)
                   (lambda () (run-foreground-command (cons (first argv) args))))))
       (unless (zerop code)
         (uiop:quit code)))))
