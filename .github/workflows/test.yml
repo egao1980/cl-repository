@@ -43,6 +43,9 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -98,12 +101,31 @@ jobs:
             -e '(assert (eq :async (cl-oci-client/http:http-backend-kind)))' -q
 
       - name: Test ${{ matrix.system }}
+        if: matrix.system != 'cl-repository-client'
         run: |
           # An error (a test file that does not read, a failing suite: the
           # test-op signals) must exit nonzero, not drop into the debugger,
           # whose REPL reads EOF and exits 0.
           qlot exec ros -e '(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (format *error-output* "~&UNHANDLED: ~A~%" c) (uiop:quit 1)))' \
             -e '(asdf:test-system "${{ matrix.system }}")' -q
+
+      # The client suite runs under `cl-repo test`, as a user's suite does:
+      # its image exports CL_REPO_IMAGE_SETUP and a child Lisp loads it
+      # (#527). This checkout's client, with its dependencies from OCI.
+      - name: Client dependencies from OCI
+        if: matrix.system == 'cl-repository-client'
+        uses: ./.github/actions/setup-client
+        env:
+          CL_REPOSITORY_CHECKOUT_QLFILE: qlfile
+        with:
+          prebuilt: "false"
+
+      - name: Test cl-repository-client with this checkout's client
+        if: matrix.system == 'cl-repository-client'
+        run: |
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          # cl-repo.lock may lock newer releases than the client's tree
+          CL_REPO_CLIENT_TREE=install sh roswell/cl-repo test --system cl-repository-client
 
   integration:
     runs-on: ubuntu-latest
