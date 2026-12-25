@@ -210,10 +210,27 @@ jobs:
       - name: Arrange lib/<os>-<arch>
         run: |
           chmod +x .cl-repository-ci/scripts/ci/arrange-native-artifacts.sh
+          # download-artifact unpacks a run's only artifact straight into the
+          # path, with no directory of its name (cl-repository#587). Then the
+          # name is read from the run's artifact list and given to the script.
+          art="${{ inputs.artifact-download-path }}"
+          lone=""
+          if ! compgen -G "${art}/native-*/" > /dev/null; then
+            names="$(curl -fsSL \
+                -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+                -H "Accept: application/vnd.github+json" \
+                "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+              | grep -o '"name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | grep '^native-' || true)"
+            echo "native artifacts of this run: ${names:-none found}"
+            if [ "$(printf '%s\n' "$names" | grep -c . || true)" = "1" ]; then
+              lone="$names"
+            fi
+          fi
           .cl-repository-ci/scripts/ci/arrange-native-artifacts.sh \
             "$GITHUB_WORKSPACE" \
-            "${{ inputs.artifact-download-path }}" \
-            /tmp/platforms.txt
+            "$art" \
+            /tmp/platforms.txt \
+            "$lone"
 
       - name: Stage Lisp-only source tree
         run: |

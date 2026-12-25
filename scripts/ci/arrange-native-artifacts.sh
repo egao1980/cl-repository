@@ -9,11 +9,18 @@
 #      → lib/<os>-<arch>/
 #   2. Nested (event backends): native-<os>-<arch>/{lib,grovel}/
 #      → lib/<os>-<arch>/ and grovel/<os>-<arch>/
+#
+# A lone artifact (cl-repository#587): when a run has exactly one artifact,
+# actions/download-artifact unpacks it straight into native-artifacts/, with no
+# directory of its name. The fourth argument is that artifact's name
+# (native-<os>-<arch>): when native-artifacts/ holds no native-* directory, its
+# contents are moved into native-artifacts/<name>/ first.
 set -euo pipefail
 
 ROOT="${1:-.}"
 ART="${2:-native-artifacts}"
 PLATFORMS_FILE="${3:-/tmp/platforms.txt}"
+LONE="${4:-}"
 
 # actions/upload-artifact and download-artifact drop file modes, and the
 # packager keeps the mode it finds: a helper executable beside a library
@@ -39,6 +46,33 @@ restore_modes() {
 }
 
 cd "$ROOT"
+
+has_native_dirs() {
+  local d
+  for d in "$ART"/native-*; do
+    [ -d "$d" ] && return 0
+  done
+  return 1
+}
+
+if ! has_native_dirs && [ -d "$ART" ] && [ -n "$(ls -A "$ART" 2>/dev/null)" ]; then
+  case "$LONE" in
+    native-?*-?*)
+      echo "lone artifact ${LONE}: unpacked with no directory, moving it into ${ART}/${LONE}/"
+      stash="${ART}.lone.$$"
+      mv "$ART" "$stash"
+      mkdir -p "$ART"
+      mv "$stash" "$ART/$LONE"
+      ;;
+    *)
+      echo "error: ${ART} holds files but no native-<os>-<arch> directory, and no lone artifact name was given (got '${LONE}')" >&2
+      echo "       download-artifact unpacks a run's only artifact with no directory of its name: pass that name as the fourth argument" >&2
+      ls -A "$ART" | awk 'NR <= 20 { print "         " $0 }' >&2
+      exit 1
+      ;;
+  esac
+fi
+
 : > "$PLATFORMS_FILE"
 mkdir -p lib
 rm -rf grovel
