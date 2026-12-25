@@ -28,8 +28,6 @@
   (:import-from :cl-oci/digest #:format-digest #:compute-digest)
   (:import-from :cl-oci-client/pull #:pull-manifest-raw)
   (:import-from :cl-repository-client/config-store #:stored-entry)
-  (:import-from :cl-repository-client/digest-cache
-                #:*installed-digests* #:load-digest-cache #:record-installed-digest)
   (:import-from :cl-repository-client/source-policy #:system-denied-p #:registry-allowed-p)
   (:import-from :cl-repository-client/quickload #:*registries* #:record-lockfile-entry)
   (:import-from :cl-repository-client/registry-entry #:registry-namespace)
@@ -209,21 +207,16 @@
   (format nil "~a/~a" (registry-namespace entry) (oci-package-name package)))
 
 (defun cached-digest (package version)
-  "The index digest the install of PACKAGE VERSION came from: what its
-   directory records (.cl-repo-digest, #226), else what the digest cache
-   recorded for it. A tag pushed again leaves the cache with an old digest
-   for the same directory too, and the lock took that one (#263)."
-  (let* ((dir (system-install-path package version))
-         (path (namestring dir)))
-    (or (and (uiop:directory-exists-p dir) (installed-index-digest dir))
-        (loop for digest being the hash-keys of *installed-digests* using (hash-value where)
-              when (equal where path)
-                return digest))))
+  "The index digest the install of PACKAGE VERSION came from, as its
+   directory records it (.cl-repo-digest, #226), or NIL. A directory without
+   one (a client before 0.27.56 installed it) gets the registry's answer."
+  (let ((dir (system-install-path package version)))
+    (and (uiop:directory-exists-p dir) (installed-index-digest dir))))
 
 (defun local-digest (package version)
   "(values digest registry-url) of PACKAGE VERSION from what is on disk: the
-   digest cache (what was installed), else the config store (the tag when
-   resolution read it). NIL when neither has it.
+   install directory's record (CACHED-DIGEST), else the config store (the tag
+   when resolution read it). NIL when neither has it.
    The config store is not asked for a mutable tag (latest): what it holds
    for one is what the tag named when it was read, a system-name anchor for
    cl+ssl, whose digest a locked install cannot use (#216). REMOTE-DIGEST
@@ -328,7 +321,6 @@
    (CLOSURE-CLIENT-PACKAGES), marked :CLIENT-TREE (#172). Digests come from
    INSTALLS and PREVIOUS before anything is asked of a registry (LOCK-ENTRY,
    CLIENT-TREE-LOCK-ENTRIES)."
-  (load-digest-cache)
   (let* ((installed (loop for (package . version) in (closure-packages names)
                           collect (lock-entry package version :installs installs
                                                               :previous previous)))
@@ -574,9 +566,6 @@
         (let ((result (let ((*replace-install* t))
                         (install-system url repository reference :type type)))
               (now (installed-index-digest dir)))
-          (when (install-result-index-digest result)
-            (record-installed-digest (install-result-index-digest result)
-                                     (install-result-path result)))
           (record-lockfile-entry result)
           (cond ((not (uiop:pathname-equal (install-result-path result) dir))
                  ;; the tag names another package's image (cffi:0.24.1
@@ -686,7 +675,6 @@
    record no digest, and mutable tags (latest) without a lock pin are left
    alone. CHECKED, an EQUAL hash table, holds the trees already compared;
    each is compared once. → the packages whose trees were replaced."
-  (load-digest-cache)
   (let ((locked '()) (asked '()))
     (loop for (package . version) in (closure-packages names)
           for version-string = (princ-to-string version)
@@ -901,9 +889,6 @@
                           (let ((result (install-system url repo
                                                         (entry-reference entry registry repo version)
                                                         :type type)))
-                            (when (install-result-index-digest result)
-                              (record-installed-digest (install-result-index-digest result)
-                                                       (install-result-path result)))
                             result)
                         (registry-transport-error (e)
                           (error 'lockfile-entry-unavailable

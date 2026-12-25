@@ -25,7 +25,6 @@
                (:file "qlot-integration-test")
                (:file "installer-test")
                (:file "solver-test")
-               (:file "digest-cache-test")
                (:file "ocicl-compat-test")
                (:file "integrity-test")
                (:file "no-ironclad-test")

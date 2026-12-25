@@ -26,8 +26,6 @@
                 #:install-result-registry-url
                 #:systems-root #:system-install-path #:installed-package
                 #:client-tree-package #:provides-link-target #:install-truename)
-  (:import-from :cl-repository-client/digest-cache
-                #:digest-already-installed-p #:record-installed-digest #:load-digest-cache)
   (:import-from :cl-repository-client/constraint-builder
                 #:build-install-plan #:find-missing-deps #:dependency-resolution-error
                 #:list-tags/retry #:system-lookup-error #:report-lookup-failure-p
@@ -374,7 +372,6 @@
            (return-from ensure-systems
              (values system-list (fresh-image-registry system-list version minimum with))))
          (ensure-snapshot)
-         (load-digest-cache)
          (let ((plan (compute-install-plan system-list :version version :force force
                                                        :with with :minimum minimum)))
            (dolist (entry plan)
@@ -415,10 +412,7 @@
                       (record-lockfile-entry result)
                       ;; its new directory alone, or the whole store when only
                       ;; that gives a full scan's answer (#299)
-                      (note-installed-system result)
-                      (when (install-result-index-digest result)
-                        (record-installed-digest (install-result-index-digest result)
-                                                 (install-result-path result)))))))))
+                      (note-installed-system result)))))))
            ;; QL only after all OCI pulls — loading cffi/cl+ssl mid-flight breaks HTTPS.
            (when *missing-deps-accumulator*
              (try-quicklisp-fallback *missing-deps-accumulator*)
@@ -771,9 +765,7 @@
              :message (format nil "No private installation of ~a ~a under ~a"
                               name version (systems-root))))
     (when result
-      (record-lockfile-entry result :prefer nil)
-      (when (install-result-index-digest result)
-        (record-installed-digest (install-result-index-digest result) dir)))
+      (record-lockfile-entry result :prefer nil))
     (namestring dir)))
 
 (defun fresh-image-registry (names version minimum with)
@@ -781,7 +773,6 @@
   (let* ((roots (image-requirements names version minimum with))
          (selection (build-image-plan roots *registries*))
          (directories nil))
-    (load-digest-cache)
     (loop for (name tag registries) in selection
           do (pushnew (image-install-directory name tag registries) directories :test #'string=))
     (append (list :source-registry)

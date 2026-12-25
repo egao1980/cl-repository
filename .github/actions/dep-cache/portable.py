@@ -26,12 +26,6 @@ def relocate(tree, old, new):
                 if target.is_absolute() and target.parent == old / systems.relative_to(tree):
                     link.unlink()
                     link.symlink_to(target.name)
-        index = systems / ".digest-cache.sexp"
-        if index.is_file() and not index.is_symlink():
-            # Only change the pathname prefix in the printed string pairs.
-            def prefix(path):
-                return ('"' + str(path).replace('\\', '\\\\').replace('"', '\\"') + '/').encode()
-            index.write_bytes(index.read_bytes().replace(prefix(old), prefix(new)))
 
 
 def implementations(root):

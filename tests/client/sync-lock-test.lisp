@@ -63,7 +63,7 @@
    image of PACKAGE VERSION carries, as an image packed from a multi-system
    checkout does (sql-backend-postgres:0.1.0 carries sql-protocol.asd, #222).")
 
-(defun fake-install (url repository reference &key type)
+(defun fake-install (url repository reference &key type (record t))
   (declare (ignore type))
   (let* ((name (repository-name repository))
          (dir (system-install-path name reference)))
@@ -77,6 +77,9 @@
           do (with-open-file (o (merge-pathnames (format nil "~a.asd" system) dir)
                                 :direction :output :if-exists :supersede)
                (format o "(defsystem ~s :version ~s)~%" system version)))
+    ;; the installer records the digest in the directory (.cl-repo-digest, #226)
+    (when record
+      (cl-repository-client/installer::record-installed-index-digest dir (fake-digest name reference)))
     (make-install-result :path dir :name name :version reference
                          :index-digest (fake-digest name reference) :registry-url url)))
 
@@ -170,7 +173,6 @@
                  (cl-repository-client/project:*use-lockfile* t)
                  (cl-repository-client/asdf-integration:*locked-versions* nil)
                  (cl-repository-client/sync-lock:*accepted-client-packages* '())
-                 (cl-repository-client/digest-cache:*installed-digests* (make-hash-table :test 'equal))
                  (cl-repository-client/constraint-builder:*resolution-cache* nil)
                  (cl-oci-client/pull:*pull-cache* nil)
                  (cl-repository-client/constraint-builder::*version-lister*
@@ -528,10 +530,7 @@
    sync kept 1.0, so two machines resolve one .asd differently. README:
    resolution starts from the newest acceptable version of each package."
   (with-fake-registry (dir)
-    (let ((old (fake-install "https://fake.test" "ns/cl-repo-lk-b" "1.0")))
-      (cl-repository-client/digest-cache:record-installed-digest
-       (cl-repository-client/installer:install-result-index-digest old)
-       (cl-repository-client/installer:install-result-path old)))
+    (fake-install "https://fake.test" "ns/cl-repo-lk-b" "1.0")
     (sync dir)
     (ok (equal '("cl-repo-lk-b" "2.0" "sha256:cl-repo-lk-b-2.0" "https://fake.test")
                (assoc "cl-repo-lk-b" (lock-of dir) :test #'string=))
@@ -682,10 +681,7 @@
 (defun preinstall (name version)
   "Install NAME VERSION as an earlier sync or `cl-repo install` would have,
    its digest recorded."
-  (let ((result (fake-install "https://fake.test" (format nil "ns/~a" name) version)))
-    (cl-repository-client/digest-cache:record-installed-digest
-     (cl-repository-client/installer:install-result-index-digest result)
-     (cl-repository-client/installer:install-result-path result))))
+  (fake-install "https://fake.test" (format nil "ns/~a" name) version))
 
 (defun not-found-for-latest (registry repository reference)
   "PULL-MANIFEST-RAW of a registry that has no tag latest."
@@ -743,17 +739,6 @@
       (ok (and e (search "no registry or digest for cl-repo-lk-u latest" (princ-to-string e)))
           (format nil "says why: ~a" e))
       (ok (quiet-p *calls*) "nothing resolved or pulled"))))
-
-(deftest cl-repo-install-records-the-digest-it-installed
-  "cl-repository#163: CMD-INSTALL (`cl-repo install`, qlfile entries)
-   recorded no digest, so a lock written later had none for its packages and
-   asked the registry by tag, which for a \"latest\" install has no answer."
-  (with-fake-registry (dir)
-    (declare (ignore dir))
-    (cl-repository-client/commands:cmd-install "cl-repo-lk-c")
-    (ok (equal (namestring (system-install-path "cl-repo-lk-c" "1.0"))
-               (gethash (fake-digest "cl-repo-lk-c" "1.0")
-                        cl-repository-client/digest-cache:*installed-digests*)))))
 
 (deftest a-missing-minimum-installs-nothing-of-an-older-version
   "cl-repository#165: the project needs lk-a >= 2.0 and only lk-a 1.0, which
@@ -1128,7 +1113,7 @@
         (heads '()))
     (with-fake-registry (dir)
       ;; an earlier client's install, its digest not on record
-      (fake-install "https://fake.test" "ns/cl-repo-lk-b" "latest")
+      (fake-install "https://fake.test" "ns/cl-repo-lk-b" "latest" :record nil)
       (with-stubs ((cl-repository-client/quickload::find-via-anchor
                     (lambda (registry repository)
                       (declare (ignore registry))

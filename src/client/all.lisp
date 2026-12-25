@@ -6,7 +6,6 @@
    :cl-repository-client/integrity
    :cl-repository-client/installer
    :cl-repository-client/qlot-integration
-   :cl-repository-client/digest-cache
    :cl-repository-client/solver
    :cl-repository-client/constraint-builder
    :cl-repository-client/lockfile

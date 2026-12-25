@@ -28,8 +28,6 @@
                 #:read-qlfile #:read-qlfile-lock #:qlot-entry-name #:qlot-entry-ref)
   (:import-from :cl-repository-client/client-tree #:release-directory-name)
   (:import-from :cl-repository-client/asdf-integration #:fasl-key)
-  (:import-from :cl-repository-client/digest-cache
-                #:*installed-digests* #:load-digest-cache #:save-digest-cache)
   (:import-from :cl-repository-client/project #:client-source-tree)
   (:export #:keep-reason
            #:locked-versions-in
@@ -303,14 +301,11 @@
 
 (defun apply-prune-plan (plan &key (root (systems-root)))
   "Delete what PLAN names: its version directories (only under ROOT), its
-   provides links, the digest cache entries of those directories, its fasl
-   directories (only under the fasl root)."
+   provides links, its fasl directories (only under the fasl root)."
   (let* ((root (uiop:ensure-directory-pathname root))
          (cl-repository-client/installer::*systems-root* root)
-         (fasl-root (%fasl-root))
-         (paths '()))
+         (fasl-root (%fasl-root)))
     (dolist (v (prune-plan-versions plan))
-      (push (namestring (pruned-version-path v)) paths)
       (%delete-tree (pruned-version-path v) root))
     (dolist (v (prune-plan-replaced plan))
       (%delete-tree (pruned-version-path v)
@@ -319,14 +314,6 @@
       (ignore-errors (remove-directory-link (car link))))
     (dolist (f (prune-plan-fasls plan))
       (%delete-tree f fasl-root))
-    (progn
-      (load-digest-cache)
-      (let ((stale (loop for digest being the hash-keys of *installed-digests*
-                           using (hash-value where)
-                         when (member where paths :test #'equal) collect digest)))
-        (when stale
-          (dolist (d stale) (remhash d *installed-digests*))
-          (save-digest-cache))))
     plan))
 
 ;;; The command
