@@ -3,7 +3,8 @@
   (:export #:oci-package-name
            #:asdf-primary-system-name
            #:slash-system-name-p
-           #:provided-oci-repositories))
+           #:provided-oci-repositories
+           #:system-cl-repo-properties))
 (in-package :cl-oci/system-names)
 
 (defun slash-system-name-p (name)
@@ -42,3 +43,14 @@
                   unless (slash-system-name-p secondary)
                     collect (format nil "~a/~a" namespace
                                     (oci-package-name secondary)))))))
+
+(defun system-cl-repo-properties (system)
+  "The :cl-repo value of SYSTEM's :properties, or NIL (also for SYSTEM NIL).
+   Read through ASDF's exported COMPONENT-PROPERTIES. Both shapes a .asd
+   leaves there: a plist, :properties (:cl-repo (...)), and an alist,
+   ((:cl-repo . (...))) (#518)."
+  (let ((props (and system (asdf/component:component-properties system))))
+    (etypecase (first props)
+      (keyword (getf props :cl-repo))
+      (cons (cdr (assoc :cl-repo props :test #'eq)))
+      (null nil))))

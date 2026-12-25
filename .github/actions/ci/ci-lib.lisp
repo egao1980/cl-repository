@@ -285,9 +285,10 @@
               names dir)))))
 
 (defun system-cl-repo-properties (system)
-  "Extract :cl-repo from SYSTEM's :properties (plist or alist)."
-  (let ((props (slot-value system (find-symbol (string '#:properties)
-                                               (find-package :asdf/component)))))
+  "Extract :cl-repo from SYSTEM's :properties (plist or alist). The same as
+   cl-oci/system-names:system-cl-repo-properties: this file loads before
+   the client, so it keeps its own copy, through ASDF's exported reader."
+  (let ((props (asdf/component:component-properties system)))
     (etypecase (first props)
       (keyword (getf props :cl-repo))
       (cons (cdr (assoc :cl-repo props :test #'eq)))

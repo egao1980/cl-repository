@@ -1,6 +1,7 @@
 (defpackage :cl-repository-client/project
   (:use :cl)
   (:import-from :cl-oci/runtime #:*quiet* #:*dry-run* #:msg)
+  (:import-from :cl-oci/system-names #:system-cl-repo-properties)
   (:import-from :cl-repository-client/commands
                 #:cmd-install #:cmd-restore #:cmd-lock
                 #:*default-registry* #:*default-namespace*)
@@ -334,16 +335,9 @@
                   collect name)
           #'string<)))
 
-(defun system-properties (system)
-  (slot-value system (find-symbol (string '#:properties) (find-package :asdf/component))))
-
 (defun cl-repo-plist (system-name)
-  (let* ((system (asdf:find-system system-name nil))
-         (props (and system (system-properties system))))
-    (etypecase (first props)
-      (keyword (getf props :cl-repo))
-      (cons (cdr (assoc :cl-repo props :test #'eq)))
-      (null nil))))
+  "The :cl-repo properties of SYSTEM-NAME, or NIL when it is not defined."
+  (system-cl-repo-properties (asdf:find-system system-name nil)))
 
 (defun expand-ci-env (env-specs)
   "Expand :ci :env. Returns (values systems-to-install systems-to-load)."
