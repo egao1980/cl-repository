@@ -814,15 +814,16 @@ exec ros +Q -- $0 "$@"
     (destructuring-bind (runtime core home) *built-from*
       (unless (and (probe-file runtime) (probe-file core))
         (sb-ext:exit :code (run-the-script args) :abort t))
-      ;; In a saved executable runtime and core are the image itself, and
-      ;; process-protocol:fresh-image-command has no command: the test image,
-      ;; bundle's child and contrib look-ups use the Roswell SBCL, as in a
-      ;; script run.
-      (setf sb-ext:*runtime-pathname* runtime
-            sb-ext:*core-pathname* core)
+      ;; In a saved executable runtime and core are the image itself: the test
+      ;; image, bundle's child and contrib look-ups (fresh-image-command,
+      ;; lisp-home) use the Roswell SBCL it was saved from, as in a script run.
+      ;; sb-ext:*runtime-pathname* stays the image (run-the-script, #577).
+      (process-protocol:use-lisp-runtime :runtime runtime :core core :home home)
       (when home
         (setf sb-ext:*module-provider-functions*
               (append sb-ext:*module-provider-functions* (list (contrib-provider home))))
+        ;; As Roswell sets it for a script run: a child SBCL (Homebrew's runtime
+        ;; under libexec/) finds its contribs only through it.
         (unless (uiop:getenvp "SBCL_HOME")
           (setf (process-protocol:environment-variable "SBCL_HOME")
                 (uiop:native-namestring home)))))

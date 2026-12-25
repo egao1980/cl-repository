@@ -8,6 +8,7 @@
   (:import-from :cl-repository-client/registry-entry
                 #:*default-namespace* #:make-registry-entry #:registry-url #:registry-namespace)
   (:import-from :cl-oci-client/pull #:pull-manifest #:pull-manifest-raw)
+  (:import-from :cl-oci-client/url #:repository-leaf #:repository-namespace)
   (:import-from :cl-oci-client/content-discovery #:list-tags-paginated #:list-referrers)
   (:import-from :cl-oci-client/conditions #:registry-error #:auth-error #:not-found-error
                 #:credentials-rejected #:registry-transport-error)
@@ -92,8 +93,7 @@
                       (full-repo (if host repo
                                      (format nil "~a/~a" (or namespace *default-namespace*) repo)))
                       ;; Extract system name from repo path
-                      (sys-name (let ((slash (position #\/ full-repo :from-end t)))
-                                  (if slash (subseq full-repo (1+ slash)) full-repo))))
+                      (sys-name (repository-leaf full-repo)))
                  (when (system-denied-p sys-name)
                    (error "System ~a is denied by source policy" sys-name))
                  (when (and reg-url (not (registry-allowed-p sys-name reg-url)))
@@ -257,7 +257,7 @@
            (tag (if (or host (explicit-tag-p reference))
                     tag
                     (resolve-default-tag reg-url (or namespace *default-namespace*)
-                                         (subseq full-repo (1+ (or (position #\/ full-repo :from-end t) -1)))))))
+                                         (repository-leaf full-repo)))))
       (handler-case
           (let ((obj (pull-manifest reg full-repo tag)))
             (etypecase obj
@@ -282,7 +282,7 @@
                          +cl-alias-for+ alias-for +ann-version+ version)
                     (cmd-info (format nil "~a:~a" (oci-package-name alias-for) version)
                               :registry-url reg-url
-                              :namespace (subseq full-repo 0 (or (position #\/ full-repo :from-end t) 0))))
+                              :namespace (repository-namespace full-repo)))
                    (t
                     (msg "~&Manifest for ~a:~a~@[ (~a)~]~%" full-repo tag
                          (manifest-artifact-type obj))

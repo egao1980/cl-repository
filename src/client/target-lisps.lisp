@@ -96,9 +96,9 @@
   "The systems the running Lisp ships: asdf, uiop, and SBCL's contribs."
   (append '("asdf" "uiop")
           #+sbcl
-          (let ((home (uiop:getenv "SBCL_HOME")))
-            (when (and home (plusp (length home)))
-              (let ((contrib (merge-pathnames "contrib/" (uiop:ensure-directory-pathname home))))
+          (let ((home (process-protocol:lisp-home)))
+            (when home
+              (let ((contrib (merge-pathnames "contrib/" home)))
                 (sort (remove-duplicates
                        (mapcar #'pathname-name
                                (append (uiop:directory-files contrib "*.asd")

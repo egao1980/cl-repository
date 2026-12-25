@@ -13,7 +13,8 @@
 
 (defpackage :cl-oci-client/http
   (:use :cl)
-  (:import-from :cl-oci-client/env #:env-integer)
+  (:import-from :cl-oci-client/env #:env-integer #:define-setting)
+  (:import-from :cl-oci-client/url #:url-origin)
   (:import-from :http-protocol
                 #:*http-backend*
                 #:make-http-client
@@ -37,7 +38,8 @@
   (:import-from :http #:request)
   (:import-from :bordeaux-threads #:make-lock #:with-lock-held)
   (:import-from :cl-oci-client/pin #:with-loaded-systems-pinned)
-  (:import-from :cl-oci-client/conditions #:registry-transport-error #:registry-unreachable)
+  (:import-from :cl-oci-client/conditions #:registry-transport-error #:registry-unreachable
+                #:condition-named-p)
   (:export #:ensure-http-backend
            #:http-backend-kind
            #:http-exchange
@@ -49,7 +51,6 @@
            #:*host-outcomes*
            #:host-state
            #:forget-host-outcomes
-           #:url-host
            #:http-exchange-batch
            #:batch-concurrency
            #:async-backend-incomplete
@@ -121,10 +122,12 @@ loaded: an earlier load failed part way and ASDF no longer retries it
     ;; ("vinsn immediate 260 (shift 0) out of range for operand class
     ;; :SIMM9"), and http-backend-async's SEND-ASYNC is one; fixed in CCL
     ;; after 1.14 (Clozure/ccl 873d392). The client falls back to dexador
-    ;; instead of failing every command (cl-repository#309).
-    ("CCL" "COMPILER-BUG"))
-  "(package name) of condition types that also mean the async stack cannot
-   load here. Looked up by name: those packages need not exist in this image.")
+    ;; instead of failing every command (cl-repository#309). Internal in
+    ;; CCL (the implementation's own type, no exported name for it).
+    ("CCL" "COMPILER-BUG" :internal t))
+  "(package name &key internal) of condition types that also mean the async
+   stack cannot load here, for CONDITION-NAMED-P: those packages need not
+   exist in this image.")
 
 (defun %backend-load-failure-p (condition)
   "Failures that mean the async stack cannot be loaded here (missing system,
@@ -138,10 +141,7 @@ failure), as opposed to bugs in it at run time."
       (typep condition 'asdf:load-system-definition-error)
       (typep condition 'uiop:compile-file-error)
       (typep condition 'uiop:compile-warned-error)
-      (some (lambda (entry)
-              (destructuring-bind (package name) entry
-                (let ((type (and (find-package package) (find-symbol name package))))
-                  (and type (typep condition type)))))
+      (some (lambda (entry) (apply #'condition-named-p condition entry))
             *backend-load-failure-types*)))
 
 (defun %make-async-backend ()
@@ -280,24 +280,15 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
    (REGISTRY-UNREACHABLE, not sent), unless it answers meanwhile. After that
    its next request gets one attempt again.")
 
-(defun url-host (url)
-  "scheme://authority of URL, downcased: the requests of one registry share
-   their host's state."
-  (let* ((scheme-end (search "://" url))
-         (start (if scheme-end (+ scheme-end 3) 0))
-         (end (or (position-if (lambda (ch) (find ch "/?#")) url :start start)
-                  (length url))))
-    (string-downcase (subseq url 0 end))))
-
 (defun %host-outcome (url)
   (with-lock-held (*host-outcomes-lock*)
-    (gethash (url-host url) *host-outcomes*)))
+    (gethash (url-origin url) *host-outcomes*)))
 
 (defun %set-host-outcome (url outcome)
   (with-lock-held (*host-outcomes-lock*)
     (if outcome
-        (setf (gethash (url-host url) *host-outcomes*) outcome)
-        (remhash (url-host url) *host-outcomes*))))
+        (setf (gethash (url-origin url) *host-outcomes*) outcome)
+        (remhash (url-origin url) *host-outcomes*))))
 
 (defun host-state (url)
   "(values state cause) for the host of URL: :REACHABLE when its last request
@@ -330,18 +321,14 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
   (with-lock-held (*host-outcomes-lock*)
     (clrhash *host-outcomes*)))
 
-(defparameter *connect-timeout* 10
-  "Seconds a request may take to connect (TCP, proxy and TLS setup) when its
-   timeout sets no connect phase. CL_REPO_CONNECT_TIMEOUT overrides it; 0
-   leaves setup to the request's whole timeout. A host that never answers a
-   connection (a black-holed address or network) fails in this time, not in
-   the request's whole timeout (30 s, or an hour for a blob).")
-
-(defun connect-timeout ()
-  "*CONNECT-TIMEOUT*, or CL_REPO_CONNECT_TIMEOUT when that is an integer >= 0;
-   NIL for 0 (no connect bound)."
-  (let ((n (env-integer "CL_REPO_CONNECT_TIMEOUT" *connect-timeout* :min 0)))
-    (and n (plusp n) n)))
+(define-setting connect-timeout "CL_REPO_CONNECT_TIMEOUT"
+  :variable *connect-timeout* :default 10 :min 0
+  :value (lambda (n) (and n (plusp n) n))
+  :documentation "Seconds a request may take to connect (TCP, proxy and TLS setup) when its
+   timeout sets no connect phase; NIL for 0, which leaves setup to the
+   request's whole timeout. A host that never answers a connection (a
+   black-holed address or network) fails in this time, not in the request's
+   whole timeout (30 s, or an hour for a blob).")
 
 (defun request-timeout (timeout)
   "TIMEOUT (NIL, seconds, a plist or an HTTP-TIMEOUT) with its connect phase
@@ -366,7 +353,7 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
    Other errors are not caught: they keep their restarts."
   (multiple-value-bind (state cause) (host-state url)
     (when (eq state :unreachable)
-      (error 'registry-unreachable :method method :url url :host (url-host url)
+      (error 'registry-unreachable :method method :url url :host (url-origin url)
                                    :cause cause :attempts 0 :sent nil))
     (loop for attempt from 1
           do (handler-case (return (prog1 (funcall thunk) (note-host-answered url)))
@@ -379,7 +366,7 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
                        (error 'registry-transport-error
                               :method method :url url :cause e :attempts attempt)
                        (error 'registry-unreachable
-                              :method method :url url :host (url-host url)
+                              :method method :url url :host (url-origin url)
                               :cause e :attempts attempt)))
                  (sleep (retry-delay-seconds retry attempt)))))))
 
@@ -393,9 +380,9 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
         ((search "token" url) :token)
         (t :other)))
 
-(defun %trace-http-p ()
-  (let ((v (uiop:getenv "CL_REPO_TRACE_HTTP")))
-    (and v (plusp (length v)) (string/= v "0"))))
+(define-setting %trace-http-p "CL_REPO_TRACE_HTTP"
+  :type :flag :default nil
+  :documentation "True when every HTTP exchange is logged to *ERROR-OUTPUT* (%TRACE-EXCHANGE).")
 
 (defun %trace-exchange (method url status start)
   "With CL_REPO_TRACE_HTTP set, log one exchange to *ERROR-OUTPUT*:
@@ -480,14 +467,10 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
 ;;; makes a libuv loop of its own and the libuv backend's handle tables are
 ;;; not safe across threads (event-backend-libuv#31).
 
-(defparameter *batch-concurrency* 8
-  "How many requests HTTP-EXCHANGE-BATCH keeps in flight. CL_REPO_FETCH_JOBS
-   overrides it; 1 sends them one at a time.")
-
-(defun batch-concurrency ()
-  "*BATCH-CONCURRENCY*, or CL_REPO_FETCH_JOBS when that is a positive integer;
-   at least 1."
-  (max 1 (env-integer "CL_REPO_FETCH_JOBS" *batch-concurrency* :min 1)))
+(define-setting batch-concurrency "CL_REPO_FETCH_JOBS"
+  :variable *batch-concurrency* :default 8 :min 1
+  :documentation "How many requests HTTP-EXCHANGE-BATCH keeps in flight; 1 sends them one
+   at a time.")
 
 (defun %event (name)
   "Function NAME of event-protocol, loaded with the async backend only."
@@ -535,7 +518,7 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
                            (if (eq state :unreachable)
                                (finish i (make-condition 'registry-unreachable
                                                          :method method :url url
-                                                         :host (url-host url) :cause cause
+                                                         :host (url-origin url) :cause cause
                                                          :attempts 0 :sent nil))
                                (handler-case
                                    (progn

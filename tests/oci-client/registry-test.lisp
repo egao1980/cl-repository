@@ -1,8 +1,12 @@
 (defpackage :cl-oci-client/tests/registry-test
   (:use :cl :rove)
   (:import-from :cl-repository-test-support #:with-asdf-state)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:environment)
   (:import-from :cl-oci-client/registry #:make-registry #:registry-url #:parse-reference)
-  (:import-from :cl-oci-client/env #:integer-setting #:bad-setting))
+  (:import-from :cl-oci-client/env #:integer-setting #:bad-setting #:settings #:setting-name
+                #:setting-environment #:setting-type #:setting-documentation #:setting-variable
+                #:flag-setting))
 (in-package :cl-oci-client/tests/registry-test)
 
 (deftest make-registry-basic
@@ -35,6 +39,40 @@
       (ok (eql expected (integer-setting value 7 :min min :name "CL_REPO_X"))
           (format nil "~s with min ~d" value min)))
     (ok (eq warns warned) (format nil "~s with min ~d ~:[does not warn~;warns~]" value min warns))))
+
+(deftest issue-546-the-settings-table
+  "One DEFINE-SETTING per CL_REPO_* setting: the table lists each with its
+   docstring; a bad integer warns BAD-SETTING and gives the default; a flag
+   is off for 0."
+  (let ((table (settings)))
+    (ok (subsetp '("CL_REPO_CONNECT_TIMEOUT" "CL_REPO_FETCH_JOBS" "CL_REPO_TRACE_HTTP"
+                   "CL_REPO_BLOB_TIMEOUT" "CL_REPO_REGISTRY_RETRIES" "CL_REPO_TOKEN_CACHE")
+                 (mapcar #'setting-environment table) :test #'string=)
+        (format nil "~s" (mapcar #'setting-environment table)))
+    (dolist (s table)
+      (ok (and (stringp (setting-documentation s)) (plusp (length (setting-documentation s)))
+               (equal (setting-documentation s) (documentation (setting-name s) 'function)))
+          (format nil "~a has a docstring" (setting-name s)))
+      (with-fixture (put environment)
+        (ecase (setting-type s)
+          (:integer
+           (funcall put (setting-environment s) "abc")
+           (let ((warned nil)
+                 (default (if (setting-variable s) (symbol-value (setting-variable s)) 0)))
+             (handler-bind ((bad-setting (lambda (c) (setf warned t) (muffle-warning c))))
+               (let ((v (funcall (setting-name s))))
+                 (ok (or (eql v default) (and (eql default 0) (null v)))
+                     (format nil "~a=abc gives the default" (setting-environment s)))))
+             (ok warned (format nil "~a=abc warns" (setting-environment s)))))
+          (:flag
+           (funcall put (setting-environment s) "0")
+           (ok (null (funcall (setting-name s))) (format nil "~a=0 is off" (setting-environment s)))
+           (funcall put (setting-environment s) "1")
+           (ok (funcall (setting-name s)) (format nil "~a=1 is on" (setting-environment s))))))))
+  (ok (eq :d (flag-setting nil :d)))
+  (ok (eq :d (flag-setting "" :d)))
+  (ok (null (flag-setting "0" t)))
+  (ok (eq t (flag-setting "yes" nil))))
 
 (deftest parse-reference-with-tag
   (multiple-value-bind (host repo tag) (parse-reference "ghcr.io/cl-systems/alexandria:1.4")

@@ -26,8 +26,24 @@
            #:registry-transient-error-method
            #:registry-transient-error-attempt
            #:registry-transient-error-retry-after
-           #:registry-transient-error-cause))
+           #:registry-transient-error-cause
+           #:condition-named-p))
 (in-package :cl-oci-client/conditions)
+
+(defun condition-named-p (condition package-name symbol-name &key internal)
+  "True when CONDITION is of the class PACKAGE-NAME:SYMBOL-NAME, looked up by
+   name: the package need not be loaded. The symbol must be external in it
+   (public interface only), unless INTERNAL (a Lisp implementation's own
+   type). A symbol that names no class gives NIL, never an error: callers
+   decide inside handlers (#544)."
+  (let ((package (find-package package-name)))
+    (when package
+      (multiple-value-bind (symbol status) (find-symbol symbol-name package)
+        (and status
+             (or internal (eq status :external))
+             (find-class symbol nil)
+             (typep condition symbol)
+             t)))))
 
 (defun error-body-text (body)
   "BODY of a failed HTTP response as text. Registries answer errors with a

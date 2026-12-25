@@ -11,7 +11,7 @@
                 #:*install-recorder*)
   (:import-from :cl-repository-client/asd-rewrite #:asd-defsystem-depends-on)
   (:import-from :cl-oci-client/conditions #:registry-error #:not-found-error #:auth-error
-                #:credentials-rejected #:registry-transport-error)
+                #:credentials-rejected #:registry-transport-error #:condition-named-p)
   (:import-from :cl-oci-client/pin #:with-loaded-systems-pinned #:pinned-system-p #:unpin-system)
   (:import-from :cl-repository-client/dep-satisfy #:system-satisfied-p #:asdf-dep-spec #:note-minimum)
   (:import-from :cl-repository-client/version-utils #:version< #:select-preferred-version)
@@ -1483,11 +1483,7 @@ install tree, since the project's .asd is read in this image."
 (defun no-tests-condition-p (condition)
   "True when CONDITION is one of *NO-TESTS-CONDITIONS*."
   (loop for (package-name name) in *no-tests-conditions*
-        thereis (let ((package (find-package package-name)))
-                  (multiple-value-bind (type status) (and package (find-symbol name package))
-                    (and (eq status :external)
-                         (find-class type nil)
-                         (typep condition type))))))
+        thereis (condition-named-p condition package-name name)))
 
 (defun signal-no-tests-ran (name)
   "Signal NO-TESTS-RAN for the system NAME, with a CONTINUE restart."

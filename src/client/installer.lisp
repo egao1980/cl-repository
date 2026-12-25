@@ -2,7 +2,8 @@
   (:use :cl)
   (:import-from :babel #:octets-to-string #:string-to-octets)
   (:import-from :flexi-streams)
-  (:import-from :chipz)
+  (:import-from :compression-protocol)
+  (:import-from :compression-backend-chipz)
   (:import-from :cl-oci/runtime #:*quiet* #:*dry-run* #:msg)
   (:import-from :cl-oci-client/registry #:registry)
   (:import-from :cl-repository-client/registry-auth #:pull-registry)
@@ -49,8 +50,6 @@
            #:install-result-fresh
            #:extract-layer
            #:extract-layer-stripping-prefix
-           #:call-with-gunzip-stream
-           #:stream-gunzip-p
            #:compute-strip-prefix
            #:systems-root
            #:system-install-path
@@ -871,49 +870,9 @@
                              :version version
                              :registry-url registry-url)))))
 
-(defun stream-gunzip-p ()
-  "True when chipz can gunzip through a Gray stream. False on ABCL."
-  #+abcl nil
-  #-abcl t)
-
-(defun gunzip-octets (tar-gz-data)
-  "Gunzip octet vector to a fresh octet vector.
-   Uses chipz:DECOMPRESS (buffer API) — portable on ABCL/etc. where
-   chipz:MAKE-DECOMPRESSING-STREAM is unsupported (no Gray-streams feature)."
-  (let ((input (coerce tar-gz-data '(simple-array (unsigned-byte 8) (*)))))
-    (chipz:decompress nil 'chipz:gzip input)))
-
-(defun file-octets (path)
-  "The contents of the file PATH as a simple octet vector."
-  (with-open-file (in path :element-type '(unsigned-byte 8))
-    (let ((octets (make-array (file-length in) :element-type '(unsigned-byte 8))))
-      (read-sequence octets in)
-      octets)))
-
-(defun call-with-gunzip-stream (tar-gz-data fn)
-  "Call FN with a binary input stream of the gunzip of TAR-GZ-DATA, octets
-   or the pathname of a file (a pulled layer, #526). When STREAM-GUNZIP-P,
-   FN reads a chipz decompressing stream. Otherwise FN reads the buffer
-   produced by GUNZIP-OCTETS (a file is read whole first)."
-  (if (pathnamep tar-gz-data)
-      (if (stream-gunzip-p)
-          (with-open-file (in tar-gz-data :element-type '(unsigned-byte 8))
-            (funcall fn (chipz:make-decompressing-stream 'chipz:gzip in)))
-          (call-with-gunzip-stream (file-octets tar-gz-data) fn))
-      (let ((input (coerce tar-gz-data '(simple-array (unsigned-byte 8) (*)))))
-        (if (stream-gunzip-p)
-            (funcall fn (chipz:make-decompressing-stream
-                         'chipz:gzip
-                         (flexi-streams:make-in-memory-input-stream input)))
-            (funcall fn (flexi-streams:make-in-memory-input-stream
-                         (gunzip-octets input)))))))
-
 (defun extract-layer-stripping-prefix (tar-gz-data target-dir prefix)
   "Extract a tar+gzip layer to TARGET-DIR, stripping PREFIX from entry names."
-  (call-with-gunzip-stream
-   tar-gz-data
-   (lambda (stream)
-     (extract-tar-stream stream target-dir :strip-prefix prefix))))
+  (extract-tar-stream tar-gz-data target-dir :strip-prefix prefix :format :tar.gz))
 
 (define-condition directory-link-failed (error)
   ((command :initarg :command :reader directory-link-failed-command)
@@ -1174,11 +1133,9 @@
     (t nil)))
 
 (defun extract-layer (tar-gz-data target-dir)
-  "Extract a tar+gzip layer to TARGET-DIR."
-  (call-with-gunzip-stream
-   tar-gz-data
-   (lambda (stream)
-     (extract-tar-stream stream target-dir))))
+  "Extract a tar+gzip layer, octets or the pathname of a pulled layer
+   (#526), to TARGET-DIR."
+  (extract-tar-stream tar-gz-data target-dir :format :tar.gz))
 
 (defun safe-tar-entry-name-p (name)
   "T when tar entry NAME is safe to extract under a target directory:
@@ -1222,8 +1179,10 @@
     (when digester
       (note-written-digest path (format-digest (digester-digest digester))))))
 
-(defun extract-tar-stream (stream target-dir &key strip-prefix)
-  "Extract tar entries from STREAM to TARGET-DIR.
+(defun extract-tar-stream (source target-dir &key strip-prefix (format :tar))
+  "Extract the tar entries of SOURCE to TARGET-DIR, one entry at a time:
+   compression-protocol:map-archive-stream (#519). SOURCE is a binary input
+   stream, a pathname or octets; FORMAT :tar or :tar.gz.
    When STRIP-PREFIX is given, remove that prefix from each entry name.
    Signals an error on entries that would escape TARGET-DIR (tar slip).
    Entries whose mode has an execute bit come out executable (#388).
@@ -1237,78 +1196,31 @@
                (unless (gethash key directories)
                  (ensure-directories-exist path)
                  (setf (gethash key directories) t)))))
-      (loop
-        (let ((header (make-array 512 :element-type '(unsigned-byte 8))))
-          (let ((bytes-read (read-sequence header stream)))
-            (when (or (< bytes-read 512) (every #'zerop header))
-              (return)))
-          (let* ((raw-name (parse-tar-name header))
-                 (name (if (and strip-prefix
-                                (>= (length raw-name) (length strip-prefix))
-                                (string= raw-name strip-prefix :end1 (length strip-prefix)))
-                           (subseq raw-name (length strip-prefix))
-                           raw-name))
-                 (size (parse-tar-size header))
-                 (type (aref header 156)))
-            (when (and (plusp (length name))
-                       (not (string= name "./"))
-                       (not (safe-tar-entry-name-p name)))
-              (error "Refusing to extract unsafe tar entry ~s (path traversal?)" raw-name))
-            (if (or (zerop (length name)) (string= name "./"))
-                (skip-tar-data stream size)
-                (cond
-                  ((or (= type (char-code #\5))
-                       (and (or (= type (char-code #\0)) (= type 0))
-                            (plusp (length name))
-                            (char= (char name (1- (length name))) #\/)))
-                   (ensure-directory (merge-pathnames (format nil "~a/" name) target-dir))
-                   (skip-tar-data stream size))
-                  ((or (= type (char-code #\0)) (= type 0))
-                   (let ((path (merge-pathnames name target-dir)))
-                     (ensure-directory path)
-                     (install-file-from-stream path stream size)
-                     (let ((remainder (mod size 512)))
-                       (when (plusp remainder)
-                         (let ((pad (make-array (- 512 remainder) :element-type '(unsigned-byte 8))))
-                           (read-sequence pad stream))))
-                     (when (logtest #o111 (parse-tar-mode header))
-                       (push path executables))))
-                  (t
-                   (skip-tar-data stream size))))))))
+      (compression-protocol:do-archive-stream ((entry stream) source :format format)
+        (let* ((raw-name (compression-protocol:archive-entry-name entry))
+               (name (if (and strip-prefix
+                              (>= (length raw-name) (length strip-prefix))
+                              (string= raw-name strip-prefix :end1 (length strip-prefix)))
+                         (subseq raw-name (length strip-prefix))
+                         raw-name)))
+          (when (and (plusp (length name))
+                     (not (string= name "./"))
+                     (not (safe-tar-entry-name-p name)))
+            (error "Refusing to extract unsafe tar entry ~s (path traversal?)" raw-name))
+          (cond ((or (zerop (length name)) (string= name "./")))
+                ((or (compression-protocol:archive-entry-directory-p entry)
+                     (char= (char name (1- (length name))) #\/))
+                 (ensure-directory
+                  (merge-pathnames (format nil "~a/" (string-right-trim "/" name)) target-dir)))
+                (t
+                 (let ((path (merge-pathnames name target-dir))
+                       (mode (compression-protocol:archive-entry-mode entry)))
+                   (ensure-directory path)
+                   (install-file-from-stream
+                    path stream (compression-protocol:archive-entry-uncompressed-size entry))
+                   (when (and mode (logtest #o111 mode))
+                     (push path executables))))))))
     (mark-executable (nreverse executables))))
-
-(defun skip-tar-data (stream size)
-  "Skip SIZE bytes of tar data (padded to 512-byte blocks)."
-  (let ((buf (make-array 512 :element-type '(unsigned-byte 8))))
-    (dotimes (i (ceiling size 512))
-      (read-sequence buf stream))))
-
-(defun parse-tar-name (header)
-  "The entry name of tar HEADER. A POSIX ustar header (magic \"ustar\\0\") with a
-   non-empty prefix field (345-499) names PREFIX/NAME: the packager splits
-   names over 100 bytes there (#392). Other headers: the name field only."
-  (flet ((field (start limit)
-           (let ((end (or (position 0 header :start start :end limit) limit)))
-             (babel:octets-to-string (subseq header start end) :encoding :utf-8))))
-    (let ((name (field 0 100)))
-      (if (and (every #'= (subseq header 257 263) #(117 115 116 97 114 0))
-               (/= 0 (aref header 345)))
-          (concatenate 'string (field 345 500) "/" name)
-          name))))
-
-(defun parse-tar-size (header)
-  (let* ((str (babel:octets-to-string (subseq header 124 136) :encoding :ascii))
-         (trimmed (string-trim '(#\Space #\Null) str)))
-    (if (zerop (length trimmed)) 0 (parse-integer trimmed :radix 8))))
-
-(defun parse-tar-mode (header)
-  "The permission bits of a tar HEADER (mode field, octal). 0 when blank or
-   unreadable: such an entry gets the process default."
-  (let* ((str (babel:octets-to-string (subseq header 100 108) :encoding :ascii))
-         (trimmed (string-trim '(#\Space #\Null) str)))
-    (or (and (plusp (length trimmed))
-             (ignore-errors (logand #o7777 (parse-integer trimmed :radix 8))))
-        0)))
 
 (defun mark-executable (paths)
   "chmod +x PATHS, in batches. A file written through a temp and a rename has
