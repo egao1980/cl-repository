@@ -308,6 +308,8 @@ A lock an older client wrote has no such entries. It stays current, and a sync w
 
 When the project loads a package from the client's tree whose dependency it loads from the install tree while the client loads its own copy of that dependency (a newer one, or the one the lock pins), the package is installed into the install tree too, at the client's version. The project image and the client share one fasl root, and the project would otherwise recompile the client's copy against another dependency than the client's ([#182](https://github.com/egao1980/cl-repository/issues/182)).
 
+When the project loads the running client itself (cl-stack's `pins-test` depends on `cl-oci-client`), each other package it would load from the install tree at a locked version the client's tree does not hold counts as a mismatch too: an old lock with `encoding-protocol` 0.12.0 beside a client built on 0.19.0 fails the same way, before the image starts. `accept` takes the client's release for this run and writes it into the lock as a client-tree entry ([#564](https://github.com/egao1980/cl-repository/issues/564)).
+
 ## cl-repo test
 
 To set the heap for a fresh SBCL test image, add `:properties (:cl-repo (:test (:dynamic-space-size "12GB")))` to the selected system’s `defsystem` in its `.asd` file. Use a positive integer immediately followed by `MB` or `GB` in any case (1 GB = 1024 MB). This setting overrides the inherited size and `CL_REPO_DYNAMIC_SPACE_MB`, including when Roswell selects another SBCL. It leaves the client, in-process tests and other Lisps unchanged.

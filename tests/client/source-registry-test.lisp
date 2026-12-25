@@ -201,6 +201,29 @@
                                           :fresh nil))))
       (ok (registry-search "cl-repo-ir-z")))))
 
+(deftest issue-550-an-unchanged-install-scans-nothing
+  "A warm sync of a qlfile installed each entry again: the tree already was
+   the image (INSTALL-RESULT-PRESENT), yet every entry scanned the whole
+   store, 92% of a 215 s sync of cl-repository. A registry that already
+   finds the package there is left alone; one that does not scans."
+  (with-temp-store (root)
+    (let ((dir (write-tree "cl-repo-ir-z" "1.0" (carrier-files "cl-repo-ir-z"))))
+      (configure-asdf-source-registry)
+      (let ((before *full-scans*))
+        (ok (eq :present (note-installed-system
+                          (make-install-result :path dir :name "cl-repo-ir-z" :version "1.0"
+                                               :present t :fresh nil))))
+        (ok (= before *full-scans*) "no scan"))
+      (let ((other (write-tree "cl-repo-ir-y" "1.0" (list (cons "cl-repo-ir-y.asd"
+                                                                (asd-text "cl-repo-ir-y" "1.0"))))))
+        (ok (null (registry-search "cl-repo-ir-y")) "another process installed it after the scan")
+        (ok (member (note-installed-system
+                     (make-install-result :path other :name "cl-repo-ir-y" :version "1.0"
+                                          :present t :fresh nil))
+                    '(:incremental :full))
+            "registered")
+        (ok (registry-search "cl-repo-ir-y"))))))
+
 (defun call-with-client-copy (fn)
   (let* ((*root-package* "demo-launcher-339")
          (*packages* (list "demo-dependency-339"))

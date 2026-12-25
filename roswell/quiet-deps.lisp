@@ -68,7 +68,7 @@
 
 (defun file-text (file)
   "FILE's contents, byte for byte as characters, or NIL."
-  (ignore-errors (uiop:read-file-string file :external-format :latin-1)))
+  (ignore-errors (uiop:read-file-string file :external-format :iso-8859-1)))
 
 (defun write-dates (o c)
   "C's source, and the write dates of it and of its fasl (NIL: missing)."

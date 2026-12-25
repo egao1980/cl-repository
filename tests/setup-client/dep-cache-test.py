@@ -28,7 +28,6 @@ class JobCache(unittest.TestCase):
                 'test "$1" = gc && test "$2" = --delete || exit 1\n'
                 'rmdir "$XDG_DATA_HOME/cl-repository/systems/example/0.1"\n')
             (store / "systems/alias").symlink_to(source.parent)
-            (store / "systems/.digest-cache.sexp").write_text(f'(("digest" . "{source}/"))')
             mirrored = Path("cl-repo/sbcl") / source.relative_to("/")
             compiled = old / ".cache/common-lisp" / mirrored / "example.fasl"
             compiled.parent.mkdir(parents=True)
@@ -45,7 +44,6 @@ class JobCache(unittest.TestCase):
             target = new / ".local/share/cl-repository/systems"
             self.assertEqual((target / "alias").resolve(), target / "example")
             self.assertEqual((target / "alias/1.0/data").read_text(), "warm")
-            self.assertIn(str(target), (target / ".digest-cache.sexp").read_text())
             moved = Path(str(compiled).replace(str(old), str(new)))
             self.assertEqual(moved.stat().st_mtime_ns, compiled.stat().st_mtime_ns)
             self.assertEqual(moved.read_text(), "compiled")

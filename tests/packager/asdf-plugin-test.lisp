@@ -457,6 +457,20 @@
                       (ok (member '("serdes-x" . "0.4.0") deps :test #'equal))
                       (ok (member '("enc-x" . "0.2.0") deps :test #'equal))))))
 
+(deftest issue-551-a-mounted-sibling-keeps-its-dependencies
+  "cli-protocol 0.4.0 provided cli-backend-clingon (a sibling .asd the
+   primary does not depend on) and published only uiop: clingon was lost.
+   Each provided sibling's external dependencies come along."
+  (call-with-asds *protocol-and-backend-asds*
+                  (lambda ()
+                    (let* ((deps (package-depends-on "pj-proto" '("pj-proto" "pj-back")))
+                           (names (mapcar (lambda (d) (if (consp d) (car d) d)) deps)))
+                      (ok (member "jzon-x" names :test #'string=) (format nil "~s" deps))
+                      (ok (member '("serdes-x" . "0.4.0") deps :test #'equal) (format nil "~s" deps))
+                      (ng (intersection '("pj-proto" "pj-back") names :test #'string=)
+                          "the package's own systems are no dependencies")
+                      (ok (equal names (remove-duplicates names :test #'string=)) "one per name")))))
+
 (deftest call-with-asds-restores-asdf-state
   "#423: the helper left the source registry it set up in place, so a live
    image could no longer find its systems. Everything it or its body changes

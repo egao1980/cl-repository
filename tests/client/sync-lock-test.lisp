@@ -13,7 +13,8 @@
                 #:client-tree-version-mismatch-system #:client-tree-version-mismatch-locked
                 #:client-tree-version-mismatch-client #:install-locked-version
                 #:use-client-version #:*client-tree-drift*
-                #:*client-tree-accept-writes-lock*)
+                #:*client-tree-accept-writes-lock*
+                #:*accepted-client-packages*)
   (:import-from :cl-repository-client/commands #:lockfile-digest-mismatch)
   (:import-from :cl-repository-client/lockfile
                 #:lockfile-entry #:read-lockfile #:write-lockfile #:read-lockfile-inputs
@@ -62,7 +63,7 @@
    image of PACKAGE VERSION carries, as an image packed from a multi-system
    checkout does (sql-backend-postgres:0.1.0 carries sql-protocol.asd, #222).")
 
-(defun fake-install (url repository reference &key type)
+(defun fake-install (url repository reference &key type (record t))
   (declare (ignore type))
   (let* ((name (repository-name repository))
          (dir (system-install-path name reference)))
@@ -76,6 +77,9 @@
           do (with-open-file (o (merge-pathnames (format nil "~a.asd" system) dir)
                                 :direction :output :if-exists :supersede)
                (format o "(defsystem ~s :version ~s)~%" system version)))
+    ;; the installer records the digest in the directory (.cl-repo-digest, #226)
+    (when record
+      (cl-repository-client/installer::record-installed-index-digest dir (fake-digest name reference)))
     (make-install-result :path dir :name name :version reference
                          :index-digest (fake-digest name reference) :registry-url url)))
 
@@ -168,7 +172,7 @@
                  (cl-repository-client/project:*sync-with* nil)
                  (cl-repository-client/project:*use-lockfile* t)
                  (cl-repository-client/asdf-integration:*locked-versions* nil)
-                 (cl-repository-client/digest-cache:*installed-digests* (make-hash-table :test 'equal))
+                 (cl-repository-client/sync-lock:*accepted-client-packages* '())
                  (cl-repository-client/constraint-builder:*resolution-cache* nil)
                  (cl-oci-client/pull:*pull-cache* nil)
                  (cl-repository-client/constraint-builder::*version-lister*
@@ -526,10 +530,7 @@
    sync kept 1.0, so two machines resolve one .asd differently. README:
    resolution starts from the newest acceptable version of each package."
   (with-fake-registry (dir)
-    (let ((old (fake-install "https://fake.test" "ns/cl-repo-lk-b" "1.0")))
-      (cl-repository-client/digest-cache:record-installed-digest
-       (cl-repository-client/installer:install-result-index-digest old)
-       (cl-repository-client/installer:install-result-path old)))
+    (fake-install "https://fake.test" "ns/cl-repo-lk-b" "1.0")
     (sync dir)
     (ok (equal '("cl-repo-lk-b" "2.0" "sha256:cl-repo-lk-b-2.0" "https://fake.test")
                (assoc "cl-repo-lk-b" (lock-of dir) :test #'string=))
@@ -680,10 +681,7 @@
 (defun preinstall (name version)
   "Install NAME VERSION as an earlier sync or `cl-repo install` would have,
    its digest recorded."
-  (let ((result (fake-install "https://fake.test" (format nil "ns/~a" name) version)))
-    (cl-repository-client/digest-cache:record-installed-digest
-     (cl-repository-client/installer:install-result-index-digest result)
-     (cl-repository-client/installer:install-result-path result))))
+  (fake-install "https://fake.test" (format nil "ns/~a" name) version))
 
 (defun not-found-for-latest (registry repository reference)
   "PULL-MANIFEST-RAW of a registry that has no tag latest."
@@ -741,17 +739,6 @@
       (ok (and e (search "no registry or digest for cl-repo-lk-u latest" (princ-to-string e)))
           (format nil "says why: ~a" e))
       (ok (quiet-p *calls*) "nothing resolved or pulled"))))
-
-(deftest cl-repo-install-records-the-digest-it-installed
-  "cl-repository#163: CMD-INSTALL (`cl-repo install`, qlfile entries)
-   recorded no digest, so a lock written later had none for its packages and
-   asked the registry by tag, which for a \"latest\" install has no answer."
-  (with-fake-registry (dir)
-    (declare (ignore dir))
-    (cl-repository-client/commands:cmd-install "cl-repo-lk-c")
-    (ok (equal (namestring (system-install-path "cl-repo-lk-c" "1.0"))
-               (gethash (fake-digest "cl-repo-lk-c" "1.0")
-                        cl-repository-client/digest-cache:*installed-digests*)))))
 
 (deftest a-missing-minimum-installs-nothing-of-an-older-version
   "cl-repository#165: the project needs lk-a >= 2.0 and only lk-a 1.0, which
@@ -1126,7 +1113,7 @@
         (heads '()))
     (with-fake-registry (dir)
       ;; an earlier client's install, its digest not on record
-      (fake-install "https://fake.test" "ns/cl-repo-lk-b" "latest")
+      (fake-install "https://fake.test" "ns/cl-repo-lk-b" "latest" :record nil)
       (with-stubs ((cl-repository-client/quickload::find-via-anchor
                     (lambda (registry repository)
                       (declare (ignore registry))
@@ -2176,6 +2163,91 @@
                              (calls-installs *calls*)))
                  (ng (lock-entry-of dir "cl-repo-lk-own") "nor locked"))
             (setf (process-protocol:environment-variable "CL_REPOSITORY_CLIENT_DIR") (or old ""))))))))
+
+(defun call-with-own-client-over-an-old-lock (thunk &key (project '("cl-repo-lk-own")))
+  "cl-repository#564: the project (PROJECT's dependencies) loads the running
+   client's own package lk-own, built on the client's lk-b 2.0, and
+   cl-repo.lock locks lk-b 1.0 as an install-tree entry (an old lock).
+   THUNK gets the project directory."
+  (with-fake-registry (dir)
+    (let ((*spec* (append *spec* '(("cl-repo-lk-own" ("1.0" "cl-repo-lk-b"))))))
+      (write-asd dir project)
+      (with-client-tree (dir dest ("cl-repo-lk-b" "2.0") ("cl-repo-lk-own" "1.0" ("cl-repo-lk-b")))
+        (let ((old (uiop:getenv "CL_REPOSITORY_CLIENT_DIR")))
+          (setf (process-protocol:environment-variable "CL_REPOSITORY_CLIENT_DIR")
+                (namestring (merge-pathnames "cl-repo-lk-own-1.0/" dest)))
+          (unwind-protect
+               (progn
+                 (sync dir)
+                 (let ((lock (merge-pathnames "cl-repo.lock" dir)))
+                   (write-lockfile (cons (lock-entry-for "cl-repo-lk-b" "1.0" "sha256:cl-repo-lk-b-1.0"
+                                                         "https://fake.test")
+                                         (remove "cl-repo-lk-b" (read-lockfile lock)
+                                                 :key #'lockfile-entry-system :test #'string=))
+                                   lock (read-lockfile-inputs lock)))
+                 (funcall thunk dir))
+            (setf (process-protocol:environment-variable "CL_REPOSITORY_CLIENT_DIR") (or old ""))))))))
+
+(deftest issue-564-an-old-locked-release-beside-the-clients-own-package-signals
+  (dolist (locked '(nil t))
+    (call-with-own-client-over-an-old-lock
+     (lambda (dir)
+       (let ((error (sync-error dir :locked locked)))
+         (ok (typep error 'client-tree-version-mismatch)
+             (format nil "~:[a sync~;--locked~] signals CLIENT-TREE-VERSION-MISMATCH: ~a" locked error))
+         (when (typep error 'client-tree-version-mismatch)
+           (ok (equal '("cl-repo-lk-b" "1.0" "2.0")
+                      (list (client-tree-version-mismatch-system error)
+                            (client-tree-version-mismatch-locked error)
+                            (client-tree-version-mismatch-client error))))))))))
+
+(deftest issue-564-accept-takes-the-clients-release
+  (call-with-own-client-over-an-old-lock
+   (lambda (dir)
+     (let ((*client-tree-drift* :accept))
+       (ok (null (sync-error dir)) "accept: no error"))
+     (ok (equal '("cl-repo-lk-b" "2.0" "sha256:cl-repo-lk-b-2.0" "https://fake.test")
+                (assoc "cl-repo-lk-b" (lock-of dir) :test #'string=))
+         (format nil "the lock has the client's 2.0: ~s" (lock-of dir)))
+     (ok (client-tree-lock-p dir "cl-repo-lk-b") "marked as the client's")
+     (ok (equal '(("cl-repo-lk-b" . "2.0"))
+                (closure-client-packages '("cl-repo-lk-own" "cl-repo-lk-b")))
+         "the project loads the client's 2.0")
+     ;; the next run, without the accept of this one
+     (setf *accepted-client-packages* '())
+     (ok (null (sync-error dir)) "the next sync passes by default")
+     (ok (equal '(("cl-repo-lk-b" . "2.0"))
+                (append (closure-packages '("cl-repo-lk-own" "cl-repo-lk-b"))
+                        (closure-client-packages '("cl-repo-lk-own" "cl-repo-lk-b"))))
+         "and loads 2.0, the client's release (installed from the lock)"))))
+
+(deftest issue-564-ci-accept-loads-the-clients-release-and-keeps-the-lock
+  (dolist (locked '(nil t))
+    (call-with-own-client-over-an-old-lock
+     (lambda (dir)
+       (let* ((path (merge-pathnames "cl-repo.lock" dir))
+              (before (uiop:read-file-string path))
+              (*client-tree-drift* :accept)
+              (*client-tree-accept-writes-lock* nil))
+         (ok (null (sync-error dir :locked locked)) "no error")
+         (ok (equal before (uiop:read-file-string path)) "cl-repo.lock is left as it was")
+         (ok (equal '(("cl-repo-lk-b" . "2.0"))
+                    (closure-client-packages '("cl-repo-lk-own" "cl-repo-lk-b")))
+             "the project loads the client's 2.0"))))))
+
+(deftest issue-564-without-the-clients-own-package-the-old-lock-stands
+  "A closure that does not load the running client's own package keeps the
+   locked lk-b 1.0: nothing of the client's is built against it."
+  (call-with-own-client-over-an-old-lock
+   (lambda (dir)
+     (write-asd dir '("cl-repo-lk-b"))
+     (let ((lock (merge-pathnames "cl-repo.lock" dir)))
+       (write-lockfile (list (lock-entry-for "cl-repo-lk-b" "1.0" "sha256:cl-repo-lk-b-1.0"
+                                             "https://fake.test"))
+                       lock (project-inputs dir)))
+     (ok (null (sync-error dir :locked t)) "no error")
+     (ok (equal '(("cl-repo-lk-b" . "1.0")) (closure-packages '("cl-repo-lk-b")))
+         "the project loads the locked 1.0"))))
 
 (deftest issue-182-a-client-package-the-registry-lacks-stays-in-the-client-tree
   "Moving a client-tree package over a replaced dependency into the install

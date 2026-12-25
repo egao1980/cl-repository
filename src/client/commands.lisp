@@ -19,7 +19,6 @@
   (:import-from :cl-oci/media-types #:+cl-system-name-anchor-v1+ #:+oci-image-manifest-v1+)
   (:import-from :cl-repository-client/installer #:install-system #:install-result-path #:systems-root
                 #:install-result-index-digest)
-  (:import-from :cl-repository-client/digest-cache #:record-installed-digest #:load-digest-cache)
   (:import-from :cl-oci/digest #:format-digest #:compute-digest)
   (:import-from :cl-repository-client/lockfile #:lockfile-entry #:read-lockfile #:write-lockfile
                 #:lockfile-entry-system #:lockfile-entry-version #:lockfile-entry-registry
@@ -106,11 +105,6 @@
                                                                         (or namespace *default-namespace*)
                                                                         sys-name)))))
                    (unless *dry-run*
-                     (when (install-result-index-digest result)
-                       ;; the table on disk, not only this process's: the save writes it all
-                       (load-digest-cache)
-                       (record-installed-digest (install-result-index-digest result)
-                                                (install-result-path result)))
                      (note-installed-system result)
                      (push sys-name installed))))))
            ;; an equal-depth tie between two packages is settled by a full scan

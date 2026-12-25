@@ -66,7 +66,8 @@
            #:drop-stale-provides-links
            #:parse-ocicl-layer-info
            #:split-package-directory
-           #:client-tree-package))
+           #:client-tree-package
+           #:install-result-present))
 (in-package :cl-repository-client/installer)
 
 (defvar *systems-root* nil
@@ -341,9 +342,11 @@
    FRESH is true when the install only added files to the store: its
    directory did not exist before and no provides link was removed. Then
    registering that directory brings the source registry up to date
-   (NOTE-INSTALLED-SYSTEM); otherwise the store is scanned again in full."
+   (NOTE-INSTALLED-SYSTEM); otherwise the store is scanned again in full.
+   PRESENT is true when the tree already was the image
+   (INSTALLED-IMAGE-RESULT): nothing in the store changed (#550)."
   path name version index-digest source-digest overlay-digest overlay-digests registry-url
-  fresh)
+  fresh present)
 
 (defun repository-basename (repository)
   "Last path segment of an OCI repository, e.g. \"cl-systems/alexandria\" -> \"alexandria\"."
@@ -398,6 +401,7 @@
                                  :overlay-digest (car (last overlay-digests))
                                  :overlay-digests overlay-digests
                                  :registry-url registry-url
+                                 :present t
                                  :fresh nil)))))))
 
 (defun install-system (registry-url repository reference &key (type :cl-repo))

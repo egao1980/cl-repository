@@ -28,8 +28,6 @@
   (:import-from :cl-oci/digest #:format-digest #:compute-digest)
   (:import-from :cl-oci-client/pull #:pull-manifest-raw)
   (:import-from :cl-repository-client/config-store #:stored-entry)
-  (:import-from :cl-repository-client/digest-cache
-                #:*installed-digests* #:load-digest-cache #:record-installed-digest)
   (:import-from :cl-repository-client/source-policy #:system-denied-p #:registry-allowed-p)
   (:import-from :cl-repository-client/quickload #:*registries* #:record-lockfile-entry)
   (:import-from :cl-repository-client/registry-entry #:registry-namespace)
@@ -78,7 +76,8 @@
            #:lockfile-tag-moved
            #:lockfile-tag-moved-system
            #:lockfile-tag-superseded
-           #:lockfile-tag-superseded-directory))
+           #:lockfile-tag-superseded-directory
+           #:*accepted-client-packages*))
 (in-package :cl-repository-client/sync-lock)
 
 ;;; cl-repo.lock as the record of a project's dependency closure: the
@@ -208,21 +207,16 @@
   (format nil "~a/~a" (registry-namespace entry) (oci-package-name package)))
 
 (defun cached-digest (package version)
-  "The index digest the install of PACKAGE VERSION came from: what its
-   directory records (.cl-repo-digest, #226), else what the digest cache
-   recorded for it. A tag pushed again leaves the cache with an old digest
-   for the same directory too, and the lock took that one (#263)."
-  (let* ((dir (system-install-path package version))
-         (path (namestring dir)))
-    (or (and (uiop:directory-exists-p dir) (installed-index-digest dir))
-        (loop for digest being the hash-keys of *installed-digests* using (hash-value where)
-              when (equal where path)
-                return digest))))
+  "The index digest the install of PACKAGE VERSION came from, as its
+   directory records it (.cl-repo-digest, #226), or NIL. A directory without
+   one (a client before 0.27.56 installed it) gets the registry's answer."
+  (let ((dir (system-install-path package version)))
+    (and (uiop:directory-exists-p dir) (installed-index-digest dir))))
 
 (defun local-digest (package version)
   "(values digest registry-url) of PACKAGE VERSION from what is on disk: the
-   digest cache (what was installed), else the config store (the tag when
-   resolution read it). NIL when neither has it.
+   install directory's record (CACHED-DIGEST), else the config store (the tag
+   when resolution read it). NIL when neither has it.
    The config store is not asked for a mutable tag (latest): what it holds
    for one is what the tag named when it was read, a system-name anchor for
    cl+ssl, whose digest a locked install cannot use (#216). REMOTE-DIGEST
@@ -327,7 +321,6 @@
    (CLOSURE-CLIENT-PACKAGES), marked :CLIENT-TREE (#172). Digests come from
    INSTALLS and PREVIOUS before anything is asked of a registry (LOCK-ENTRY,
    CLIENT-TREE-LOCK-ENTRIES)."
-  (load-digest-cache)
   (let* ((installed (loop for (package . version) in (closure-packages names)
                           collect (lock-entry package version :installs installs
                                                               :previous previous)))
@@ -573,9 +566,6 @@
         (let ((result (let ((*replace-install* t))
                         (install-system url repository reference :type type)))
               (now (installed-index-digest dir)))
-          (when (install-result-index-digest result)
-            (record-installed-digest (install-result-index-digest result)
-                                     (install-result-path result)))
           (record-lockfile-entry result)
           (cond ((not (uiop:pathname-equal (install-result-path result) dir))
                  ;; the tag names another package's image (cffi:0.24.1
@@ -685,7 +675,6 @@
    record no digest, and mutable tags (latest) without a lock pin are left
    alone. CHECKED, an EQUAL hash table, holds the trees already compared;
    each is compared once. → the packages whose trees were replaced."
-  (load-digest-cache)
   (let ((locked '()) (asked '()))
     (loop for (package . version) in (closure-packages names)
           for version-string = (princ-to-string version)
@@ -900,9 +889,6 @@
                           (let ((result (install-system url repo
                                                         (entry-reference entry registry repo version)
                                                         :type type)))
-                            (when (install-result-index-digest result)
-                              (record-installed-digest (install-result-index-digest result)
-                                                       (install-result-path result)))
                             result)
                         (registry-transport-error (e)
                           (error 'lockfile-entry-unavailable
@@ -1031,13 +1017,54 @@
                (find (car pair) entries :key #'lockfile-entry-system :test #'string=))
              (closure-client-packages names)))
 
+(defun client-tree-version (package)
+  "The version of PACKAGE's newest release in the client's own tree, or NIL."
+  (let ((root (client-tree-root)))
+    (when root
+      (cdr (gethash package (cl-repository-client/client-tree:newest-release-directories root))))))
+
+(defun closure-loads-running-client-p (names)
+  "True when the closure NAMES loads a system from the running client's own
+   package (CLIENT-OWN-FILE-P): cl-stack's pins-test depends on cl-oci-client."
+  (some (lambda (name)
+          (and (not (implementation-system-p name))
+               (client-own-file-p (registry-search name))))
+        names))
+
+(defun own-client-drift (names entries)
+  "(package locked-version client-version) for each package the closure NAMES
+   loads from the install tree, at a version ENTRIES lock, while the closure
+   also loads the running client's own package and the client's tree holds
+   another release of that package (#564). The client's own code was built
+   against the client's release: a locked encoding-protocol 0.12.0 beside
+   cl-oci-client 0.35.0 (built on 0.19.0) fails to compile."
+  (when (closure-loads-running-client-p names)
+    (let ((result '()))
+      (dolist (name names)
+        (unless (implementation-system-p name)
+          (let ((package (installed-package (registry-search name))))
+            (when (and package (not (assoc package result :test #'string=)))
+              (let ((entry (find package entries :key #'lockfile-entry-system :test #'string=))
+                    (client (client-tree-version package)))
+                (when (and entry client
+                           (not (same-version-p client (lockfile-entry-version entry))))
+                  (push (list package (princ-to-string (lockfile-entry-version entry)) client)
+                        result)))))))
+      (sort result #'string< :key #'car))))
+
 (defun client-tree-drift (names entries)
   "(package locked-version client-version) for each package the closure
-   NAMES loads from the client's tree that ENTRIES lock at another version."
-  (loop for (package . version) in (closure-client-packages names)
-        for entry = (find package entries :key #'lockfile-entry-system :test #'string=)
-        when (and entry (not (same-version-p version (lockfile-entry-version entry))))
-          collect (list package (princ-to-string (lockfile-entry-version entry)) version)))
+   NAMES loads from the client's tree that ENTRIES lock at another version,
+   and each one OWN-CLIENT-DRIFT finds: a locked release that would load
+   beside the running client's own package, which needs the client's one."
+  (let ((drift (loop for (package . version) in (closure-client-packages names)
+                     for entry = (find package entries :key #'lockfile-entry-system :test #'string=)
+                     when (and entry (not (same-version-p version (lockfile-entry-version entry))))
+                       collect (list package (princ-to-string (lockfile-entry-version entry)) version))))
+    (dolist (more (own-client-drift names entries))
+      (unless (assoc (first more) drift :test #'string=)
+        (push more drift)))
+    (sort drift #'string< :key #'car)))
 
 (define-condition client-tree-version-mismatch (error)
   ((system :initarg :system :reader client-tree-version-mismatch-system)
@@ -1088,16 +1115,30 @@
   (let ((restart (find-restart 'use-client-version condition)))
     (when restart (invoke-restart restart))))
 
+(defvar *accepted-client-packages* '()
+  "Alist package → version of the client releases USE-CLIENT-VERSION took in
+   this process (#564). The project registry prefers them and locks them at
+   that version (REGISTER-PROJECT), whatever cl-repo.lock says: with
+   *CLIENT-TREE-ACCEPT-WRITES-LOCK* NIL (CI) the file keeps the old version.")
+
+(defun accept-client-package (package version)
+  "Record that this process takes the client's PACKAGE VERSION
+   (*ACCEPTED-CLIENT-PACKAGES*)."
+  (setf *accepted-client-packages*
+        (acons package version (remove package *accepted-client-packages*
+                                       :key #'car :test #'string=))))
+
 (defun settle-client-tree-drift (names entries)
   "Signal CLIENT-TREE-VERSION-MISMATCH for each CLIENT-TREE-DRIFT of the
    closure NAMES against ENTRIES (lock entries), with the restarts
    INSTALL-LOCKED-VERSION (install the entry: the install tree is searched
    first) and USE-CLIENT-VERSION (replace the entry with the client's
-   version). *CLIENT-TREE-DRIFT* picks one when no handler does.
-   → (values entries installed accepted): ENTRIES with the accepted ones
-   replaced; INSTALLED true when something was installed (register the
-   project again); ACCEPTED true when an entry changed (write the lock,
-   unless *CLIENT-TREE-ACCEPT-WRITES-LOCK* is NIL)."
+   version, ACCEPT-CLIENT-PACKAGE). *CLIENT-TREE-DRIFT* picks one when no
+   handler does.
+   → (values entries reregister accepted): ENTRIES with the accepted ones
+   replaced; REREGISTER true when something was installed or accepted
+   (register the project again); ACCEPTED true when an entry changed (write
+   the lock, unless *CLIENT-TREE-ACCEPT-WRITES-LOCK* is NIL)."
   (let ((installed nil) (accepted nil))
     (dolist (drift (client-tree-drift names entries))
       (destructuring-bind (package locked client) drift
@@ -1128,7 +1169,10 @@
               (setf entries (substitute (first (client-tree-lock-entries
                                                 (list (cons package client))))
                                         entry entries)
-                    accepted t))))))
+                    accepted t
+                    ;; the registry takes the client's release from now on
+                    installed t)
+              (accept-client-package package client))))))
     (values entries installed accepted)))
 
 ;;; A client-tree package over a replaced dependency (#182). The client

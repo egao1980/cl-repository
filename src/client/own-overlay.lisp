@@ -54,8 +54,9 @@
   (let ((file (probe-file asd-file)))
     (and file
          (not (uiop:directory-pathname-p file))
-         ;; latin-1 never fails to decode, and the needles are ASCII
-         (let ((text (uiop:read-file-string file :external-format :latin-1)))
+         ;; ISO-8859-1 never fails to decode, and the needles are ASCII.
+         ;; Every Lisp knows this name; ABCL has no :latin-1 (#571).
+         (let ((text (uiop:read-file-string file :external-format :iso-8859-1)))
            (and (some (lambda (needle) (search needle text :test #'char-equal))
                       +native-needles+)
                 t)))))

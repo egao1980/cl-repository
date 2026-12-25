@@ -29,10 +29,18 @@ Windows.
     `<cache>/common-lisp/cl-repo/*/<release path>`) drops a release's images
     with its fasls. No change to install.sh's pruning.
 - Stamp: `<image>.stamp`, one line: client directory, lisp key, `uname -s`,
-  `uname -r`, `uname -m`, image size in bytes (lisp-mcp.sh's `stamp_key`).
+  `uname -r`, `uname -m`, the client's tree (`CL_REPOSITORY_DEST`, physical),
+  a checksum of its package directory names, image size in bytes (lisp-mcp.sh's
+  `stamp_key`). A package removed with its native library changes it: the
+  image is probed and rebuilt when it does not start (#567).
+- Build record: `<image>.build`, one line: client directory, lisp key, the
+  client's tree. Another value, or a client source (`src/`, `roswell/`,
+  top-level `*.asd`) newer than the image, rebuilds it (#567).
 - Build lock: directory `<image>.lock`; stale after 30 min. Built into a
   temporary file beside the image and renamed onto it.
-- Failed build: `<image>.failed` holds the stamp key of the attempt.
+- Failed build: `<image>.failed` holds the key of the attempt (client, lisp
+  key, OS, client's tree). It holds for an hour or until a client source is
+  newer than it; deleting it retries at once (#567).
 
 ## roswell/cl-repo (the launcher)
 
@@ -51,7 +59,10 @@ In image mode:
    it now probes fine), probe again.
 3. Run: `<image> [--dynamic-space-size <heap>] --end-runtime-options "$@"`.
    `<heap>` as today (`CL_REPO_DYNAMIC_SPACE_MB`, default 4096, empty or 0:
-   no option). `cl-repo test` keeps its completion marker exactly as now
+   no option). In image mode no option means the heap the image was built
+   with (`:save-runtime-options` keeps the build's size; the build passes
+   `dynamic-space-size=<heap>` to ros from the same setting), not Roswell's
+   or SBCL's default (#566). `cl-repo test` keeps its completion marker exactly as now
    (`CL_REPO_TEST_MARKER`, the "started" check, the exit code passed
    through); other commands `exec` the image.
 4. Build failed (non-zero exit, or no executable written): stderr gets
@@ -78,8 +89,13 @@ first runs: one builds, the others wait on the lock, then use its image.
      the launcher's `-e` form) before anything else;
   2. drops the first `--end-runtime-options` from `sb-ext:*posix-argv*`
      (checked: SBCL 2.6.11 consumes `--dynamic-space-size N` and leaves
-     `--end-runtime-options` and everything after it in `*posix-argv*`; a
-     later `--dynamic-space-size` or `--noinform` stays the command's);
+     `--end-runtime-options` and everything after it in `*posix-argv*`).
+     With `:accept-runtime-options` the runtime scans all of argv up to a
+     literal `--`, and `--end-runtime-options` does not stop it: a later
+     `--dynamic-space-size`, `--control-stack-size`, `--tls-limit` or
+     `--[no-]merge-core-pages` would be taken by the runtime. So the
+     launcher runs the script for a command line with one of them before any
+     `--` (#566); `--noinform` and other words stay the command's;
   3. reruns the per-process setup the script does before loading: source
      registry over the client and dest trees from the current environment
      (`CL_REPOSITORY_DEST`, `CL_REPOSITORY_CLIENT_DIR`), the newest-release

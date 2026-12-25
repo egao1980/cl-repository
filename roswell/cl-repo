@@ -15,9 +15,15 @@
 # lock, into a temporary file renamed onto it). A stamp beside it records
 # what it last started under (client, Lisp, OS, arch, size); when that
 # changes, `<image> --end-runtime-options --version` probes it once and an
-# image that does not start is rebuilt once. A failed build warns, records
-# its key in <image>.failed and runs the script, also in later runs while
-# that key matches. CL_REPO_IMAGE=0 runs the script. Lisps other than SBCL
+# image that does not start is rebuilt once. The stamp names the client's
+# tree (CL_REPOSITORY_DEST) and a checksum of its package names, so a
+# package removed with its native library probes the image (#567).
+# <image>.build records the client, Lisp and tree it was built for: another
+# tree, or a client source (src/, roswell/, *.asd) newer than the image,
+# rebuilds it. A failed build warns, records its key in <image>.failed and
+# runs the script, also in later runs while that key matches, for an hour,
+# or until a client source changes; delete <image>.failed to retry at once.
+# CL_REPO_IMAGE=0 runs the script. Lisps other than SBCL
 # run the script. Same stamp, probe and lock as lisp-workspace's
 # scripts/lisp-mcp.sh. The install check (install.sh) builds the image.
 #
@@ -38,8 +44,9 @@
 # sbcl-dynamic-space-mb (4096). macOS SBCL defaults to 1 GB, and a cold
 # compile of a large suite exhausts it (#175). `cl-repo test` starts its test
 # image with this image's size, so both get it. CL_REPO_DYNAMIC_SPACE_MB
-# overrides the size; empty or 0 leaves it to Roswell and SBCL. Lisps other
-# than SBCL ignore it.
+# overrides the size; empty or 0 leaves it to Roswell and SBCL, and in image
+# mode to the size the image was built with (saved runtime options, #566).
+# Lisps other than SBCL ignore it.
 here="$(cd "$(dirname "$0")" && pwd)"
 heap="${CL_REPO_DYNAMIC_SPACE_MB-4096}"
 case "$heap" in
@@ -103,10 +110,29 @@ ros_lisp() {  # sets impl and ver from Roswell's config (no Lisp starts)
   :
 }
 
-fail_key() { printf '%s %s %s\n' "$client" "$lisp_key" "$os"; }
+fail_key() { printf '%s %s %s %s\n' "$client" "$lisp_key" "$os" "$dest"; }
+
+build_key() { printf '%s %s %s\n' "$client" "$lisp_key" "$dest"; }
+
+dest_names() {  # checksum of the package directories in the client's tree
+  # shellcheck disable=SC2012 # the names only, for a checksum
+  if [ -d "$dest" ]; then ls "$dest" 2>/dev/null | cksum | awk '{ print $1 }'; else echo none; fi
+}
 
 stamp_key() {  # what $image was built and last started under
-  printf '%s %s %s %s\n' "$client" "$lisp_key" "$os" "$(( $(wc -c <"$image") ))"
+  printf '%s %s %s %s %s %s\n' "$client" "$lisp_key" "$os" "$dest" "$(dest_names)" "$(( $(wc -c <"$image") ))"
+}
+
+sources_newer() {  # sources_newer FILE: a client source file is newer than FILE
+  [ -n "$(find "/$client/src" "/$client/roswell" "/$client"/*.asd -newer "$1" \
+             \( -name '*.lisp' -o -name '*.asd' -o -name '*.ros' \) 2>/dev/null | head -n 1)" ]
+}
+
+stale_build() {  # $image was built for another client tree, or the client's sources changed since
+  [ -f "$built" ] || return 0
+  IFS= read -r _line <"$built" || return 0
+  [ "$_line" = "$(build_key)" ] || return 0
+  sources_newer "$image"
 }
 
 stamp_ok() {
@@ -133,7 +159,7 @@ probe() {  # does $image start? --version, stdin closed, 20 s
 
 unlock() { rm -f "$tmp"; rmdir "$lock" 2>/dev/null || true; }
 
-build() {  # build [rebuild]: $image once, under the lock, into a temporary file, then renamed
+build() {  # build [rebuild|stale]: $image once, under the lock, into a temporary file, then renamed
   mkdir -p "$dir" 2>/dev/null || return 1
   until mkdir "$lock" 2>/dev/null; do
     # no lock there: the directory is not writable, waiting would never end
@@ -148,13 +174,14 @@ build() {  # build [rebuild]: $image once, under the lock, into a temporary file
   trap 'unlock; exit 143' TERM
   trap 'unlock; exit 129' HUP
   _status=0
-  # rebuild (the image did not start): unless another start rebuilt it meanwhile
-  if [ ! -x "$image" ] || { [ "${1:-}" = rebuild ] && ! probe; }; then
+  # rebuild (the image did not start), stale (STALE_BUILD): unless another
+  # start rebuilt it meanwhile
+  if [ ! -x "$image" ] || { [ "${1:-}" = rebuild ] && ! probe; } || { [ "${1:-}" = stale ] && stale_build; }; then
     _save="$tmp"
     if command -v cygpath >/dev/null 2>&1; then _save="$(cygpath -m "$tmp")"; fi
     if CL_REPO_SAVE_IMAGE="$_save" ros ${heap:+"dynamic-space-size=$heap"} +Q -e "$ports" -- "$build_script" \
          </dev/null >"$log" 2>&1 && [ -x "$tmp" ] && [ -s "$tmp" ]; then
-      mv -f "$tmp" "$image" || _status=$?
+      if mv -f "$tmp" "$image"; then build_key >"$built" 2>/dev/null || true; else _status=$?; fi
     else
       _status=1
     fi
@@ -166,13 +193,24 @@ build() {  # build [rebuild]: $image once, under the lock, into a temporary file
 }
 
 ensure_image() {  # 0: $image starts (or did not answer in time); 1: an earlier build failed; 2: this one did
+  # a failed build is retried for another key, after an hour, or once the
+  # client's sources changed; deleting $failed retries at once
   if [ -f "$failed" ]; then
     IFS= read -r _line <"$failed" || _line=""
-    [ "$_line" = "$(fail_key)" ] && return 1
+    if [ "$_line" = "$(fail_key)" ] && [ -z "$(find "$failed" -mmin +60 2>/dev/null)" ] \
+         && ! sources_newer "$failed"; then
+      return 1
+    fi
   fi
   if [ ! -x "$image" ]; then
     echo "cl-repo: building the saved image $image (once per client and Lisp)" >&2
     build || return 2
+  elif stale_build; then
+    echo "cl-repo: rebuilding the saved image $image (the client's sources or CL_REPOSITORY_DEST changed)" >&2
+    build stale || return 2
+    probe || return 2
+    write_stamp
+    return 0
   fi
   stamp_ok && return 0
   _status=0
@@ -197,10 +235,18 @@ image_mode() {  # sets client, lisp_key, os and the image paths; 1: run the scri
   client="${client%/}"
   [ -n "$client" ] || return 1
   os="$(uname -srm)"
+  # the client's tree the image loaded its dependencies from: as cl-repo.ros's
+  # default-dest, the parent of an installed client (cl-oci-<version>/)
+  dest="${CL_REPOSITORY_DEST:-}"
+  if [ -z "$dest" ]; then
+    case "${client##*/}" in cl-oci-*) dest="$(dirname "/$client")" ;; *) dest=- ;; esac
+  fi
+  if [ "$dest" != - ] && _d="$(cd "$dest" 2>/dev/null && pwd -P)"; then dest="$_d"; fi
   dir="${CL_REPO_IMAGE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/common-lisp/cl-repo/images}/$client/$lisp_key"
   image="$dir/cl-repo"
   case "$os" in MINGW*|MSYS*|CYGWIN*) image="$image.exe" ;; esac
   stamp="$image.stamp" lock="$image.lock" failed="$image.failed" log="$image.log" tmp="$image.tmp.$$"
+  built="$image.build"
   # the client's own script; a client directory without one (setup-client's
   # CL_REPOSITORY_CLIENT_DIR) is built by the script beside this launcher
   build_script="/$client/roswell/cl-repo.ros"

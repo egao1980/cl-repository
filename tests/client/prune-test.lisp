@@ -8,9 +8,7 @@
                 #:prune-plan-links #:prune-plan-fasls #:prune-plan-kept
                 #:pruned-version-system #:pruned-version-version #:pruned-version-bytes
                 #:prune-plan-replaced
-                #:apply-prune-plan #:cmd-prune #:*fasl-root*)
-  (:import-from :cl-repository-client/digest-cache
-                #:*installed-digests* #:load-digest-cache #:save-digest-cache))
+                #:apply-prune-plan #:cmd-prune #:*fasl-root*))
 (in-package :cl-repository-client/tests/prune-test)
 
 ;;; cl-repository#245: cl-repo prune removes superseded versions from the
@@ -51,7 +49,6 @@
   `(with-fixture (,root scratch-store)
      (let ((cl-repository-client/installer::*systems-root* ,root)
            (*fasl-root* (merge-pathnames "fasl/" ,root))
-           (*installed-digests* (make-hash-table :test 'equal))
            (*installs* 0))
        ,@body)))
 
@@ -145,13 +142,14 @@
       (ok (null (probe-file (merge-pathnames "pkg-old-ext/" root))))
       (ok (probe-file (merge-pathnames "pkg-ext/" root)) "still provided by 0.2.0"))))
 
-(deftest fasls-and-digest-entries-of-gone-versions-go
+(deftest fasls-of-gone-versions-go
   (with-store (root)
     (with-asdf-state ()
       (let* ((old (%install root "foo" "0.1.0"))
              (new (%install root "foo" "0.2.0"))
              (impl (merge-pathnames (format nil "fasl/~a/" (cl-repository-client/asdf-integration:fasl-key)) root))
              (other (merge-pathnames "fasl/other-lisp/" root)))
+        (declare (ignore new))
         (asdf:initialize-output-translations
          `(:output-translations (t (,impl :**/ :*.*.*)) :ignore-inherited-configuration))
         (let* ((true-old (uiop:truename* old))
@@ -160,18 +158,11 @@
                (other-fasl (merge-pathnames below other)))
           (ensure-directories-exist fasl)
           (ensure-directories-exist other-fasl)
-          (setf (gethash "sha256:old" *installed-digests*) (namestring old)
-                (gethash "sha256:new" *installed-digests*) (namestring new))
-          (save-digest-cache)
           (let ((plan (prune-plan :root root :client nil)))
             (ok (= 2 (length (prune-plan-fasls plan))) "every implementation's")
             (apply-prune-plan plan :root root)
             (ok (not (uiop:directory-exists-p fasl)))
-            (ok (not (uiop:directory-exists-p other-fasl)))
-            (clrhash *installed-digests*)
-            (load-digest-cache)
-            (ok (null (gethash "sha256:old" *installed-digests*)))
-            (ok (gethash "sha256:new" *installed-digests*))))))))
+            (ok (not (uiop:directory-exists-p other-fasl)))))))))
 
 ;;; #283: trees a repair swapped out wait in replaced/ for prune
 
