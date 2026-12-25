@@ -2,7 +2,9 @@
   (:use :cl :rove)
   (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-oci-client/http #:http-exchange #:*transport-retry* #:transport-failure-p
-                #:host-state #:url-host #:*unreachable-seconds* #:*connect-timeout*)
+                #:host-state #:*unreachable-seconds* #:*connect-timeout*)
+  (:import-from :cl-oci-client/url #:url-origin #:url-authority
+                #:repository-namespace #:repository-leaf)
   (:import-from :cl-oci-client/auth #:obtain-token)
   (:import-from :cl-oci-client/registry #:make-registry #:registry-request)
   (:import-from :cl-oci-client/conditions
@@ -201,11 +203,35 @@
              'registry-transport-error))
        (ok (eq :reachable (host-state "https://r.test/")))))))
 
-(deftest url-host-is-scheme-and-authority
-  (ok (equal "https://ghcr.io" (url-host "https://ghcr.io/v2/ns/x/tags/list")))
-  (ok (equal "http://127.0.0.1:9" (url-host "http://127.0.0.1:9/v2/")))
-  (ok (equal "https://ghcr.io" (url-host "HTTPS://GHCR.IO?x=1")))
-  (ok (equal "https://ghcr.io" (url-host "https://ghcr.io"))))
+(deftest url-origin-is-scheme-and-authority
+  (ok (equal "https://ghcr.io" (url-origin "https://ghcr.io/v2/ns/x/tags/list")))
+  (ok (equal "http://127.0.0.1:9" (url-origin "http://127.0.0.1:9/v2/")))
+  (ok (equal "https://ghcr.io" (url-origin "HTTPS://GHCR.IO?x=1")))
+  (ok (equal "https://ghcr.io" (url-origin "https://ghcr.io"))))
+
+(deftest-parametrize issue-545-url-authority-and-origin
+    ((url authority origin)
+     ("https://ghcr.io" "ghcr.io" "https://ghcr.io")
+     ("ghcr.io" "ghcr.io" "ghcr.io")
+     ("ghcr.io/v2/x" "ghcr.io" "ghcr.io")
+     ("localhost:5050" "localhost:5050" "localhost:5050")
+     ("http://localhost:5050/v2/" "localhost:5050" "http://localhost:5050")
+     ("https://ghcr.io:443/v2" "ghcr.io" "https://ghcr.io")
+     ("https://reg.example:8443" "reg.example:8443" "https://reg.example:8443")
+     ("http://[::1]:5000/v2/" "[::1]:5000" "http://[::1]:5000")
+     ("https://user:pw@Reg.Example/x" "reg.example" "https://reg.example")
+     ("https://h.io?q=1" "h.io" "https://h.io")
+     ("https://h.io#f" "h.io" "https://h.io")
+     ("HTTPS://GHCR.IO/V2/" "ghcr.io" "https://ghcr.io")
+     ("https://ghcr.io/" "ghcr.io" "https://ghcr.io"))
+  (ok (equal authority (url-authority url)) (format nil "authority of ~s" url))
+  (ok (equal origin (url-origin url)) (format nil "origin of ~s" url)))
+
+(deftest issue-545-repository-namespace-and-leaf
+  (ok (equal "egao1980/cl-systems" (repository-namespace "egao1980/cl-systems/alexandria")))
+  (ok (equal "alexandria" (repository-leaf "egao1980/cl-systems/alexandria")))
+  (ok (equal "" (repository-namespace "alexandria")))
+  (ok (equal "alexandria" (repository-leaf "alexandria"))))
 
 (deftest connecting-is-bounded-by-the-connect-timeout
   "#179: a black-holed host fails after *CONNECT-TIMEOUT*, not after the

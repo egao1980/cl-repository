@@ -14,6 +14,7 @@
 (defpackage :cl-oci-client/http
   (:use :cl)
   (:import-from :cl-oci-client/env #:env-integer)
+  (:import-from :cl-oci-client/url #:url-origin)
   (:import-from :http-protocol
                 #:*http-backend*
                 #:make-http-client
@@ -50,7 +51,6 @@
            #:*host-outcomes*
            #:host-state
            #:forget-host-outcomes
-           #:url-host
            #:http-exchange-batch
            #:batch-concurrency
            #:async-backend-incomplete
@@ -280,24 +280,15 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
    (REGISTRY-UNREACHABLE, not sent), unless it answers meanwhile. After that
    its next request gets one attempt again.")
 
-(defun url-host (url)
-  "scheme://authority of URL, downcased: the requests of one registry share
-   their host's state."
-  (let* ((scheme-end (search "://" url))
-         (start (if scheme-end (+ scheme-end 3) 0))
-         (end (or (position-if (lambda (ch) (find ch "/?#")) url :start start)
-                  (length url))))
-    (string-downcase (subseq url 0 end))))
-
 (defun %host-outcome (url)
   (with-lock-held (*host-outcomes-lock*)
-    (gethash (url-host url) *host-outcomes*)))
+    (gethash (url-origin url) *host-outcomes*)))
 
 (defun %set-host-outcome (url outcome)
   (with-lock-held (*host-outcomes-lock*)
     (if outcome
-        (setf (gethash (url-host url) *host-outcomes*) outcome)
-        (remhash (url-host url) *host-outcomes*))))
+        (setf (gethash (url-origin url) *host-outcomes*) outcome)
+        (remhash (url-origin url) *host-outcomes*))))
 
 (defun host-state (url)
   "(values state cause) for the host of URL: :REACHABLE when its last request
@@ -366,7 +357,7 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
    Other errors are not caught: they keep their restarts."
   (multiple-value-bind (state cause) (host-state url)
     (when (eq state :unreachable)
-      (error 'registry-unreachable :method method :url url :host (url-host url)
+      (error 'registry-unreachable :method method :url url :host (url-origin url)
                                    :cause cause :attempts 0 :sent nil))
     (loop for attempt from 1
           do (handler-case (return (prog1 (funcall thunk) (note-host-answered url)))
@@ -379,7 +370,7 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
                        (error 'registry-transport-error
                               :method method :url url :cause e :attempts attempt)
                        (error 'registry-unreachable
-                              :method method :url url :host (url-host url)
+                              :method method :url url :host (url-origin url)
                               :cause e :attempts attempt)))
                  (sleep (retry-delay-seconds retry attempt)))))))
 
@@ -535,7 +526,7 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
                            (if (eq state :unreachable)
                                (finish i (make-condition 'registry-unreachable
                                                          :method method :url url
-                                                         :host (url-host url) :cause cause
+                                                         :host (url-origin url) :cause cause
                                                          :attempts 0 :sent nil))
                                (handler-case
                                    (progn
