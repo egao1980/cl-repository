@@ -57,7 +57,8 @@
            #:make-resolution-cache
            #:call-with-resolution-cache
            #:report-lookup-failure-p
-           #:build-image-plan))
+           #:build-image-plan
+           #:prefetch-resolution))
 (in-package :cl-repository-client/constraint-builder)
 
 (define-condition dependency-resolution-error (error)
@@ -1306,6 +1307,24 @@
                   do (error 'dependency-resolution-error
                             :message (format nil "No permitted OCI registry for ~a" name))
                 collect (list name tag allowed)))))))
+
+(defun prefetch-resolution (requests registries &key force)
+  "Read into the resolution cache what resolving REQUESTS ((name . minimum)
+   ...) reads from REGISTRIES, for all of them together: the tag lists and
+   the configs of every package they reach, level by level, each level one
+   batch (EXPAND-UNIVERSE). Resolved one after another, each root pays the
+   round trips of its own levels: the 13 roots of one walk took 44 s of a
+   121 s install (#579). Answers nothing: a lookup that fails is left to
+   the resolution, which reports it. Does nothing without a resolution
+   cache in effect."
+  (when (and *resolution-cache* requests)
+    (ignore-errors
+      (ensure-http-backend)
+      (expand-universe (make-hash-table :test 'equal)
+                       (loop for (name . minimum) in requests
+                             collect (cons (asdf-primary-system-name name) minimum))
+                       registries (scan-installed-systems) force))
+    nil))
 
 (defun build-install-plan (root-name root-version registries &key force)
   "Build a complete install plan for ROOT-NAME.

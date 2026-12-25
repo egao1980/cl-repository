@@ -3,7 +3,7 @@
   (:import-from :cl-oci/runtime #:*quiet* #:msg)
   (:import-from :cl-oci/digest #:compute-file-digest #:format-digest)
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:with-data-syntax
-                #:read-sexp-file #:remove-stale-temp-files)
+                #:read-sexp-file #:temp-file-name-p)
   (:export #:record-file-manifest
            #:load-manifest
            #:verify-installed-system
@@ -30,22 +30,39 @@
   "Compute SHA-256 digest of a file (streaming). Returns formatted digest string."
   (format-digest (compute-file-digest path)))
 
-(defun collect-files (directory)
+(defun directory-entries (dir)
+  "→ (values files subdirectories) of DIR, pathnames. Listing a directory
+   costs by the entry (on Windows about 0.25 ms each, #579), so where one
+   listing tells files from directories it is the only one."
+  (let ((entries (directory (merge-pathnames uiop:*wild-file-for-directory* dir))))
+    #+sbcl
+    (values (remove-if #'uiop:directory-pathname-p entries)
+            (remove-if-not #'uiop:directory-pathname-p entries))
+    #-sbcl
+    (values (remove-if #'uiop:directory-pathname-p entries)
+            (uiop:subdirectories dir))))
+
+(defun collect-files (directory &key remove-stale-temps)
   "Recursively collect all regular files under DIRECTORY.
    Returns list of relative pathname strings, sorted alphabetically.
    Excludes the manifest file itself and the installed-digest record
-   (.cl-repo-digest, #226): both are the client's, not the system's."
+   (.cl-repo-digest, #226): both are the client's, not the system's.
+   With REMOVE-STALE-TEMPS, a temp file TEMP-FILE-NAME-P recognises is
+   deleted on the way and not collected."
   (let ((root (uiop:ensure-directory-pathname (truename directory)))
         (files nil))
     (labels ((walk (dir)
-               (dolist (entry (directory (merge-pathnames uiop:*wild-file-for-directory* dir)))
-                 (unless (uiop:directory-pathname-p entry)
+               (multiple-value-bind (entries subdirectories) (directory-entries dir)
+                 (dolist (entry entries)
                    (let ((rel (enough-namestring entry root)))
-                     (unless (member rel (list *manifest-filename* ".cl-repo-digest")
-                                     :test #'string=)
-                       (push rel files)))))
-               (dolist (subdir (uiop:subdirectories dir))
-                 (walk subdir))))
+                     (unless (or (member rel (list *manifest-filename* ".cl-repo-digest")
+                                         :test #'string=)
+                                 (and remove-stale-temps
+                                      (temp-file-name-p (file-namestring entry))
+                                      (ignore-errors (delete-file entry))))
+                       (push rel files))))
+                 (dolist (subdir subdirectories)
+                   (walk subdir)))))
       (walk root))
     (sort files #'string<)))
 
@@ -72,24 +89,29 @@
        (remove name files :test #'string=))
       (t files))))
 
-(defun record-file-manifest (install-dir)
+(defun record-file-manifest (install-dir &key known-digest)
   "Record SHA-256 digests of all files in INSTALL-DIR to a manifest file.
    Called after system extraction is complete. Temp files a failed or older
-   client left behind (LICENSE.tmp-N, cl-repository#102) are deleted first:
-   they are not part of the system and must not be recorded as if they were."
-  (remove-stale-temp-files install-dir)
+   client left behind (LICENSE.tmp-N, cl-repository#102) are deleted on the
+   same walk: they are not part of the system and must not be recorded as if
+   they were.
+   KNOWN-DIGEST: a function of a file's pathname that returns its digest
+   (\"sha256:...\") when the caller knows it, having just written the file,
+   else NIL; only the other files are read (#579)."
   (let* ((dir (uiop:ensure-directory-pathname install-dir))
          (manifest-path (merge-pathnames *manifest-filename* dir))
-         (files (index-installed-asds dir (collect-files dir)))
+         (files (index-installed-asds dir (collect-files dir :remove-stale-temps t)))
          (entries (mapcar (lambda (rel)
-                            (cons rel (hash-file (merge-pathnames rel dir))))
+                            (let ((path (merge-pathnames rel dir)))
+                              (cons rel (or (and known-digest (funcall known-digest path))
+                                            (hash-file path)))))
                           files)))
     (with-atomic-output-file (s manifest-path)
       (format s ";;; cl-repo file manifest -- auto-generated, do not edit~%")
       (with-data-syntax
-          (prin1 `((:manifest-version . 1)
-                   (:files . ,entries))
-                 s))
+        (prin1 `((:manifest-version . 1)
+                 (:files . ,entries))
+               s))
       (terpri s))
     (msg "~&  Recorded file manifest (~d files)~%" (length entries))
     entries))

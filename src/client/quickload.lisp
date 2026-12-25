@@ -25,13 +25,15 @@
                 #:install-result-overlay-digest #:install-result-overlay-digests
                 #:install-result-registry-url
                 #:systems-root #:system-install-path #:installed-package
-                #:client-tree-package #:provides-link-target #:install-truename)
+                #:client-tree-package #:provides-link-target #:install-truename
+                #:call-with-layer-queue #:install-layer-jobs)
   (:import-from :cl-repository-client/constraint-builder
                 #:build-install-plan #:find-missing-deps #:dependency-resolution-error
                 #:list-tags/retry #:system-lookup-error #:report-lookup-failure-p
                 #:fetch-available-versions #:fetch-versions-batch #:with-resolution-cache
                 #:*resolution-cache* #:make-resolution-cache #:choosable-tags
-                #:fetch-configs-batch #:own-image-p #:build-image-plan)
+                #:fetch-configs-batch #:own-image-p #:build-image-plan
+                #:prefetch-resolution)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version #:version<)
   (:import-from :cl-repository-client/dep-satisfy
                 #:asdf-dep-spec #:system-direct-dep-specs #:system-satisfied-p #:note-minimum
@@ -251,6 +253,23 @@
     (registry-transport-error (e) (error e))
     (error () nil)))
 
+(defun minimum-of (system minimum)
+  "The lowest acceptable version of the requested SYSTEM under MINIMUM:
+   MINIMUM itself when it is a version, for every requested system, or
+   SYSTEM's in an alist ((system . version) ...)."
+  (if (listp minimum)
+      (cdr (assoc system minimum :test #'string-equal))
+      minimum))
+
+(defun requested-minimum (package systems minimum)
+  "The highest MINIMUM-OF the requested SYSTEMS that PACKAGE holds, or NIL."
+  (let ((highest nil))
+    (dolist (system systems highest)
+      (when (string= package (asdf-primary-system-name system))
+        (let ((asked (minimum-of system minimum)))
+          (when (and asked (or (null highest) (version< highest asked)))
+            (setf highest asked)))))))
+
 (defun ensure-system-installed (name &key version minimum)
   "Install NAME from configured registries. Returns INSTALL-RESULT, or NIL
    when every registry answers that it has no NAME. A registry whose lookup
@@ -281,6 +300,20 @@
         (continue ()
           :report (lambda (s) (format s "Treat ~a as not in any registry" name))
           nil)))))
+
+(defun system-layer-jobs (name &key version minimum)
+  "INSTALL-LAYER-JOBS of the image ENSURE-SYSTEM-INSTALLED installs for NAME:
+   of the first registry that has it. NIL when no lookup answers; the
+   install itself reports a failed one."
+  (dolist (entry *registries*)
+    (let ((url (registry-url entry))
+          (type (registry-type entry)))
+      (multiple-value-bind (repo tag)
+          (ignore-errors
+            (find-system-in-registry url (registry-namespace entry) name
+                                     :version version :minimum minimum :type type))
+        (when (and repo tag)
+          (return (install-layer-jobs url repo tag :type type)))))))
 
 ;;; Missing deps accumulator (set by compute-install-plan, consumed by load-system)
 
@@ -353,9 +386,13 @@
   "Resolve and install SYSTEMS from OCI registries, then Quicklisp for leftovers.
    Does **not** ASDF-load — use for CI install before overlays are wired.
    Same keyword args as LOAD-SYSTEM (SOURCES/DENY/ALLOW/DEFAULT-SOURCE, WITH, …).
+   MINIMUM is one version for every system, or ((system . version) ...) for
+   some of them.
 
    Resolution order per system: configured registries (e.g. ghcr.io packages
    published from GitHub via cl-stack-systems) → QL fallback when policy allows.
+   The registry is read for all SYSTEMS together, and the layers of the
+   packages to install are pulled several at a time (CALL-WITH-LAYER-QUEUE).
    FOR-IMAGE :CURRENT uses this image. :FRESH requires a complete private OCI
    closure, reuses installed versions and returns the requested names and an
    ASDF source registry for a fresh image. It never loads the installed systems."
@@ -374,45 +411,57 @@
          (ensure-snapshot)
          (let ((plan (compute-install-plan system-list :version version :force force
                                                        :with with :minimum minimum)))
-           (dolist (entry plan)
-             (let* ((name (car entry))
-                    ;; MINIMUM is what SYSTEMS were asked for at. The rest of
-                    ;; the plan is installed at the version resolved: an
-                    ;; installed compression-protocol 0.3.0 is not "new
+           (flet ((entry-request (entry)
+                    ;; (values name version minimum force) ENTRY is installed
+                    ;; with. MINIMUM is what SYSTEMS were asked for at. The
+                    ;; rest of the plan is installed at the version resolved:
+                    ;; an installed compression-protocol 0.3.0 is not "new
                     ;; enough" for a plan that upgrades it to 0.4.0 because
                     ;; it is above http-encoding-snappy's minimum 0.1.1 (#149).
-                    (minimum (and (member name system-list
-                                          :key #'asdf-primary-system-name :test #'string=)
-                                  minimum))
-                    (ver (if minimum nil (cdr entry)))
-                    (force (and force (member name system-list
-                                              :key #'asdf-primary-system-name :test #'string=)
-                                t)))
-               (when (and minimum (not force) (system-already-installed-p name)
-                          (installed-new-enough-p name nil minimum))
-                 ;; installed and new enough, but maybe not what the registry
-                 ;; resolves (an older locked copy): prefer it
-                 (prefer-installed-version name (installed-system-version name)))
-               (cond
-                 ((system-denied-p name))
-                 ((and (not force)
-                       (system-already-installed-p name)
-                       (installed-new-enough-p name (or ver version) minimum))
-                  ;; installed, maybe by another process since this image
-                  ;; scanned the store: then only a full scan finds it
-                  ;; A client copy is findable too, but it can be older
-                  ;; than the version the other process just installed (#434).
-                  (unless (installed-package (registry-search (asdf-primary-system-name name)))
-                    (mark-source-registry-stale)))
-                 (t
-                  (let ((result (ensure-system-installed name :version (or ver version)
-                                                              :minimum minimum)))
-                    (when result
-                      ;; first: the preference it sets is part of the registry
-                      (record-lockfile-entry result)
-                      ;; its new directory alone, or the whole store when only
-                      ;; that gives a full scan's answer (#299)
-                      (note-installed-system result)))))))
+                    (let* ((name (car entry))
+                           (listed (member name system-list
+                                           :key #'asdf-primary-system-name :test #'string=))
+                           (minimum (and listed (requested-minimum name system-list minimum)))
+                           (ver (if minimum nil (cdr entry))))
+                      (values name (or ver version) minimum (and force listed t))))
+                  (installed-p (name ver minimum force)
+                    (and (not force)
+                         (system-already-installed-p name)
+                         (installed-new-enough-p name ver minimum))))
+             ;; the layers of the plan are pulled several at a time (#579)
+             (call-with-layer-queue
+              (and (cdr plan)
+                   (lambda ()
+                     (loop for entry in plan
+                           append (multiple-value-bind (name ver minimum force)
+                                      (entry-request entry)
+                                    (unless (or (system-denied-p name)
+                                                (installed-p name ver minimum force))
+                                      (system-layer-jobs name :version ver :minimum minimum))))))
+              (lambda ()
+                (dolist (entry plan)
+                  (multiple-value-bind (name ver minimum force) (entry-request entry)
+                    (when (and minimum (installed-p name nil minimum force))
+                      ;; installed and new enough, but maybe not what the registry
+                      ;; resolves (an older locked copy): prefer it
+                      (prefer-installed-version name (installed-system-version name)))
+                    (cond
+                      ((system-denied-p name))
+                      ((installed-p name ver minimum force)
+                       ;; installed, maybe by another process since this image
+                       ;; scanned the store: then only a full scan finds it
+                       ;; A client copy is findable too, but it can be older
+                       ;; than the version the other process just installed (#434).
+                       (unless (installed-package (registry-search (asdf-primary-system-name name)))
+                         (mark-source-registry-stale)))
+                      (t
+                       (let ((result (ensure-system-installed name :version ver :minimum minimum)))
+                         (when result
+                           ;; first: the preference it sets is part of the registry
+                           (record-lockfile-entry result)
+                           ;; its new directory alone, or the whole store when only
+                           ;; that gives a full scan's answer (#299)
+                           (note-installed-system result))))))))))
            ;; QL only after all OCI pulls — loading cffi/cl+ssl mid-flight breaks HTTPS.
            (when *missing-deps-accumulator*
              (try-quicklisp-fallback *missing-deps-accumulator*)
@@ -742,7 +791,7 @@
                  (push (list name (unless (latest-version-p version) version) minimum)
                        requirements)))))
       (dolist (name names)
-        (request name version minimum))
+        (request name version (minimum-of name minimum)))
       (dolist (extra with)
         (if (consp extra)
             (request (string-downcase (string (first extra))) (getf (rest extra) :version) nil)
@@ -1103,21 +1152,29 @@
                  (ignore-errors (asdf:clear-system target)))))
             (t
              (msg "~&; cl-repo: ensure deps for local ~a → ~{~a~^, ~}~%" name targets)
-             (dolist (target targets)
-               (ensure-systems (list target)
+             (progn
+               ;; one call: the targets are read from the registries, resolved
+               ;; and their layers pulled together, not one target at a time
+               ;; (#579)
+               (ensure-systems targets
                                :silent silent :version version :force force
-                               :minimum (cdr (assoc target minimums :test #'string=))
+                               :minimum (loop for target in targets
+                                              for minimum = (cdr (assoc target minimums
+                                                                        :test #'string=))
+                                              when minimum
+                                                collect (cons target minimum))
                                :sources sources :deny deny :allow allow
                                :default-source default-source
                                :config-path config-path)
-               ;; Clearing drops a stale FIND-SYSTEM answer so the new .asd is
-               ;; read. A system this image runs keeps its registration:
-               ;; cleared, it is no longer COMPONENT-LOADED-P, so
-               ;; LOADED-COPY-SATISFIED-P stops counting the copy just
-               ;; installed, FIND-SYSTEM finds the older client copy again, and
-               ;; the next pass fails with "not in the registry" (#115).
-               (unless (or (pinned-system-p target) (asdf:component-loaded-p target))
-                 (ignore-errors (asdf:clear-system target))))
+               (dolist (target targets)
+                 ;; Clearing drops a stale FIND-SYSTEM answer so the new .asd is
+                 ;; read. A system this image runs keeps its registration:
+                 ;; cleared, it is no longer COMPONENT-LOADED-P, so
+                 ;; LOADED-COPY-SATISFIED-P stops counting the copy just
+                 ;; installed, FIND-SYSTEM finds the older client copy again, and
+                 ;; the next pass fails with "not in the registry" (#115).
+                 (unless (or (pinned-system-p target) (asdf:component-loaded-p target))
+                   (ignore-errors (asdf:clear-system target)))))
              (setf prev targets))))))
     (values)))
 
@@ -1197,6 +1254,23 @@
         (and sys (equal (princ-to-string version)
                         (princ-to-string (asdf:component-version sys)))))))
 
+(defun %available-p (name version force minimum)
+  "True when NAME is kept as ASDF finds it, without a resolution."
+  (and (not force)
+       (or ;; findable, new enough, and not a Quicklisp dist
+        ;; copy (Quicklisp loaded in this image): lisp-mcp
+        ;; needs mcp-protocol 0.3.0, an installed 0.2.0 is
+        ;; not "already available"
+        (and (system-satisfied-p name minimum)
+             (found-version-is-p name version))
+        ;; protected (loaded in this image), unless the
+        ;; project needs a newer one: that one is installed
+        ;; beside it for the project's fresh image
+        (and (system-protected-p name)
+             (or (null minimum)
+                 (loaded-copy-satisfied-p name minimum)))
+        (implementation-system-p name))))
+
 (defun %resolve-one-into-plan (name version plan &key force with-p minimum)
   "Resolve NAME into PLAN / *missing-deps-accumulator*. Returns updated PLAN.
    Slash secondaries (`foo/bar`) install the primary package `foo`.
@@ -1206,19 +1280,7 @@
     ((system-denied-p name)
      (msg "~&; cl-repo: skipping denied system ~a~%" name)
      plan)
-    ((and (not force) (or ;; findable, new enough, and not a Quicklisp dist
-                          ;; copy (Quicklisp loaded in this image): lisp-mcp
-                          ;; needs mcp-protocol 0.3.0, an installed 0.2.0 is
-                          ;; not "already available"
-                          (and (system-satisfied-p name minimum)
-                               (found-version-is-p name version))
-                          ;; protected (loaded in this image), unless the
-                          ;; project needs a newer one: that one is installed
-                          ;; beside it for the project's fresh image
-                          (and (system-protected-p name)
-                               (or (null minimum)
-                                   (loaded-copy-satisfied-p name minimum)))
-                          (implementation-system-p name)))
+    ((%available-p name version force minimum)
      (msg "~&; cl-repo: ~a already available via ASDF~%" name)
      plan)
     (t
@@ -1281,18 +1343,32 @@
    Pins already-installed systems unless FORCE is true.
    Skips systems that are protected (see SYSTEM-PROTECTED-P).
    WITH: extra systems to resolve alongside (separate SAT passes).
-   MINIMUM: lowest acceptable version of SYSTEM-NAMES (an older install is re-resolved).
+   MINIMUM: lowest acceptable version of SYSTEM-NAMES (an older install is
+   re-resolved): one version for all of them, or an alist ((system . version)
+   ...) (MINIMUM-OF).
+   Several SYSTEM-NAMES are read from the registries together first
+   (PREFETCH-RESOLUTION), then resolved one after another from that.
    Sets *missing-deps-accumulator* as a side-effect.
 
    Source policy:
    - :ql-only systems skip OCI SAT and go straight to QL fallback.
    - On dependency-resolution-error, fall back to direct OCI install when
      OCI is allowed, else queue QL when allowed (cl-stack#165)."
-  (let ((plan nil))
+  (let ((plan nil)
+        (names (mapcar (lambda (name) (string-downcase (string name))) system-names)))
     (setf *missing-deps-accumulator* nil)
-    (dolist (name-raw system-names)
-      (let ((name (string-downcase (string name-raw))))
-        (setf plan (%resolve-one-into-plan name version plan :force force :minimum minimum))))
+    (when (and (cdr names) (or (null version) (latest-version-p version)))
+      (prefetch-resolution
+       (loop for name in names
+             for name-minimum = (minimum-of name minimum)
+             unless (or (system-denied-p name)
+                        (not (oci-allowed-p name))
+                        (%available-p name version force name-minimum))
+               collect (cons name name-minimum))
+       *registries* :force force))
+    (dolist (name names)
+      (setf plan (%resolve-one-into-plan name version plan
+                                         :force force :minimum (minimum-of name minimum))))
     (dolist (extra-raw (or with nil))
       (multiple-value-bind (extra-name extra-version)
           (if (consp extra-raw)
@@ -1300,5 +1376,5 @@
               (values (string extra-raw) nil))
         (let ((name (string-downcase (string extra-name))))
           (setf plan (%resolve-one-into-plan name extra-version plan
-                                            :force force :with-p t)))))
+                                             :force force :with-p t)))))
     (nreverse plan)))

@@ -106,6 +106,26 @@
              (ok (null (assoc ".cl-repo-manifest.sexp" entries :test #'string=)))))
       (cleanup-dir dir))))
 
+(deftest issue-579-a-known-digest-is-recorded-without-reading-the-file
+  "cl-repository#579: an install knows the digest of each file it has just
+   written. RECORD-FILE-MANIFEST takes it and reads only the other files."
+  (let ((dir (make-temp-dir)))
+    (unwind-protect
+         (progn
+           (write-test-file dir "a.txt" "alpha")
+           (write-test-file dir "b.txt" "beta")
+           (let* ((read (record-file-manifest dir))
+                  (known (record-file-manifest
+                          dir :known-digest (lambda (path)
+                                              (and (equal "a" (pathname-name path))
+                                                   "sha256:known")))))
+             (ok (equal "sha256:known" (cdr (assoc "a.txt" known :test #'string=)))
+                 "the caller's digest")
+             (ok (equal (cdr (assoc "b.txt" read :test #'string=))
+                        (cdr (assoc "b.txt" known :test #'string=)))
+                 "the rest is read")))
+      (cleanup-dir dir))))
+
 (deftest installed-source-registry-cache
   (let* ((dir (make-temp-dir))
          (cache (merge-pathnames ".cl-source-registry.cache" dir)))

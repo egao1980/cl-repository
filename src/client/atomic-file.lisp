@@ -43,20 +43,24 @@
 
 (defun same-file-octets-p (a b)
   "True when files A and B hold the same octets. Compared in chunks: a layer
-   carries native libraries of a gigabyte (#507)."
-  (with-open-file (in-a a :element-type '(unsigned-byte 8) :if-does-not-exist nil)
-    (with-open-file (in-b b :element-type '(unsigned-byte 8) :if-does-not-exist nil)
-      (and in-a in-b
-           (= (file-length in-a) (file-length in-b))
-           (let ((buf-a (make-array 65536 :element-type '(unsigned-byte 8)))
-                 (buf-b (make-array 65536 :element-type '(unsigned-byte 8))))
-             (loop
-               (let ((n-a (read-sequence buf-a in-a))
-                     (n-b (read-sequence buf-b in-b)))
-                 (unless (and (= n-a n-b) (not (mismatch buf-a buf-b :end1 n-a :end2 n-b)))
-                   (return nil))
-                 (when (< n-a (length buf-a))
-                   (return t)))))))))
+   carries native libraries of a gigabyte (#507). B is opened first: when it
+   does not exist (a fresh install) A, a file just written, is not opened at
+   all. The first open of a new file is slow where an on-access scanner
+   reads it (8 ms a file on Windows, #579)."
+  (with-open-file (in-b b :element-type '(unsigned-byte 8) :if-does-not-exist nil)
+    (when in-b
+      (with-open-file (in-a a :element-type '(unsigned-byte 8) :if-does-not-exist nil)
+        (and in-a
+             (= (file-length in-a) (file-length in-b))
+             (let ((buf-a (make-array 65536 :element-type '(unsigned-byte 8)))
+                   (buf-b (make-array 65536 :element-type '(unsigned-byte 8))))
+               (loop
+                 (let ((n-a (read-sequence buf-a in-a))
+                       (n-b (read-sequence buf-b in-b)))
+                   (unless (and (= n-a n-b) (not (mismatch buf-a buf-b :end1 n-a :end2 n-b)))
+                     (return nil))
+                   (when (< n-a (length buf-a))
+                     (return t))))))))))
 
 (defun call-with-atomic-output-file (path thunk &key (element-type 'character) keep-identical)
   "Call THUNK with an output stream to a temp file, then rename onto PATH.
