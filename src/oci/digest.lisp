@@ -20,7 +20,10 @@
            #:parse-digest
            #:format-digest
            #:digest-equal
-           #:verify-file-digest))
+           #:verify-file-digest
+           #:make-digester
+           #:digester-update
+           #:digester-digest))
 (in-package :cl-oci/digest)
 
 (defclass digest ()
@@ -69,6 +72,24 @@
             while (plusp n)
             do (crypto-protocol:update! hasher buffer :end n)))
     (make-oci-digest algorithm (%hex (crypto-protocol:finalize hasher)))))
+
+(defun make-digester (&key (algorithm "sha256"))
+  "A digest of ALGORITHM computed in pieces: feed it octets in order with
+   DIGESTER-UPDATE, then take the DIGEST with DIGESTER-DIGEST, once. For
+   octets that pass by on their way elsewhere (a file being written), which
+   need not be read a second time to be hashed."
+  (cons algorithm
+        (crypto-protocol:make-hasher crypto-protocol:*crypto-backend*
+                                     (%algorithm-keyword algorithm))))
+
+(defun digester-update (digester octets &key (end (length octets)))
+  "Add the first END octets of OCTETS to DIGESTER. Returns DIGESTER."
+  (crypto-protocol:update! (cdr digester) octets :end end)
+  digester)
+
+(defun digester-digest (digester)
+  "The DIGEST of the octets DIGESTER was fed. Ends DIGESTER."
+  (make-oci-digest (car digester) (%hex (crypto-protocol:finalize (cdr digester)))))
 
 (defun parse-digest (digest-string)
   "Parse a digest string like 'sha256:abcdef...' into a DIGEST instance."

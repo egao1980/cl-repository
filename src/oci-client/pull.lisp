@@ -1,7 +1,8 @@
 (defpackage :cl-oci-client/pull
   (:use :cl)
   (:import-from :babel #:octets-to-string)
-  (:import-from :cl-oci-client/registry #:registry #:registry-request #:registry-url)
+  (:import-from :cl-oci-client/registry #:registry #:registry-request #:registry-url
+                #:registry-request-batch #:blob-timeout)
   (:import-from :cl-oci-client/conditions #:not-found-error #:registry-error)
   (:import-from :cl-oci/media-types #:+oci-image-manifest-v1+ #:+oci-image-index-v1+
                 #:+docker-manifest-v2+ #:+docker-manifest-list-v2+)
@@ -20,7 +21,9 @@
            #:blob-exists-p
            #:*pull-cache*
            #:remember-pull
-           #:pull-blob-to-file))
+           #:pull-blob-to-file
+           #:prefetch-blobs
+           #:take-pulled-blob))
 (in-package :cl-oci-client/pull)
 
 (defparameter *default-accept*
@@ -132,6 +135,42 @@
              (setf done t)))
       (when (streamp body) (close body))
       (unless (or done (not (probe-file path))) (delete-file path)))))
+
+(defun prefetch-blobs (jobs)
+  "JOBS: ((registry repository digest) ...), DIGEST a string. Pulls the blobs
+   several at a time (REGISTRY-REQUEST-BATCH) and keeps each in *PULL-CACHE*,
+   whatever its size, until TAKE-PULLED-BLOB takes it: 70 layers pulled one
+   after another took 25 s of a 121 s install (#579). A blob whose request
+   failed is not kept; the pull that needs it asks again, with its retries,
+   and reports. Without *PULL-CACHE* nothing is pulled. Returns how many are
+   kept."
+  (let ((wanted (and *pull-cache*
+                     (remove-if (lambda (job)
+                                  (destructuring-bind (registry repository digest) job
+                                    (gethash (list (registry-url registry) repository digest)
+                                             *pull-cache*)))
+                                jobs))))
+    (loop for (registry repository digest) in wanted
+          for answer in (and wanted
+                             (registry-request-batch
+                              (loop for (registry repository digest) in wanted
+                                    collect (list registry :get
+                                                  (format nil "/v2/~a/blobs/~a" repository digest)
+                                                  :timeout (blob-timeout)))))
+          count (and (consp answer)
+                     (typep (first answer) '(vector (unsigned-byte 8)))
+                     (remember-pull registry repository digest answer)))))
+
+(defun take-pulled-blob (registry repository digest)
+  "The octets of the blob DIGEST (a string) when *PULL-CACHE* holds them, as
+   after PREFETCH-BLOBS, taken out of the cache: a layer is used once and is
+   not kept in the heap. NIL when the cache does not hold it."
+  (when *pull-cache*
+    (let* ((key (list (registry-url registry) repository digest))
+           (hit (gethash key *pull-cache*)))
+      (when hit
+        (remhash key *pull-cache*)
+        (first hit)))))
 
 (defun head-manifest (registry repository reference)
   "HEAD a manifest. Returns (values status headers) or signals NOT-FOUND-ERROR."

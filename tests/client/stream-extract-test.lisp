@@ -288,6 +288,260 @@
          (ng called "nothing extracted")
          (ok (null (%blob-files store)) "no blob file left"))))))
 
+;;; cl-repository#579: the layers a run of installs pulls come several at a
+;;; time, and the digests of the files written are kept for the manifest.
+
+(defun call-with-queued-layers (layers fn &key (serve #'identity))
+  "Call FN with (jobs batches singles) in a scratch store with a pull cache.
+   JOBS: ((registry repository descriptor) ...) for LAYERS, octet vectors,
+   in order. A batched blob GET answers (SERVE layer), a condition as a
+   failed request, and adds the batch's paths to (car BATCHES); a single GET
+   answers the layer and adds its path to (car SINGLES)."
+  (let* ((store (%scratch-dir "queue-store"))
+         (registry (cl-oci-client/registry:make-registry "https://r.test"))
+         (jobs (loop for layer in layers
+                     collect (list registry "ns/pkg"
+                                   (cl-oci/descriptor:make-descriptor
+                                    :media-type "application/vnd.oci.image.layer.v1.tar+gzip"
+                                    :digest (cl-oci/digest:compute-digest layer)
+                                    :size (length layer)))))
+         (batches (list nil))
+         (singles (list nil))
+         (batch-name 'cl-oci-client/registry:registry-request-batch)
+         (single-name 'cl-oci-client/registry:registry-request)
+         (real-batch (fdefinition batch-name))
+         (real-single (fdefinition single-name)))
+    (flet ((layer-at (path)
+             (loop for layer in layers
+                   for job in jobs
+                   when (search (cl-oci/digest:format-digest
+                                 (cl-oci/descriptor:descriptor-digest (third job)))
+                                path)
+                     return layer)))
+      (unwind-protect
+           (progn
+             (setf (fdefinition batch-name)
+                   (lambda (requests &rest keys)
+                     (declare (ignore keys))
+                     (push (mapcar #'third requests) (car batches))
+                     (loop for request in requests
+                           collect (let ((served (funcall serve (layer-at (third request)))))
+                                     (if (typep served 'condition)
+                                         served
+                                         (list served 200 (make-hash-table :test 'equal))))))
+                   (fdefinition single-name)
+                   (lambda (registry method path &rest keys)
+                     (declare (ignore registry method keys))
+                     (push path (car singles))
+                     (values (layer-at path) 200 (make-hash-table :test 'equal))))
+             (let ((cl-repository-client/installer::*systems-root*
+                     (merge-pathnames "systems/" store))
+                   (cl-oci-client/pull:*pull-cache* (make-hash-table :test 'equal)))
+               (funcall fn jobs batches singles)))
+        (setf (fdefinition batch-name) real-batch
+              (fdefinition single-name) real-single)
+        (uiop:delete-directory-tree store :validate t :if-does-not-exist :ignore)))))
+
+(defun %text-layer (name text)
+  (gzip-stored (make-tar-bytes name (ascii-octets text))))
+
+(defun %numbered-layers (count)
+  (loop for i below count
+        collect (%text-layer (format nil "f~d.txt" i) (format nil "content ~d" i))))
+
+(defun %take-layers (jobs dir)
+  "Extract the layers of JOBS into DIR as an install does. Returns what each
+   was handed over as: :octets or :file."
+  (loop for (registry repository descriptor) in jobs
+        collect (cl-repository-client/installer::call-with-verified-layer
+                 registry repository descriptor
+                 (lambda (data)
+                   (cl-repository-client/installer:extract-layer-stripping-prefix data dir "")
+                   (if (pathnamep data) :file :octets)))))
+
+(deftest issue-579-queued-layers-come-in-one-batch
+  "cl-repository#579: 70 layers pulled one after another, a registry round
+   trip each, took 25 s of a 121 s install. The layers a run of installs
+   will pull are queued; the first one asked for brings the next with it."
+  (let ((dir (%scratch-dir "queue-target")))
+    (unwind-protect
+         (call-with-queued-layers
+          (%numbered-layers 3)
+          (lambda (jobs batches singles)
+            (let ((asked 0))
+              (cl-repository-client/installer:call-with-layer-queue
+               (lambda () (incf asked) jobs)
+               (lambda ()
+                 (ok (zerop asked) "the jobs are not asked for before a layer is")
+                 (ok (equal '(:octets :octets :octets) (%take-layers jobs dir)))))
+              (ok (= 1 asked) "the jobs are asked for once")
+              (ok (equal '(3) (mapcar #'length (car batches))) "one batch of three")
+              (ok (null (car singles)) "no layer on its own")
+              (ok (equalp (ascii-octets "content 2")
+                          (%file-octets (merge-pathnames "f2.txt" dir)))
+                  "the content")
+              (ok (zerop (hash-table-count cl-oci-client/pull:*pull-cache*))
+                  "no layer is kept"))))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest issue-579-a-window-bounds-the-layers-pulled-ahead
+  (let ((dir (%scratch-dir "queue-target"))
+        (layers (%numbered-layers 5)))
+    (unwind-protect
+         (call-with-queued-layers
+          layers
+          (lambda (jobs batches singles)
+            (let ((cl-repository-client/installer::*layer-window* 2))
+              (cl-repository-client/installer:call-with-layer-queue
+               (lambda () jobs) (lambda () (%take-layers jobs dir))))
+            (ok (equal '(2 2 1) (reverse (mapcar #'length (car batches))))
+                "two layers a window")
+            (setf (car batches) nil)
+            (let ((cl-repository-client/installer::*layer-window-octets*
+                    (1+ (length (first layers)))))
+              (cl-repository-client/installer:call-with-layer-queue
+               (lambda () jobs) (lambda () (%take-layers jobs dir))))
+            (ok (equal '(1 1 1 1 1) (mapcar #'length (car batches)))
+                "a window holds the octets allowed, one layer at least")
+            (ok (null (car singles)))
+            (setf (car batches) nil)
+            (cl-repository-client/installer:call-with-layer-queue
+             (lambda () jobs)
+             (lambda ()
+               (%take-layers (list (first jobs)) dir)))
+            (ok (equal '(5) (mapcar #'length (car batches))))
+            (ok (zerop (hash-table-count cl-oci-client/pull:*pull-cache*))
+                "layers pulled and not taken are dropped")
+            (setf (car batches) nil)
+            (cl-repository-client/installer:call-with-layer-queue
+             (lambda () (list (first jobs)))
+             (lambda ()
+               (ok (equal '(:file) (%take-layers (list (first jobs)) dir)))))
+            (ok (null (car batches)) "one layer is no queue")))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest issue-579-a-large-layer-is-not-queued
+  "A queued layer is held in the heap. One over *QUEUED-LAYER-MAX* goes to a
+   file when its install asks for it, as before (#526)."
+  (let* ((dir (%scratch-dir "queue-target"))
+         (big (%text-layer "big.txt" (make-string 600 :initial-element #\b)))
+         (layers (list (%text-layer "a.txt" "a") big (%text-layer "c.txt" "c"))))
+    (unwind-protect
+         (call-with-queued-layers
+          layers
+          (lambda (jobs batches singles)
+            (let ((cl-repository-client/installer::*queued-layer-max* (1- (length big))))
+              (ok (< (length (first layers)) (length big)))
+              (cl-repository-client/installer:call-with-layer-queue
+               (lambda () jobs)
+               (lambda ()
+                 (ok (equal '(:octets :file :octets) (%take-layers jobs dir))))))
+            (ok (equal '(2) (mapcar #'length (car batches))) "the two small ones together")
+            (ok (= 1 (length (car singles))) "the large one on its own")
+            (ok (= 600 (length (%file-octets (merge-pathnames "big.txt" dir)))))))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest issue-579-a-queued-layer-that-does-not-match-is-not-extracted
+  (call-with-queued-layers
+   (%numbered-layers 2)
+   (lambda (jobs batches singles)
+     (declare (ignore batches singles))
+     (let ((called nil))
+       (cl-repository-client/installer:call-with-layer-queue
+        (lambda () jobs)
+        (lambda ()
+          (destructuring-bind (registry repository descriptor) (first jobs)
+            (ok (signals (cl-repository-client/installer::call-with-verified-layer
+                          registry repository descriptor
+                          (lambda (data) (declare (ignore data)) (setf called t)))
+                         'cl-oci/conditions:oci-digest-mismatch)))))
+       (ng called "nothing extracted")))
+   :serve #'reverse))
+
+(deftest issue-579-a-queued-layer-whose-request-failed-is-pulled-on-its-own
+  (let* ((dir (%scratch-dir "queue-target"))
+         (layers (%numbered-layers 2)))
+    (unwind-protect
+         (call-with-queued-layers
+          layers
+          (lambda (jobs batches singles)
+            (cl-repository-client/installer:call-with-layer-queue
+             (lambda () jobs)
+             (lambda ()
+               (ok (equal '(:octets :file) (%take-layers jobs dir)))))
+            (ok (equal '(2) (mapcar #'length (car batches))))
+            (ok (= 1 (length (car singles))) "asked again, with the retries of a single pull")
+            (ok (equalp (ascii-octets "content 1")
+                        (%file-octets (merge-pathnames "f1.txt" dir)))))
+          :serve (lambda (layer)
+                   (if (eq layer (second layers))
+                       (make-condition 'simple-error :format-control "no answer")
+                       layer)))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest issue-579-a-batch-that-fails-leaves-each-layer-to-its-own-pull
+  (let* ((dir (%scratch-dir "queue-target"))
+         (layers (%numbered-layers 3)))
+    (unwind-protect
+         (call-with-queued-layers
+          layers
+          (lambda (jobs batches singles)
+            (cl-repository-client/installer:call-with-layer-queue
+             (lambda () jobs)
+             (lambda ()
+               (ok (equal '(:file :file :file) (%take-layers jobs dir)))))
+            (ok (= 1 (length (car batches))) "no second batch after the failed one")
+            (ok (= 3 (length (car singles))))
+            (ok (equalp (ascii-octets "content 2")
+                        (%file-octets (merge-pathnames "f2.txt" dir)))))
+          :serve (lambda (layer)
+                   (declare (ignore layer))
+                   (error "the batch failed")))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest issue-579-digests-are-noted-as-files-are-written
+  "cl-repository#579: the file manifest read back each of the 2638 files an
+   install had just written, 6 s. The digest is computed as a file is
+   written and the manifest takes it from there."
+  (let* ((dir (%scratch-dir "digest-target"))
+         (path (merge-pathnames "sub/a.txt" dir)))
+    (flet ((written (path) (cl-repository-client/installer::written-digest path))
+           (digest-of (text)
+             (cl-oci/digest:format-digest (cl-oci/digest:compute-digest (ascii-octets text)))))
+      (unwind-protect
+           (progn
+             (let ((cl-repository-client/installer::*written-digests*
+                     (make-hash-table :test 'equalp)))
+               (cl-repository-client/installer:extract-layer-stripping-prefix
+                (%text-layer "sub/a.txt" "alpha") dir "")
+               (ok (equal (digest-of "alpha") (written path)) "noted")
+               (ok (equal (written path)
+                          (cl-oci/digest:format-digest (cl-oci/digest:compute-file-digest path)))
+                   "and it is the file's")
+               (ok (null (written (merge-pathnames "sub/b.txt" dir))) "nothing for another file")
+               (cl-repository-client/installer:extract-layer-stripping-prefix
+                (%text-layer "sub/a.txt" "beta") dir "")
+               (ok (equal (digest-of "beta") (written path)) "written again: the later digest")
+               (with-open-file (out (merge-pathnames "c.txt" dir) :direction :output)
+                 (write-string "gamma" out))
+               (let ((entries (cl-repository-client/integrity:record-file-manifest
+                               dir :known-digest #'written)))
+                 (ok (equal (digest-of "beta") (cdr (assoc "sub/a.txt" entries :test #'string=))))
+                 (ok (equal (digest-of "gamma") (cdr (assoc "c.txt" entries :test #'string=)))
+                     "a file not written by the extraction is read")
+                 (ok (equal entries (cl-repository-client/integrity:record-file-manifest dir))
+                     "the manifest is the one reading every file gives"))
+               ;; two names that differ in case only are one file where the
+               ;; file system ignores case: neither digest is used
+               (cl-repository-client/installer::note-written-digest
+                (merge-pathnames "X.TXT" dir) "sha256:1")
+               (cl-repository-client/installer::note-written-digest
+                (merge-pathnames "x.txt" dir) "sha256:2")
+               (ok (null (written (merge-pathnames "X.TXT" dir))))
+               (ok (null (written (merge-pathnames "x.txt" dir)))))
+             (ok (null (written path)) "nothing is noted outside an install"))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
+
 (defun %owner-executable-p (path)
   (logtest #o100 (cl-stack-pathlib:file-stat-mode (cl-stack-pathlib:stat path))))
 

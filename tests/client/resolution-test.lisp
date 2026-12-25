@@ -5,7 +5,8 @@
   (:import-from :cl-repository-test-support #:call-with-asdf-state)
   (:import-from :cl-repository-client/constraint-builder
                 #:build-install-plan #:dependency-resolution-error
-                #:system-lookup-error #:with-resolution-cache #:list-tags/retry)
+                #:system-lookup-error #:with-resolution-cache #:list-tags/retry
+                #:prefetch-resolution)
   (:import-from :cl-oci/config #:cl-system-config)
   (:import-from :cl-oci-client/registry #:make-registry)
   (:import-from :bordeaux-threads #:make-lock #:with-lock-held))
@@ -344,6 +345,43 @@
     (resolution-plan "one")
     (resolution-plan "one")
     (ok (= 2 (count-of "shared" (fake-fetches fake))))))
+
+(deftest issue-579-several-roots-are-read-together
+  "cl-repository#579: the 13 targets of one dependency walk were resolved one
+   after another, each paying the registry round trips of its own levels:
+   44 s of a 121 s install. PREFETCH-RESOLUTION reads them level by level,
+   all roots together; the resolutions that follow read nothing more."
+  (with-fake (fake '(("one" ("1.0" "left")) ("two" ("1.0" "right"))
+                     ("left" ("1.0" "leaf")) ("right" ("1.0" "leaf")) ("leaf" ("1.0"))))
+    (with-resolution-cache ()
+      (ok (null (prefetch-resolution '(("one") ("two")) *registries*)) "answers nothing")
+      (let ((listings (reverse (fake-listings fake))))
+        (ok (equal '("one" "two") (sort (subseq listings 0 2) #'string<)) "the roots")
+        (ok (equal '("left" "right") (sort (subseq listings 2 4) #'string<))
+            "then what both need")
+        (ok (equal '("leaf") (subseq listings 4))))
+      (let ((listed (length (fake-listings fake)))
+            (fetched (length (fake-fetches fake))))
+        (ok (equal '(("leaf" . "1.0") ("left" . "1.0") ("one" . "1.0")) (resolution-plan "one")))
+        (ok (equal '(("leaf" . "1.0") ("right" . "1.0") ("two" . "1.0")) (resolution-plan "two")))
+        (ok (= listed (length (fake-listings fake))) "the resolutions list nothing more")
+        (ok (= fetched (length (fake-fetches fake))) "and fetch no config more")))))
+
+(deftest issue-579-prefetch-needs-an-operation
+  "Without a resolution cache what it reads would be thrown away."
+  (with-fake (fake '(("one" ("1.0"))))
+    (prefetch-resolution '(("one")) *registries*)
+    (ok (null (fake-listings fake)))
+    (ok (null (fake-fetches fake)))))
+
+(deftest issue-579-prefetch-leaves-a-failed-lookup-to-the-resolution
+  (with-fake (fake '(("one" ("1.0" "gone"))))
+    (with-resolution-cache ()
+      (let ((cl-repository-client/constraint-builder::*version-lister*
+              (lambda (name registries)
+                (declare (ignore registries))
+                (error 'system-lookup-error :name name :failures nil))))
+        (ok (null (prefetch-resolution '(("one")) *registries*)) "no error")))))
 
 ;;; Parallel fetches
 

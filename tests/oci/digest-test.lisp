@@ -2,7 +2,8 @@
   (:use :cl :rove)
   (:import-from :cl-oci/digest
                 #:compute-digest #:compute-file-digest #:parse-digest #:format-digest
-                #:digest-algorithm #:digest-hex #:digest-equal #:verify-digest)
+                #:digest-algorithm #:digest-hex #:digest-equal #:verify-digest
+                #:make-digester #:digester-update #:digester-digest)
   (:import-from :cl-oci/conditions #:oci-digest-mismatch #:oci-parse-error))
 (in-package :cl-oci/tests/digest-test)
 
@@ -87,6 +88,23 @@
             (ok (string= (digest-hex (compute-digest data :algorithm alg))
                          (digest-hex (compute-file-digest path :algorithm alg)))
                 (format nil "~a, ~d octets" alg n))))))))
+
+(deftest issue-579-a-digest-in-pieces-matches-the-whole
+  ;; pieces of uneven size, and a buffer used only up to :END
+  (let ((state (make-random-state t)))
+    (dolist (n '(0 1 64 65 1000 70000))
+      (let ((data (%random-octets n state)))
+        (dolist (alg '("sha256" "sha512"))
+          (let ((digester (make-digester :algorithm alg))
+                (buffer (make-array 97 :element-type '(unsigned-byte 8))))
+            (loop for start from 0 below n by 97
+                  for end = (min n (+ start 97))
+                  do (replace buffer data :start2 start :end2 end)
+                     (digester-update digester buffer :end (- end start)))
+            (let ((digest (digester-digest digester)))
+              (ok (digest-equal digest (compute-digest data :algorithm alg))
+                  (format nil "~a, ~d octets" alg n))
+              (ok (string= alg (digest-algorithm digest))))))))))
 
 (deftest digest-of-non-simple-vector
   (let ((v (make-array 3 :element-type '(unsigned-byte 8) :adjustable t

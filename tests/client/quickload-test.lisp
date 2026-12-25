@@ -1184,6 +1184,101 @@
               (fdefinition install-sym) orig-install)
         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
 
+(deftest issue-579-a-minimum-for-each-requested-system
+  "cl-repository#579: the targets of a dependency walk are ensured in one
+   call, each with its own minimum: MINIMUM is one version for every
+   requested system or an alist by system."
+  (flet ((minimum-of (system minimum)
+           (cl-repository-client/quickload::minimum-of system minimum))
+         (requested (package systems minimum)
+           (cl-repository-client/quickload::requested-minimum package systems minimum)))
+    (ok (equal "1.0" (minimum-of "a" "1.0")))
+    (ok (equal "2.0" (minimum-of "b" '(("a" . "1.0") ("b" . "2.0")))))
+    (ok (null (minimum-of "c" '(("a" . "1.0")))))
+    (ok (null (minimum-of "a" nil)))
+    (ok (equal "1.0" (requested "bar" '("foo" "bar") "1.0")))
+    (ok (null (requested "baz" '("foo" "bar") "1.0")) "not a requested system")
+    (ok (null (requested "bar" '("foo" "bar") '(("foo" . "1.0")))))
+    (ok (equal "2.0" (requested "foo" '("foo" "foo/extra" "bar")
+                                '(("foo" . "1.0") ("foo/extra" . "2.0"))))
+        "the highest asked of the package's systems"))
+  (with-asdf-state ()
+    (let* ((root (uiop:ensure-directory-pathname
+                  (format nil "~a/cl-repo-min579-~36r/" (uiop:temporary-directory)
+                          (random (expt 36 8) (make-random-state t)))))
+           (plan-sym 'cl-repository-client/quickload::compute-install-plan)
+           (install-sym 'cl-repository-client/quickload::ensure-system-installed)
+           (orig-plan (fdefinition plan-sym))
+           (orig-install (fdefinition install-sym))
+           (planned-with nil)
+           (installs '()))
+      (ensure-directories-exist root)
+      (unwind-protect
+           (let ((cl-repository-client/installer::*systems-root* root)
+                 (*standard-output* (make-broadcast-stream)))
+             (setf (fdefinition plan-sym)
+                   (lambda (systems &key minimum &allow-other-keys)
+                     (setf planned-with (list systems minimum))
+                     (list (cons "x579" "0.4.0") (cons "a579" "1.0.0") (cons "b579" "2.1.0"))))
+             (setf (fdefinition install-sym)
+                   (lambda (name &key version minimum)
+                     (push (list name version minimum) installs)
+                     nil))
+             (cl-repository-client/quickload:ensure-systems
+              '("a579" "b579") :minimum '(("b579" . "2.0.0")))
+             (ok (equal '(("a579" "b579") (("b579" . "2.0.0"))) planned-with)
+                 "the plan gets the minimums")
+             (ok (equal '(("x579" "0.4.0" nil) ("a579" "1.0.0" nil) ("b579" nil "2.0.0"))
+                        (reverse installs))
+                 "each requested system is installed with its own minimum"))
+        (setf (fdefinition plan-sym) orig-plan
+              (fdefinition install-sym) orig-install)
+        (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+
+(deftest issue-579-a-walk-ensures-its-targets-in-one-call
+  "cl-repository#579: a dependency walk called ENSURE-SYSTEMS once per
+   missing dependency, 13 resolutions and 13 runs of installs for lisp-mcp.
+   It makes one call for all of them, with the minimum the walk found for
+   each."
+  (with-asdf-state ()
+    (let* ((dir (uiop:ensure-directory-pathname
+                 (format nil "~a/cl-repo-579-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
+           (root (merge-pathnames "systems/" dir))
+           (sym 'cl-repository-client/quickload::ensure-systems)
+           (orig (fdefinition sym))
+           (calls '()))
+      (ensure-directories-exist root)
+      (with-open-file (out (merge-pathnames "cl-579-root.asd" dir) :direction :output :if-exists :supersede)
+        (write-string "(defsystem \"cl-579-root\"
+  :depends-on (\"cl-579-a\" (:version \"cl-579-b\" \"2.0.0\")))" out))
+      (push dir asdf:*central-registry*)
+      (unwind-protect
+           (let ((*standard-output* (make-broadcast-stream))
+                 (cl-repository-client/installer::*systems-root* root))
+             (asdf:initialize-source-registry
+              `(:source-registry (:tree ,(namestring root)) :ignore-inherited-configuration))
+             (setf (fdefinition sym)
+                   (lambda (systems &key minimum &allow-other-keys)
+                     (push (list systems minimum) calls)
+                     (dolist (s systems)
+                       (let ((asd (merge-pathnames (format nil "~a/2.0.0/~a.asd" s s) root)))
+                         (ensure-directories-exist asd)
+                         (with-open-file (out asd :direction :output :if-exists :supersede)
+                           (format out "(defsystem ~s :version \"2.0.0\")" s))))))
+             (ok (null (handler-case
+                           (progn (cl-repository-client/quickload:ensure-system-dependencies
+                                   "cl-579-root" :also-tests nil)
+                             nil)
+                         (error (e) (princ-to-string e))))
+                 "the walk ends")
+             (ok (equal '((("cl-579-a" "cl-579-b") (("cl-579-b" . "2.0.0")))) calls)
+                 "one call, both targets, the minimum of the one that has one"))
+        (setf (fdefinition sym) orig)
+        (setf asdf:*central-registry* (remove dir asdf:*central-registry* :test #'equal))
+        (dolist (s '("cl-579-root" "cl-579-a" "cl-579-b"))
+          (asdf:clear-system s))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
+
 (deftest issue-515-force-is-for-the-named-systems-only
   "#515: an :with extra is installed with :FORCE (an OCI copy over a
    Quicklisp dummy); that force reached every entry of its plan, so the

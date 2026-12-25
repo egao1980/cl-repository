@@ -7,9 +7,10 @@
   (:import-from :cl-oci-client/registry #:registry)
   (:import-from :cl-repository-client/registry-auth #:pull-registry)
   (:import-from :cl-oci-client/pull #:pull-manifest #:pull-manifest-raw #:pull-blob
-                #:pull-blob-to-file)
+                #:pull-blob-to-file #:*pull-cache* #:prefetch-blobs #:take-pulled-blob)
   (:import-from :cl-oci/digest #:format-digest #:compute-digest #:verify-digest
-                #:verify-file-digest #:digest-hex)
+                #:verify-file-digest #:digest-hex
+                #:make-digester #:digester-update #:digester-digest)
   (:import-from :cl-oci/descriptor #:descriptor #:descriptor-digest #:descriptor-media-type
                 #:descriptor-size #:descriptor-annotations)
   (:import-from :cl-oci/manifest #:manifest #:manifest-layers #:manifest-config
@@ -69,7 +70,9 @@
            #:parse-ocicl-layer-info
            #:split-package-directory
            #:client-tree-package
-           #:install-result-present))
+           #:install-result-present
+           #:call-with-layer-queue
+           #:install-layer-jobs))
 (in-package :cl-repository-client/installer)
 
 (defvar *systems-root* nil
@@ -253,12 +256,41 @@
         (error 'install-swap-failed :directory dir :cause e)))
     aside))
 
+(defvar *written-digests* nil
+  "While an install extracts its layers (CALL-WITH-INSTALL-DIRECTORY): an
+   EQUALP table, namestring of each file written to (namestring . digest),
+   the digest (\"sha256:...\") computed as the file was written, or
+   (namestring . NIL) once two names that differ only in case were written:
+   one file where the file system ignores case. RECORD-FILE-MANIFEST takes
+   these digests (WRITTEN-DIGEST) and does not read the files again: reading
+   2638 files back was 6 s of a 73 s install (#579). NIL elsewhere.")
+
+(defun note-written-digest (path digest)
+  "Note DIGEST, a string, as that of the file just written at PATH."
+  (when *written-digests*
+    (let* ((name (namestring path))
+           (known (gethash name *written-digests*)))
+      (setf (gethash name *written-digests*)
+            (cons name (and (or (null known)
+                                (and (cdr known) (string= name (car known))))
+                            digest))))))
+
+(defun written-digest (path)
+  "The digest noted for the file PATH as this install wrote it, or NIL."
+  (when *written-digests*
+    (let* ((name (namestring path))
+           (known (gethash name *written-digests*)))
+      (and known (string= name (car known)) (cdr known)))))
+
 (defun call-with-install-directory (name version index-digest fn)
   "Extract new and replacement versions outside the scanned systems tree.
    Publish a complete version with its digest in one rename. Existing
-   compatible installations still accept overlays and repairs in place."
+   compatible installations still accept overlays and repairs in place.
+   The digests of the files FN extracts are kept for its file manifest
+   (*WRITTEN-DIGESTS*)."
   (let* ((dir (system-install-path name version))
-         (existing (uiop:directory-exists-p dir)))
+         (existing (uiop:directory-exists-p dir))
+         (*written-digests* (make-hash-table :test 'equalp)))
     (when (and existing (not (replace-install-p dir index-digest)))
       (return-from call-with-install-directory (funcall fn dir)))
     (let ((staging (merge-pathnames (format nil "~a-~a-~a/" name version (install-stamp))
@@ -378,24 +410,125 @@
                            (random 1000000 (make-random-state t)))
                    (staging-root)))
 
+;;; Layers pulled ahead (#579). One layer after another cost a registry
+;;; round trip each, 0.35 s a package. The installs of a plan say which
+;;; layers they will pull (INSTALL-LAYER-JOBS), and the first one asked for
+;;; brings a window of the next ones with it, several requests at a time.
+
+(defparameter *layer-window* 16
+  "How many queued layers one pull brings: the one asked for and the next.")
+
+(defparameter *layer-window-octets* (* 64 1024 1024)
+  "Most octets one window of queued layers holds, by their descriptors.")
+
+(defparameter *queued-layer-max* (* 32 1024 1024)
+  "Largest layer that is queued, in octets. A larger one, or one of unknown
+   size, is pulled to a file when its install asks for it (#526).")
+
+(defvar *layer-queue* '()
+  "((registry repository descriptor) ...): the layers the installs in
+   progress pull, in their order, not yet pulled (CALL-WITH-LAYER-QUEUE).")
+
+(defvar *pulled-layers* '()
+  "The jobs of *LAYER-QUEUE* whose layers are in *PULL-CACHE*, not yet taken.")
+
+(defun layer-job-digest (job)
+  (format-digest (descriptor-digest (third job))))
+
+(defvar *layer-jobs* nil
+  "The jobs function of CALL-WITH-LAYER-QUEUE until it is called, then NIL.")
+
+(defun call-with-layer-queue (jobs thunk)
+  "Call THUNK, a run of installs, with JOBS: a function of no arguments that
+   returns ((registry repository descriptor) ...), the layers they pull, in
+   order (INSTALL-LAYER-JOBS). It is called when the first layer is asked
+   for: a run that installs nothing reads nothing.
+   When an install asks for a queued layer, it is pulled together with the
+   ones queued after it, *LAYER-WINDOW* layers and *LAYER-WINDOW-OCTETS* at
+   most, several requests at a time (PREFETCH-BLOBS); each waits in
+   *PULL-CACHE* until its install takes it. A layer over *QUEUED-LAYER-MAX*
+   is not queued. Nothing is queued without *PULL-CACHE* or for a single
+   job. A layer pulled and not taken is dropped at the end. Returns THUNK's
+   values."
+  (let ((*layer-jobs* (and *pull-cache* jobs))
+        (*layer-queue* '())
+        (*pulled-layers* '()))
+    (unwind-protect (funcall thunk)
+      (dolist (job *pulled-layers*)
+        (take-pulled-blob (first job) (second job) (layer-job-digest job))))))
+
+(defun take-queued-layer (repository digest)
+  "The octets of the layer DIGEST (a string) of REPOSITORY when it is queued
+   or came with an earlier window, else NIL. A queued one is pulled now,
+   with the window after it; queued layers before it were not asked for
+   (their packages are installed) and leave the queue."
+  (when *layer-jobs*
+    ;; the first layer asked for: now the queue is worth its manifests
+    (let ((jobs (funcall (shiftf *layer-jobs* nil))))
+      (setf *layer-queue* (and (cdr jobs)
+                               (remove-if-not (lambda (job)
+                                                (let ((size (descriptor-size (third job))))
+                                                  (and size (<= size *queued-layer-max*))))
+                                              jobs)))))
+  (when (and *pull-cache* (or *layer-queue* *pulled-layers*))
+    (flet ((job-p (job)
+             (and (string= repository (second job))
+                  (string= digest (layer-job-digest job)))))
+      (let ((tail (member-if #'job-p *layer-queue*)))
+        (when tail
+          (let ((window (loop with octets = 0
+                              for job in tail
+                              for count from 0
+                              for size = (descriptor-size (third job))
+                              while (and (< count *layer-window*)
+                                         (or (zerop count)
+                                             (<= (+ octets size) *layer-window-octets*)))
+                              do (incf octets size)
+                              collect job)))
+            (setf *layer-queue* (nthcdr (length window) tail)
+                  *pulled-layers* (append window *pulled-layers*))
+            (handler-case
+                (prefetch-blobs (loop for job in window
+                                      collect (list (first job) (second job)
+                                                    (layer-job-digest job))))
+              ;; Pulling ahead only saves time. When the batch as a whole
+              ;; fails, nothing more is queued and each layer goes through
+              ;; its own pull, which reports what is wrong with it.
+              (error ()
+                (setf *layer-queue* '()))))))
+      (let ((job (find-if #'job-p *pulled-layers*)))
+        (when job
+          (setf *pulled-layers* (remove job *pulled-layers* :count 1))
+          (take-pulled-blob (first job) repository digest))))))
+
 (defun call-with-verified-layer (registry repository descriptor fn)
-  "Pull the layer DESCRIPTOR names to a file (PULL-BLOB-TO-FILE), check its
-   size and digest, and call FN with the file's pathname; the file is
-   deleted afterwards. A layer is never held in the heap whole (#526:
-   llama-cpp's windows-amd64 layer is 989 MB). → FN's values."
+  "Call FN with the layer DESCRIPTOR names, its size and digest checked:
+   its octets when the layer was pulled with its queue
+   (CALL-WITH-LAYER-QUEUE), else the pathname of a file it is pulled to
+   (PULL-BLOB-TO-FILE), deleted afterwards. A layer that is not queued is
+   never held in the heap whole (#526: llama-cpp's windows-amd64 layer is
+   989 MB). Returns FN's values."
   (let* ((digest (descriptor-digest descriptor))
          (expected-size (descriptor-size descriptor))
-         (path (blob-download-path digest)))
-    (unwind-protect
-         (let ((size (pull-blob-to-file registry repository (format-digest digest) path)))
-           (when (and expected-size (/= size expected-size))
-             (error "Blob size mismatch for ~a: expected ~d bytes, got ~d"
-                    (format-digest digest) expected-size size))
-           (verify-file-digest path digest)
-           (funcall fn path))
-      (uiop:delete-directory-tree (uiop:pathname-directory-pathname path)
-                                  :validate (lambda (p) (uiop:subpathp p (staging-root)))
-                                  :if-does-not-exist :ignore))))
+         (octets (take-queued-layer repository (format-digest digest))))
+    (flet ((check-size (size)
+             (when (and expected-size (/= size expected-size))
+               (error "Blob size mismatch for ~a: expected ~d bytes, got ~d"
+                      (format-digest digest) expected-size size))))
+      (if octets
+          (progn
+            (check-size (length octets))
+            (verify-digest octets digest)
+            (funcall fn octets))
+          (let ((path (blob-download-path digest)))
+            (unwind-protect
+                 (progn
+                   (check-size (pull-blob-to-file registry repository (format-digest digest) path))
+                   (verify-file-digest path digest)
+                   (funcall fn path))
+              (uiop:delete-directory-tree (uiop:pathname-directory-pathname path)
+                                          :validate (lambda (p) (uiop:subpathp p (staging-root)))
+                                          :if-does-not-exist :ignore)))))))
 
 (defvar *requested-overlay* nil
   "Named overlay installed on top of the automatic stack. NIL keeps named overlays out.")
@@ -436,6 +569,29 @@
                                  :present t
                                  :fresh nil)))))))
 
+(defun pull-install-image (registry repository reference)
+  "What REFERENCE of REPOSITORY names, pulled and parsed: (values object
+   index-digest), the object an IMAGE-INDEX or a MANIFEST."
+  (multiple-value-bind (body status headers)
+      (pull-manifest-raw registry repository reference)
+    (declare (ignore status))
+    (let* ((index-digest (or (gethash "docker-content-digest" headers)
+                             (format-digest (compute-digest body))))
+           (json-str (etypecase body
+                       (string body)
+                       ((vector (unsigned-byte 8))
+                        (babel:octets-to-string body :encoding :utf-8))))
+           (json (yason:parse json-str))
+           (media-type (or (gethash "content-type" headers) "")))
+      (values (cond
+                ((or (search "image.index" media-type)
+                     (search "manifest.list" media-type)
+                     (equalp (gethash "mediaType" json)
+                             "application/vnd.oci.image.index.v1+json"))
+                 (from-json 'image-index json))
+                (t (from-json 'manifest json)))
+              index-digest))))
+
 (defun install-system (registry-url repository reference &key (type :cl-repo))
   "Install a CL system from an OCI registry.
    TYPE is :cl-repo (default) or :ocicl for OCICL-format packages.
@@ -448,40 +604,23 @@
         (make-install-result :path (system-install-path (repository-basename repository)
                                                         reference)
                              :registry-url registry-url)))
-    (multiple-value-bind (body status headers)
-        (pull-manifest-raw reg repository reference)
-      (declare (ignore status))
-      (let* ((index-digest (or (gethash "docker-content-digest" headers)
-                               (format-digest (compute-digest body))))
-             (json-str (etypecase body
-                         (string body)
-                         ((vector (unsigned-byte 8))
-                          (babel:octets-to-string body :encoding :utf-8))))
-             (json (yason:parse json-str))
-             (media-type (or (gethash "content-type" headers) ""))
-             (obj (cond
-                    ((or (search "image.index" media-type)
-                         (search "manifest.list" media-type)
-                         (equalp (gethash "mediaType" json)
-                                 "application/vnd.oci.image.index.v1+json"))
-                     (from-json 'image-index json))
-                    (t (from-json 'manifest json)))))
-        (let ((present (and (not (eq type :ocicl))
-                            (installed-image-result registry-url repository reference index-digest obj))))
-          (when present
-            (return-from install-system present))
-          (let ((result (if (eq type :ocicl)
-                            (install-from-ocicl-manifest reg repository obj reference registry-url)
-                            (etypecase obj
-                              (image-index (install-from-index reg repository obj registry-url
-                                                               :tag reference :index-digest index-digest))
-                              (manifest (install-from-manifest reg repository obj registry-url
-                                                               :tag reference :index-digest index-digest))))))
-            (setf (install-result-index-digest result) index-digest)
-            (when (and index-digest (install-result-path result)
-                       (uiop:directory-exists-p (install-result-path result)))
-              (record-installed-index-digest (install-result-path result) index-digest))
-            result))))))
+    (multiple-value-bind (obj index-digest) (pull-install-image reg repository reference)
+      (let ((present (and (not (eq type :ocicl))
+                          (installed-image-result registry-url repository reference index-digest obj))))
+        (when present
+          (return-from install-system present))
+        (let ((result (if (eq type :ocicl)
+                          (install-from-ocicl-manifest reg repository obj reference registry-url)
+                          (etypecase obj
+                            (image-index (install-from-index reg repository obj registry-url
+                                                             :tag reference :index-digest index-digest))
+                            (manifest (install-from-manifest reg repository obj registry-url
+                                                             :tag reference :index-digest index-digest))))))
+          (setf (install-result-index-digest result) index-digest)
+          (when (and index-digest (install-result-path result)
+                     (uiop:directory-exists-p (install-result-path result)))
+            (record-installed-index-digest (install-result-path result) index-digest))
+          result)))))
 
 (defun compute-strip-prefix (name version)
   "Compute the tarball prefix that the packager uses: \"<name>-<version>/\"."
@@ -508,6 +647,44 @@
         (resolve-manifests index :overlay *requested-overlay*
                                  :os os :arch arch :implementation implementation)
       (values source overlays os arch))))
+
+(defun install-layer-jobs (registry-url repository reference &key (type :cl-repo))
+  "((registry repository descriptor) ...): the layers INSTALL-SYSTEM of
+   REFERENCE pulls into a new directory, in its order, for
+   CALL-WITH-LAYER-QUEUE. NIL for what is not installed so (a dry run, a
+   repair, an OCICL package, a version directory that exists: the image may
+   be installed already, #515) and when the image cannot be read: the
+   install reports that. The manifests come from *PULL-CACHE* where the
+   resolution left them. An overlay's layer that the universal manifest has
+   too is listed once."
+  (unless (or *dry-run* *replace-install* (eq type :ocicl))
+    (handler-case
+        (let ((reg (pull-registry registry-url))
+              (name (repository-basename repository)))
+          (unless (and (stringp reference)
+                       (safe-path-component-p reference)
+                       (safe-path-component-p name)
+                       (uiop:directory-exists-p (system-install-path name reference)))
+            (flet ((layers (descriptor)
+                     (manifest-layers
+                      (pull-manifest reg repository
+                                     (format-digest (descriptor-digest descriptor)))))
+                   (digest (descriptor)
+                     (format-digest (descriptor-digest descriptor))))
+              (let* ((obj (pull-install-image reg repository reference))
+                     (found (etypecase obj
+                              (manifest (manifest-layers obj))
+                              (image-index
+                               (multiple-value-bind (universal overlays) (install-manifests obj)
+                                 (let ((all (and universal (copy-list (layers universal)))))
+                                   (dolist (overlay overlays all)
+                                     (dolist (layer (layers overlay))
+                                       (unless (member (digest layer) all
+                                                       :key #'digest :test #'string=)
+                                         (setf all (append all (list layer))))))))))))
+                (loop for descriptor in found
+                      collect (list reg repository descriptor))))))
+      (error () nil))))
 
 (defun install-from-index (registry repository index registry-url &key tag index-digest)
   "Install from an image index - resolve platform and pull appropriate manifests.
@@ -579,7 +756,7 @@
                                                (extract-layer-stripping-prefix file target strip-prefix))))))))
          (when config
            (drop-sibling-asds target name (config-provides config)))
-         (record-file-manifest target)))
+         (record-file-manifest target :known-digest #'written-digest)))
       ;; Create symlinks for provided system names
       (when config
         (setf dropped (drop-stale-provides-links name (config-provides config)))
@@ -632,7 +809,7 @@
                                    (lambda (file)
                                      (extract-layer-stripping-prefix file target strip-prefix))))
        (drop-sibling-asds target name (config-provides config))
-       (record-file-manifest target)))
+       (record-file-manifest target :known-digest #'written-digest)))
     (when (drop-stale-provides-links name (config-provides config))
       (setf fresh nil))
     (create-provides-symlinks name (config-provides config))
@@ -1025,8 +1202,11 @@
    shared library this image had mapped (a sync that re-extracted
    cl-stack-brotli after the HTTP layer had loaded libbrotli corrupted the
    process, MEMORY-FAULT in dlopen). Identical content leaves PATH alone.
+   During an install the digest of the octets is noted for the file
+   manifest (*WRITTEN-DIGESTS*).
    Signals an error when STREAM ends before SIZE octets."
-  (let ((buffer (make-array (min size 65536) :element-type '(unsigned-byte 8))))
+  (let ((buffer (make-array (min size 65536) :element-type '(unsigned-byte 8)))
+        (digester (and *written-digests* (make-digester))))
     (with-atomic-output-file (out path :element-type '(unsigned-byte 8) :keep-identical t)
       (loop with left = size
             while (plusp left)
@@ -1036,52 +1216,65 @@
                    (error "Layer ends inside ~a: ~d of ~d octets"
                           (uiop:native-namestring path) (- size (- left got)) size))
                  (write-sequence buffer out :end got)
-                 (decf left got))))))
+                 (when digester
+                   (digester-update digester buffer :end got))
+                 (decf left got))))
+    (when digester
+      (note-written-digest path (format-digest (digester-digest digester))))))
 
 (defun extract-tar-stream (stream target-dir &key strip-prefix)
   "Extract tar entries from STREAM to TARGET-DIR.
    When STRIP-PREFIX is given, remove that prefix from each entry name.
    Signals an error on entries that would escape TARGET-DIR (tar slip).
-   Entries whose mode has an execute bit come out executable (#388)."
-  (let ((executables '()))
-    (loop
-      (let ((header (make-array 512 :element-type '(unsigned-byte 8))))
-        (let ((bytes-read (read-sequence header stream)))
-          (when (or (< bytes-read 512) (every #'zerop header))
-            (return)))
-        (let* ((raw-name (parse-tar-name header))
-               (name (if (and strip-prefix
-                              (>= (length raw-name) (length strip-prefix))
-                              (string= raw-name strip-prefix :end1 (length strip-prefix)))
-                         (subseq raw-name (length strip-prefix))
-                         raw-name))
-               (size (parse-tar-size header))
-               (type (aref header 156)))
-          (when (and (plusp (length name))
-                     (not (string= name "./"))
-                     (not (safe-tar-entry-name-p name)))
-            (error "Refusing to extract unsafe tar entry ~s (path traversal?)" raw-name))
-          (if (or (zerop (length name)) (string= name "./"))
-              (skip-tar-data stream size)
-              (cond
-                ((or (= type (char-code #\5))
-                     (and (or (= type (char-code #\0)) (= type 0))
-                          (plusp (length name))
-                          (char= (char name (1- (length name))) #\/)))
-                 (ensure-directories-exist (merge-pathnames (format nil "~a/" name) target-dir))
-                 (skip-tar-data stream size))
-                ((or (= type (char-code #\0)) (= type 0))
-                 (let ((path (merge-pathnames name target-dir)))
-                   (ensure-directories-exist path)
-                   (install-file-from-stream path stream size)
-                   (let ((remainder (mod size 512)))
-                     (when (plusp remainder)
-                       (let ((pad (make-array (- 512 remainder) :element-type '(unsigned-byte 8))))
-                         (read-sequence pad stream))))
-                   (when (logtest #o111 (parse-tar-mode header))
-                     (push path executables))))
-                (t
-                 (skip-tar-data stream size)))))))
+   Entries whose mode has an execute bit come out executable (#388).
+   A directory is created once per call, not once per file in it:
+   ENSURE-DIRECTORIES-EXIST probes every component of the path (#579)."
+  (let ((executables '())
+        (directories (make-hash-table :test 'equal)))
+    (flet ((ensure-directory (path)
+             ;; PATH: a file in the directory, or the directory itself
+             (let ((key (directory-namestring path)))
+               (unless (gethash key directories)
+                 (ensure-directories-exist path)
+                 (setf (gethash key directories) t)))))
+      (loop
+        (let ((header (make-array 512 :element-type '(unsigned-byte 8))))
+          (let ((bytes-read (read-sequence header stream)))
+            (when (or (< bytes-read 512) (every #'zerop header))
+              (return)))
+          (let* ((raw-name (parse-tar-name header))
+                 (name (if (and strip-prefix
+                                (>= (length raw-name) (length strip-prefix))
+                                (string= raw-name strip-prefix :end1 (length strip-prefix)))
+                           (subseq raw-name (length strip-prefix))
+                           raw-name))
+                 (size (parse-tar-size header))
+                 (type (aref header 156)))
+            (when (and (plusp (length name))
+                       (not (string= name "./"))
+                       (not (safe-tar-entry-name-p name)))
+              (error "Refusing to extract unsafe tar entry ~s (path traversal?)" raw-name))
+            (if (or (zerop (length name)) (string= name "./"))
+                (skip-tar-data stream size)
+                (cond
+                  ((or (= type (char-code #\5))
+                       (and (or (= type (char-code #\0)) (= type 0))
+                            (plusp (length name))
+                            (char= (char name (1- (length name))) #\/)))
+                   (ensure-directory (merge-pathnames (format nil "~a/" name) target-dir))
+                   (skip-tar-data stream size))
+                  ((or (= type (char-code #\0)) (= type 0))
+                   (let ((path (merge-pathnames name target-dir)))
+                     (ensure-directory path)
+                     (install-file-from-stream path stream size)
+                     (let ((remainder (mod size 512)))
+                       (when (plusp remainder)
+                         (let ((pad (make-array (- 512 remainder) :element-type '(unsigned-byte 8))))
+                           (read-sequence pad stream))))
+                     (when (logtest #o111 (parse-tar-mode header))
+                       (push path executables))))
+                  (t
+                   (skip-tar-data stream size))))))))
     (mark-executable (nreverse executables))))
 
 (defun skip-tar-data (stream size)
