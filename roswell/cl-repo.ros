@@ -37,7 +37,7 @@ exec ros +Q -- $0 "$@"
 ;;; string.
 (defpackage :cl-repo-launch
   (:use :cl)
-  (:export #:setup #:*script*))
+  (:export #:setup #:start-image #:*script*))
 
 (in-package :cl-repo-launch)
 
@@ -76,7 +76,11 @@ exec ros +Q -- $0 "$@"
         (when (and parent
                    (probe-file (merge-pathnames "cl-repository-client.asd" parent)))
           parent))
-      (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")
+      ;; A copy of this script outside a client tree: the client is the
+      ;; newest cl-oci-<version>/ of CL_REPOSITORY_DEST, as in the default
+      ;; tree below (#590). A tree with no such directory stands for itself.
+      (let ((dest (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")))
+        (and dest (or (ignore-errors (newest-client dest)) dest)))
       (newest-client (merge-pathnames ".cl-repository-client/" (user-homedir-pathname)))))
 
 (defun client-and-dest (script)
@@ -96,6 +100,24 @@ exec ros +Q -- $0 "$@"
             (cond (explicit (truename explicit))
                   ((and (stringp name) (uiop:string-prefix-p "cl-oci-" name))
                    (uiop:pathname-parent-directory-pathname client))))))
+
+(defun client-directory (script)
+  "The client SCRIPT runs: the directory that holds cl-repository-client.asd,
+   or NIL when there is none to find."
+  (let ((client (ignore-errors (client-and-dest script))))
+    (and client
+         (probe-file (merge-pathnames "cl-repository-client.asd" client))
+         client)))
+
+(defun helper-file (name script)
+  "The file NAME that ships beside this script: beside SCRIPT, else in the
+   client's roswell/. A copy of the script outside a client tree (ros install
+   puts one in ~/.roswell/bin) has nothing beside it (#590). NIL when the
+   client has no such file."
+  (or (probe-file (merge-pathnames name script))
+      (let ((client (client-directory script)))
+        (and client
+             (probe-file (merge-pathnames (concatenate 'string "roswell/" name) client))))))
 
 (defun prefer-newest-releases (client dest)
   ;; CL_REPOSITORY_DEST holds NAME-VERSION/ directories, several releases
@@ -121,10 +143,10 @@ exec ros +Q -- $0 "$@"
   ;; project image (#463), with a directory per Lisp build (#408).
   (unless (or (member :quicklisp *features*)
               (uiop:getenvp "ASDF_OUTPUT_TRANSLATIONS"))
-    (let* ((key (merge-pathnames "fasl-key.lisp" script))
+    (let* ((key (helper-file "fasl-key.lisp" script))
            ;; A newer launcher can run beside an older installed client.
            (init (and (or (find-package "CL-REPO-FASL-KEY")
-                          (and (probe-file key) (load key :verbose nil :print nil)))
+                          (and key (load key :verbose nil :print nil)))
                       (find-package "CL-REPO-FASL-KEY")
                       (find-symbol "INITIALIZE-CLIENT-OUTPUT-TRANSLATIONS" "CL-REPO-FASL-KEY"))))
       (if (and init (fboundp init))
@@ -140,10 +162,10 @@ exec ros +Q -- $0 "$@"
 (defun fasl-lock (script)
   ;; A lock per fasl in that root, so parallel cl-repo images do not
   ;; delete each other's fasls mid-load (#162). The file beside this
-  ;; script; cl-repository-client/asdf-integration:fasl-lock-form loads it
-  ;; into the images cl-repo starts. Its methods stay in a saved image.
-  (let ((lock (merge-pathnames "fasl-lock.lisp" script)))
-    (when (and (not (find-package "CL-REPO-FASL-LOCK")) (probe-file lock))
+  ;; script (HELPER-FILE); cl-repository-client/asdf-integration:fasl-lock-form
+  ;; loads it into the images cl-repo starts. Its methods stay in a saved image.
+  (let ((lock (helper-file "fasl-lock.lisp" script)))
+    (when (and lock (not (find-package "CL-REPO-FASL-LOCK")))
       (load lock :verbose nil :print nil))))
 
 (defun load-client (script)
@@ -191,8 +213,8 @@ exec ros +Q -- $0 "$@"
           ;; ABCL: JNA on the class path before cffi-abcl loads with the
           ;; client (#403); abcl-jna.lisp beside this script.
           #+abcl
-          (let ((jna (merge-pathnames "abcl-jna.lisp" script)))
-            (when (probe-file jna)
+          (let ((jna (helper-file "abcl-jna.lisp" script)))
+            (when jna
               (load jna :verbose nil :print nil)
               (uiop:symbol-call :cl-repo-abcl-jna :ensure-jna)))
           (asdf:load-system "cl-repository-client")
@@ -211,6 +233,349 @@ exec ros +Q -- $0 "$@"
         (funcall (fdefinition (list 'setf (uiop:find-symbol* '#:environment-variable '#:process-protocol)))
                  (uiop:native-namestring (uiop:pathname-parent-directory-pathname client))
                  "CL_REPOSITORY_DEST")))))
+
+;;; The saved image, started from this script (#589). roswell/cl-repo starts
+;;; the saved image (#535) before Roswell runs. A copy of this script that
+;;; `ros install` made is started by Roswell itself (bin/cl-repo, on Windows
+;;; bin/cl-repo.cmd) and has no launcher beside it. So the script looks for an
+;;; image before it loads the client, by roswell/cl-repo's rules: built once
+;;; per client and Lisp under a lock, a build record, a stamp, a probe, one
+;;; rebuild, a failed build remembered for an hour. SBCL only. Plain CL + UIOP.
+;;; Its files are cl-repo-ros* in the directory roswell/cl-repo would use for
+;;; this client path (<images>/<client>/<lisp>/): each launcher keeps its own
+;;; image, record, stamp and lock. CL_REPO_SCRIPT=1 says the choice is made
+;;; (roswell/cl-repo sets it when it runs the script, the image when its SBCL
+;;; is gone): load the client.
+(defvar *run* 'run-command
+  "The function that runs a command, as RUN-COMMAND does. The tests bind it.")
+
+(defvar *pause* 'sleep
+  "The function that waits (seconds) between two looks at a build lock.")
+
+(defun note (control &rest args)
+  (format *error-output* "~&cl-repo: ~?~%" control args)
+  (finish-output *error-output*))
+
+(defun run-command (command &key (input t) (output t) environment timeout)
+  "Run COMMAND, a list of strings. INPUT and OUTPUT: T for this process's, NIL
+   for none, a pathname for that file; the error output goes with OUTPUT.
+   ENVIRONMENT: (name . value) pairs set for the command. Returns the exit
+   code, or :TIMEOUT when the command still runs after TIMEOUT seconds: it is
+   stopped then."
+  #-sbcl (declare (ignore command input output environment timeout))
+  #-sbcl (error "cl-repo: no saved image on this Lisp")
+  #+sbcl
+  (let* ((names (mapcar #'car environment))
+         (kept (remove-if (lambda (entry)
+                            (let ((end (position #\= entry :start 1)))
+                              (member (subseq entry 0 end) names :test #'string-equal)))
+                          (sb-ext:posix-environ)))
+         (process (sb-ext:run-program
+                   (first command) (rest command)
+                   :search t :wait (not timeout)
+                   :input input :output output :if-output-exists :supersede
+                   :error (if (pathnamep output) :output output)
+                   :environment (append (loop for (name . value) in environment
+                                              collect (format nil "~a=~a" name value))
+                                        kept))))
+    (when timeout
+      (loop with deadline = (+ (get-internal-real-time)
+                               (* timeout internal-time-units-per-second))
+            while (sb-ext:process-alive-p process)
+            do (when (> (get-internal-real-time) deadline)
+                 (ignore-errors (sb-ext:process-kill process 9))
+                 (return-from run-command :timeout))
+               (sleep 0.05)))
+    (sb-ext:process-exit-code process)))
+
+(defun runtime-option-p (args)
+  "Whether ARGS hold an SBCL runtime option before any --. A saved image takes
+   such a word for itself, so that command line runs the script (#566)."
+  (loop for arg in args
+        until (string= arg "--")
+        thereis (member arg '("--dynamic-space-size" "--control-stack-size" "--tls-limit"
+                              "--merge-core-pages" "--no-merge-core-pages")
+                        :test #'string=)))
+
+(defun heap-megabytes ()
+  "SBCL's dynamic-space size in MB for the image, a string, by
+   roswell/cl-repo's rule: CL_REPO_DYNAMIC_SPACE_MB, 4096 when unset, NIL
+   (the size the image was built with) when empty or 0."
+  (let ((value (uiop:getenv "CL_REPO_DYNAMIC_SPACE_MB")))
+    (cond ((null value) "4096")
+          ((member value '("" "0") :test #'string=) nil)
+          ((every #'digit-char-p value) value)
+          (t (note "CL_REPO_DYNAMIC_SPACE_MB must be a size in MB, empty or 0 (got '~a')" value)
+             (uiop:quit 2)))))
+
+(defun image-root ()
+  "Where saved images live: CL_REPO_IMAGE_DIR, else
+   ${XDG_CACHE_HOME:-~/.cache}/common-lisp/cl-repo/images/."
+  (or (uiop:getenv-absolute-directory "CL_REPO_IMAGE_DIR")
+      (merge-pathnames "common-lisp/cl-repo/images/"
+                       (or (uiop:getenv-absolute-directory "XDG_CACHE_HOME")
+                           (merge-pathnames ".cache/" (user-homedir-pathname))))))
+
+(defun roswell-lisp ()
+  "Roswell's name of the Lisp that runs this script (sbcl-bin/2.6.11), or NIL
+   outside Roswell."
+  (let ((opt (uiop:find-symbol* '#:opt '#:ros nil)))
+    (and opt (fboundp opt) (ignore-errors (funcall opt "impl")))))
+
+(defun image-plan (script args)
+  "What running ARGS in the saved image takes, a plist of the client, the Lisp
+   and the image's files, or NIL when this run loads the client."
+  #-sbcl (declare (ignore script args))
+  #+sbcl
+  (unless (or *client-loaded*
+              (equal (uiop:getenv "CL_REPO_IMAGE") "0")
+              (uiop:getenvp "CL_REPO_SAVE_IMAGE")
+              (uiop:getenvp "CL_REPO_SCRIPT")
+              (runtime-option-p args))
+    (let ((client (client-directory script)))
+      (when client
+        (let* ((dest (nth-value 1 (client-and-dest script)))
+               (lisp (roswell-lisp))
+               (key (if lisp
+                        (substitute #\- #\/ lisp)
+                        (format nil "sbcl-~a" (lisp-implementation-version))))
+               (device (pathname-device client))
+               (directory (merge-pathnames
+                           (format nil "~@[~a/~]~{~a/~}~a/"
+                                   (and (stringp device) (plusp (length device)) device)
+                                   (remove-if-not #'stringp (rest (pathname-directory client)))
+                                   key)
+                           (image-root)))
+               (base (if (uiop:os-windows-p) "cl-repo-ros.exe" "cl-repo-ros"))
+               (own (probe-file (merge-pathnames "roswell/cl-repo.ros" client))))
+          (flet ((file (prefix suffix)
+                   (merge-pathnames (concatenate 'string prefix base suffix) directory)))
+            (list :client client :dest dest :lisp lisp :key key
+                  :heap (heap-megabytes)
+                  ;; the client's own script builds the image: its helper
+                  ;; files are beside it
+                  :script (or own script)
+                  :image (file "" "") :stamp (file "" ".stamp") :built (file "" ".build")
+                  :failed (file "" ".failed") :lock (file "" ".lock") :log (file "" ".log")
+                  ;; same type as the image, for RENAME-FILE
+                  :tmp (file (format nil "tmp-~36r-" (random (expt 36 6) (make-random-state t)))
+                             ""))))))))
+
+(defun first-line (file)
+  (with-open-file (in file :if-does-not-exist nil)
+    (and in (read-line in nil nil))))
+
+(defun write-first-line (file line)
+  (with-open-file (out file :direction :output :if-exists :supersede)
+    (write-line line out))
+  t)
+
+(defun file-size (file)
+  (with-open-file (in file :element-type '(unsigned-byte 8))
+    (file-length in)))
+
+(defun dest-names (dest)
+  "A checksum of the directory names in DEST, the packages of the client's
+   tree: a package removed with its native library changes it (#567)."
+  (if (and dest (probe-file dest))
+      (let ((sum 0))
+        (dolist (name (sort (loop for dir in (directory (merge-pathnames "*/" dest)
+                                                        #+sbcl :resolve-symlinks #+sbcl nil)
+                                  collect (car (last (pathname-directory dir))))
+                            #'string<)
+                      sum)
+          (loop for char across (concatenate 'string name "/")
+                do (setf sum (mod (+ (* sum 31) (char-code char)) 4294967291)))))
+      "none"))
+
+(defun image-key (plan &rest more)
+  "One line that names what PLAN's image is for: the client, the Lisp, the
+   client's tree, then MORE."
+  (destructuring-bind (&key client key dest &allow-other-keys) plan
+    (format nil "~{~a~^ ~}"
+            (list* (namestring client) key (if dest (namestring dest) "-") more))))
+
+(defun platform-name ()
+  (format nil "~(~a-~a~)" (uiop:operating-system) (uiop:architecture)))
+
+(defun stamp-key (plan)
+  "What PLAN's image was built and last started under."
+  (image-key plan (platform-name) (dest-names (getf plan :dest))
+             (file-size (getf plan :image))))
+
+(defun sources-newer-p (client file)
+  "Whether a source of CLIENT (src/, roswell/, its .asd files) is newer than
+   FILE."
+  (let ((date (or (uiop:safe-file-write-date file) 0)))
+    (some (lambda (wild)
+            (some (lambda (source)
+                    (> (or (uiop:safe-file-write-date source) 0) date))
+                  (directory (merge-pathnames wild client)
+                             #+sbcl :resolve-symlinks #+sbcl nil)))
+          '("*.asd" "roswell/*.lisp" "roswell/*.ros" "src/**/*.lisp"))))
+
+(defun stale-build-p (plan)
+  "PLAN's image was built for another client, Lisp or tree, or the client's
+   sources changed since."
+  (destructuring-bind (&key client image built &allow-other-keys) plan
+    (or (not (equal (first-line built) (image-key plan)))
+        (sources-newer-p client image))))
+
+(defun stamp-current-p (plan)
+  (destructuring-bind (&key image stamp &allow-other-keys) plan
+    (let ((stamped (uiop:safe-file-write-date stamp))
+          (built (uiop:safe-file-write-date image)))
+      (and stamped built (<= built stamped)
+           (equal (first-line stamp) (stamp-key plan))))))
+
+(defun failed-recently-p (plan)
+  "A build of PLAN's image failed within the hour and the client's sources
+   have not changed since. Deleting the .failed file retries at once."
+  (destructuring-bind (&key client failed &allow-other-keys) plan
+    (let ((date (uiop:safe-file-write-date failed)))
+      (and date
+           (equal (first-line failed) (image-key plan (platform-name)))
+           (< (- (get-universal-time) date) 3600)
+           (not (sources-newer-p client failed))))))
+
+(defun probe-image (plan)
+  "Does PLAN's image start? --version with no input, 20 s. 0 when it does."
+  (funcall *run* (list (uiop:native-namestring (getf plan :image))
+                       "--end-runtime-options" "--version")
+           :input nil :output nil :timeout 20))
+
+(defun replace-file (new file)
+  "Rename NEW onto FILE. Windows does not delete an image that runs, but
+   renames it: the old one is moved aside, and a later build removes it."
+  (when (probe-file file)
+    (handler-case (delete-file file)
+      (file-error ()
+        (rename-file file (merge-pathnames
+                           (format nil "old-~36r-~a" (random (expt 36 6) (make-random-state t))
+                                   (file-namestring file))
+                           file)))))
+  (rename-file new file))
+
+(defun run-build (plan)
+  "Build PLAN's image: the client's script under Roswell with
+   CL_REPO_SAVE_IMAGE naming a temporary file, its output in the log, then
+   the file renamed onto the image. True when the image is there."
+  (destructuring-bind (&key image tmp log built failed script lisp heap &allow-other-keys) plan
+    (dolist (old (directory (make-pathname :name :wild :type :wild :defaults image)))
+      (when (uiop:string-prefix-p "old-" (file-namestring old))
+        (ignore-errors (delete-file old))))
+    (let ((code (funcall *run*
+                         `("ros" ,@(and lisp (list "-L" lisp))
+                           ,@(and heap (list (format nil "dynamic-space-size=~a" heap)))
+                           "+Q" "--" ,(uiop:native-namestring script))
+                         :input nil :output log
+                         :environment `(("CL_REPO_SAVE_IMAGE" . ,(namestring tmp))))))
+      (cond ((and (eql code 0) (probe-file tmp) (plusp (file-size tmp)))
+             (replace-file tmp image)
+             (write-first-line built (image-key plan))
+             (when (probe-file failed)
+               (delete-file failed))
+             t)
+            (t (when (probe-file tmp)
+                 (ignore-errors (delete-file tmp)))
+               nil)))))
+
+(defun take-build-lock (lock image)
+  "Create the file LOCK, waiting while another process holds it; one that is
+   30 minutes old is a build that was killed. NIL when it cannot be made."
+  (loop with tries = 0
+        do (let ((stream (ignore-errors
+                           (open lock :direction :output :if-exists nil
+                                      :if-does-not-exist :create))))
+             (when stream
+               (close stream)
+               (return t)))
+           (let ((date (uiop:safe-file-write-date lock)))
+             (cond ((null date)
+                    ;; no lock there: the directory is not writable, or the
+                    ;; holder has just let go
+                    (when (> (incf tries) 3)
+                      (return nil)))
+                   ((> (- (get-universal-time) date) 1800)
+                    (ignore-errors (delete-file lock)))
+                   (t (note "waiting for another build of ~a" (uiop:native-namestring image))
+                      (funcall *pause* 3))))))
+
+(defun build-image (plan why)
+  "Build PLAN's image under its lock, unless another process did while this
+   one waited. WHY: :MISSING, :STALE or :BROKEN (it does not start). True when
+   the image is there to use."
+  (destructuring-bind (&key image lock &allow-other-keys) plan
+    (ensure-directories-exist image)
+    (when (take-build-lock lock image)
+      (unwind-protect
+           (and (or (ecase why
+                      (:missing (probe-file image))
+                      (:stale (and (probe-file image) (not (stale-build-p plan))))
+                      (:broken (eql (probe-image plan) 0)))
+                    (run-build plan))
+                t)
+        (ignore-errors (delete-file lock))))))
+
+(defun ensure-image (plan)
+  "True when PLAN's image is to run this command: there, built for this
+   client, Lisp and tree, and starting; built or rebuilt when it has to be."
+  (destructuring-bind (&key image log failed &allow-other-keys) plan
+    (flet ((checked (built)
+             ;; a new build is probed once; a slow answer still runs it
+             (case (and built (probe-image plan))
+               (0 (write-first-line (getf plan :stamp) (stamp-key plan)))
+               (:timeout t)
+               (t (note "the saved image could not be built; loading the client (see ~a)"
+                        (uiop:native-namestring log))
+                  (ignore-errors
+                    (write-first-line failed (image-key plan (platform-name))))
+                  nil))))
+      (cond ((failed-recently-p plan) nil)
+            ((not (probe-file image))
+             (note "building the saved image ~a (once per client and Lisp)"
+                   (uiop:native-namestring image))
+             (checked (build-image plan :missing)))
+            ((stale-build-p plan)
+             (note "rebuilding the saved image ~a (the client's sources or CL_REPOSITORY_DEST changed)"
+                   (uiop:native-namestring image))
+             (checked (build-image plan :stale)))
+            ((stamp-current-p plan) t)
+            (t (case (probe-image plan)
+                 (0 (write-first-line (getf plan :stamp) (stamp-key plan)))
+                 (:timeout t)
+                 (t (checked (build-image plan :broken)))))))))
+
+(defun saved-image (script args)
+  "The plan (IMAGE-PLAN) of the saved image that is to run ARGS, built when
+   it has to be, or NIL when this run loads the client. An error on the way
+   is reported and loads the client."
+  (handler-case
+      (let ((plan (image-plan (merge-pathnames script) args)))
+        (and plan (ensure-image plan) plan))
+    (error (e)
+      (note "no saved image this time: ~a" e)
+      nil)))
+
+(defun run-image (plan args)
+  "Run ARGS in PLAN's image, on this process's streams. Its exit code."
+  (destructuring-bind (&key image heap &allow-other-keys) plan
+    (funcall *run* `(,(uiop:native-namestring image)
+                     ,@(and heap (list "--dynamic-space-size" heap))
+                     "--end-runtime-options" ,@args))))
+
+(defun start-image (script args)
+  "Run the command ARGS in the saved image and leave with its exit code, when
+   this run is to use one (SAVED-IMAGE). Returns when the script is to load
+   the client. SCRIPT: this file's pathname."
+  (let ((plan (saved-image script args)))
+    (when plan
+      (let ((code (handler-case (run-image plan args)
+                    ;; Ctrl-C reaches the image too: leave as it does
+                    #+sbcl (sb-sys:interactive-interrupt () 130))))
+        (uiop:quit (cond ((not (integerp code)) 1)
+                         ((<= 0 code 255) code)
+                         (t (max 1 (ldb (byte 8 0) code)))))))))
 
 (defun setup (script)
   "Configure this process for cl-repo from the environment; load the client
@@ -232,9 +597,17 @@ exec ros +Q -- $0 "$@"
       (unless *client-loaded*
         (load-client script)
         (setf *client-loaded* t))
-      (default-dest))))
+      (default-dest)
+      ;; The launcher's word to this process alone (START-IMAGE): the cl-repo
+      ;; commands it starts choose for themselves.
+      (when (uiop:getenvp "CL_REPO_SCRIPT")
+        (uiop:symbol-call :process-protocol :unset-environment-variable "CL_REPO_SCRIPT")))))
 
 (in-package :cl-user)
+
+;; A saved image for this client and Lisp runs the command, and this process
+;; ends with its exit code (#589); else on to loading the client.
+(cl-repo-launch:start-image *load-pathname* ros:*argv*)
 
 ;; Script run: configure this process and load the client. The saved image
 ;; calls the same function at start (IMAGE-TOPLEVEL below).
@@ -785,13 +1158,16 @@ exec ros +Q -- $0 "$@"
       (when (probe-file file)
         (handler-case (delete-file file)
           (file-error () nil))))
-    (nth-value 2 (uiop:run-program
-                  (append (list "ros" (format nil "dynamic-space-size=~d"
-                                              (floor (sb-ext:dynamic-space-size) (* 1024 1024)))
-                                "+Q" "--" (uiop:native-namestring cl-repo-launch:*script*))
-                          args)
-                  :input :interactive :output :interactive :error-output :interactive
-                  :ignore-error-status t))))
+    (progn
+      ;; the script is not to build an image of its own for this run (#589)
+      (setf (process-protocol:environment-variable "CL_REPO_SCRIPT") "1")
+      (nth-value 2 (uiop:run-program
+                    (append (list "ros" (format nil "dynamic-space-size=~d"
+                                                (floor (sb-ext:dynamic-space-size) (* 1024 1024)))
+                                  "+Q" "--" (uiop:native-namestring cl-repo-launch:*script*))
+                            args)
+                    :input :interactive :output :interactive :error-output :interactive
+                    :ignore-error-status t)))))
 
 #+sbcl
 (defun image-toplevel ()
