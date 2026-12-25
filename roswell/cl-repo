@@ -267,6 +267,11 @@ fi
 if [ -n "$use_image" ]; then
   set -- "$image" ${heap:+--dynamic-space-size "$heap"} --end-runtime-options "$@"
 else
+  # The choice is made here: cl-repo.ros, which starts an image of its own
+  # when Roswell runs it with no launcher (#589), loads the client. It clears
+  # the variable once the client is loaded.
+  CL_REPO_SCRIPT=1
+  export CL_REPO_SCRIPT
   set -- ros ${heap:+"dynamic-space-size=$heap"} +Q -e "$ports" -- "$here/cl-repo.ros" "$@"
 fi
 if [ -z "$testing" ]; then

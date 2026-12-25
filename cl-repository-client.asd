@@ -50,6 +50,7 @@
                (:file "own-overlay-test")
                (:file "commands-test")
                (:file "saved-image-test")
+               (:file "script-image-test")
                (:file "image-setup-test")
                (:file "all"))
   :perform (test-op (o c)

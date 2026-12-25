@@ -112,6 +112,35 @@ first runs: one builds, the others wait on the lock, then use its image.
   loads user systems) resolves through the restored registry, exactly as in a
   script run.
 
+## roswell/cl-repo.ros with no launcher (cl-repository#589)
+
+`ros install <client>/roswell/cl-repo.ros` copies the script alone to
+`~/.roswell/bin` and Roswell runs it (`bin/cl-repo`, on Windows
+`bin/cl-repo.cmd`): `roswell/cl-repo` is not in that path. So the script looks
+for an image before it loads the client (`cl-repo-launch:start-image`, its
+first call), by the rules above, in plain CL + UIOP:
+
+- The same images root and `<client>/<lisp-key>/` directory. `<client>` is
+  the client directory as the Lisp names it (drive and directory names,
+  symlinks not resolved on Windows); `<lisp-key>` is Roswell's name of the
+  running Lisp (`ros:opt "impl"`, `/` as `-`).
+- Its own files, `cl-repo-ros` (`cl-repo-ros.exe`) with `.build`, `.stamp`,
+  `.failed`, `.lock` (a file) and `.log`: the two launchers never share an
+  image or a record, also when the directory is the same.
+- Image mode: SBCL, `CL_REPO_IMAGE` not `0`, no `CL_REPO_SAVE_IMAGE`, no
+  `CL_REPO_SCRIPT`, no runtime option before any `--`, and a client directory
+  found. The build runs `ros -L <impl> [dynamic-space-size=<heap>] +Q --
+  <client>/roswell/cl-repo.ros` with `CL_REPO_SAVE_IMAGE` set.
+- `CL_REPO_SCRIPT=1`: the launcher's word that this run loads the client.
+  `roswell/cl-repo` sets it when it runs the script, the image when its SBCL
+  is gone. The script clears it once the client is loaded.
+- Not carried over: the test completion marker (`CL_REPO_TEST_MARKER`).
+- A copy outside a client tree takes `fasl-lock.lisp`, `fasl-key.lisp` and
+  `abcl-jna.lisp` from the client's `roswell/` (cl-repository#590), and with
+  `CL_REPOSITORY_DEST` its client is the newest `cl-oci-<version>/` there.
+
+Tests: `tests/client/script-image-test.lisp`.
+
 ## install.sh
 
 Its `check_client` runs `cl-repo --version` over the new release: that run
