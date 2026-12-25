@@ -1,17 +1,21 @@
 ---
 system: cl-repository-client
 test-system: cl-repository-client/tests
-brief: own-overlay-brief.md
+brief: saved-image-brief.md
 ---
 
-cl-repository#506: `cl-repo test` / `cl-repo sync` in a clean clone supply the
-tested system's own published natives (`native/`, `grovel-cache/`) for the
-checkout's exact .asd version.
+cl-repository#535: `cl-repo` starts a saved SBCL executable of the loaded
+client (built at install and on first need, per client directory and Roswell
+Lisp) instead of loading the client from fasls in every process.
 
-Implement `src/client/own-overlay.lisp` (package
-`cl-repository-client/own-overlay`) as `own-overlay-brief.md` says, the default
-INSTALL through the client's existing install path, `:own-overlay` on
-`cmd-test` / `cmd-sync`, and `--no-own-overlay` in `roswell/cl-repo.ros`
-(help text included). Sealed tests: `tests/client/own-overlay-test.lisp`; the
-rest of the client suite stays green. Demo: `cl-repo test` in a clean clone of
-event-backend-libuv with no libuv on the library path.
+Implement as `saved-image-brief.md` says: image mode in `roswell/cl-repo`
+(path, stamp, probe, one rebuild, lock, failed-build fallback, heap and
+`--end-runtime-options`, the #280 test marker kept), the
+`CL_REPO_SAVE_IMAGE` save step and the saved toplevel in `roswell/cl-repo.ros`
+(one setup function shared by the script and the image restore), install.sh's
+note that its check builds the image, the help text and README for
+`CL_REPO_IMAGE` / `CL_REPO_IMAGE_DIR`. Follow lisp-workspace's
+`scripts/lisp-mcp.sh` for the stamp / probe / lock code. Sealed tests:
+`tests/client/saved-image-test.lisp`; the rest of the client suite stays
+green. Report `cl-repo --version` times (script vs image) on macOS, and on
+Windows through the windows CI leg when the coordinator runs it.
