@@ -161,7 +161,7 @@
 ("cl-stack-ssl" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cl-stack-ssl" :ref nil :branch nil :tag nil)
-  :version "github-9e297b5da2738f76d096a72691e24d0a0a387701"))
+  :version "github-aae48f9c094caba0b5400a04e456b79cfb1ba037"))
 ("http-backend-async" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-backend-async" :ref nil :branch nil :tag nil)
