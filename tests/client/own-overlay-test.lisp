@@ -179,10 +179,9 @@
 
 (deftest install-own-version-refuses-a-denied-system-already-installed
   "#559: source policy denies the system: an installed tree is not used."
-  (with-dirs ((store (%scratch "store")))
-    (let* ((cl-repository-client/installer::*systems-root* store)
-           (local (cl-repository-client/installer:system-install-path
-                   (cl-oci/system-names:oci-package-name "oo-559") "1.0.0")))
+  (with-dirs ((data (%scratch "data")))
+    (let* ((cl-repository-client/installer:*systems-root* (merge-pathnames "systems/" data))
+           (local (merge-pathnames "own-overlay/systems/oo-559/1.0.0/" data)))
       (%put local ".cl-repo-digest" "sha256:abc")
       (ok (cl-repository-client/installer:installed-index-digest local)
           "the fake install is recognised")
@@ -192,6 +191,26 @@
       (cl-repository-client/source-policy:with-policy-overrides (:deny '("oo-559"))
         (ok (null (%oo :install-own-version "oo-559" "1.0.0"))
             "denied: not used")))))
+
+(deftest install-own-version-stays-out-of-the-systems-store
+  "#594: the published copy is installed beside the systems store, in
+   own-overlay/systems/, where no ASDF :tree scan finds it in place of the
+   checkout. A copy in the systems store is not what it uses."
+  (with-dirs ((data (%scratch "data")))
+    (let* ((store (merge-pathnames "systems/" data))
+           (cl-repository-client/installer:*systems-root* store)
+           (cl-repository-client/quickload:*registries* '())
+           (in-store (merge-pathnames "oo-594/1.0.0/" store))
+           (own (merge-pathnames "own-overlay/systems/oo-594/1.0.0/" data)))
+      (%put in-store ".cl-repo-digest" "sha256:abc")
+      (ok (null (%oo :install-own-version "oo-594" "1.0.0"))
+          "a tree in the systems store is not the own overlay's install")
+      (%put own ".cl-repo-digest" "sha256:abc")
+      (ok (equal (truename own) (truename (%oo :install-own-version "oo-594" "1.0.0")))
+          "the tree beside the store is")
+      (ok (equal (truename store)
+                 (truename (cl-repository-client/installer:systems-root)))
+          "the systems root is unchanged afterwards"))))
 
 (deftest supply-own-overlay-continue-gives-no-unavailable-warning
   "#560: a handler that invokes CONTINUE (offline) gets no second warning."

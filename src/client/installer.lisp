@@ -71,7 +71,9 @@
            #:client-tree-package
            #:install-result-present
            #:call-with-layer-queue
-           #:install-layer-jobs))
+           #:install-layer-jobs
+           #:*systems-root*
+           #:store-directory))
 (in-package :cl-repository-client/installer)
 
 (defvar *systems-root* nil

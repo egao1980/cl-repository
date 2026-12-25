@@ -5,7 +5,7 @@
   (:import-from :cl-oci/system-names #:oci-package-name)
   (:import-from :cl-repository-client/installer
                 #:install-system #:install-result-path #:system-install-path
-                #:installed-index-digest)
+                #:installed-index-digest #:*systems-root* #:store-directory)
   (:import-from :cl-repository-client/quickload #:*registries*)
   (:import-from :cl-repository-client/registry-entry #:registry-url #:registry-namespace #:registry-type)
   (:import-from :cl-repository-client/source-policy #:system-denied-p #:registry-allowed-p)
@@ -136,16 +136,26 @@
                          (char= (char text (1- ve)) #\"))
                 (subseq text (1+ vs) (1- ve)))))))))
 
+(defun own-overlay-systems-root ()
+  "Where INSTALL-OWN-VERSION installs: own-overlay/systems/ beside the
+   systems store. The systems store is an ASDF :tree, and a copy of the
+   system under test there shadowed the checkout in a later ASDF load
+   (#594); this directory is not searched."
+  (store-directory "own-overlay/systems"))
+
 (defun install-own-version (name version)
   "The default INSTALL of SUPPLY-OWN-OVERLAY: install NAME at exactly
    VERSION (its platform overlay included) from the registries source policy
    allows, through INSTALL-SYSTEM as dependencies are, and return the install
-   directory. NIL when no registry has that tag. Not recorded in cl-repo.lock.
-   A tree already installed from a registry is used with no network call.
+   directory. The install goes to OWN-OVERLAY-SYSTEMS-ROOT, outside the
+   systems store, so no ASDF search finds it in place of the checkout (#594).
+   NIL when no registry has that tag. Not recorded in cl-repo.lock.
+   A tree already installed there is used with no network call.
    Needs *REGISTRIES* (CMD-SYNC fills it)."
   (check-type name string)
   (check-type version string)
-  (let* ((package (oci-package-name name))
+  (let* ((*systems-root* (own-overlay-systems-root))
+         (package (oci-package-name name))
          (local (system-install-path package version)))
     (cond
       ;; denied first: an installed tree of a denied system is not used (#559)
