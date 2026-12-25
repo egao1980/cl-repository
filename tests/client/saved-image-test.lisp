@@ -304,6 +304,113 @@
           (ok (probe-file (%image-path env :client other)) (%image-path env :client other))
           (ok (not (probe-file (%image-path env)))))))))
 
+;;; Rebuild rules (cl-repository#567)
+
+(defun %dest-env (dir)
+  (list (format nil "CL_REPOSITORY_DEST=~a" (%physical dir))))
+
+(defun %new-dest (env name)
+  (let ((dir (merge-pathnames (format nil "~a/" name) (%env-root env))))
+    (ensure-directories-exist dir)
+    dir))
+
+(defun %touch-source (env)
+  "A client source edited after the image (or the failed build): a second
+   later, so a whole-second file system still orders it."
+  (sleep 1.1)
+  (let ((file (merge-pathnames "src/edited.lisp" (%env-client env))))
+    (ensure-directories-exist file)
+    (with-open-file (o file :direction :output :if-exists :supersede :if-does-not-exist :create)
+      (write-line "(in-package :cl-user)" o))))
+
+(deftest issue-567-a-failed-build-is-retried-once-the-sources-change
+  (%posix-only
+    (%with-env (env)
+      (%touch-source env)
+      (let ((dest (%dest-env (%new-dest env "dest"))))
+        (%run env '("--version") :extra-env (cons "FAKE_BUILD=fail" dest))
+        (ok (probe-file (concatenate 'string (%image-path env) ".failed")) "failure recorded")
+        (%touch-source env)
+        (%clear-calls env)
+        (multiple-value-bind (code out err) (%run env '("list") :extra-env dest)
+          (declare (ignore out))
+          (ok (eql code 0) err)
+          (ok (= 1 (length (%ros-calls env :build))) (format nil "one new build: ~s" (%calls env)))
+          (ok (null (%ros-calls env :script)) "the image runs")
+          (ok (not (probe-file (concatenate 'string (%image-path env) ".failed")))
+              "the failure record is gone"))))))
+
+(deftest issue-567-a-failed-build-is-retried-after-an-hour
+  (%posix-only
+    (%with-env (env)
+      (let ((dest (%dest-env (%new-dest env "dest")))
+            (failed (concatenate 'string (%image-path env) ".failed")))
+        (%run env '("--version") :extra-env (cons "FAKE_BUILD=fail" dest))
+        (uiop:run-program (list "touch" "-t" "202001010000" failed))
+        (%clear-calls env)
+        (multiple-value-bind (code out err) (%run env '("list") :extra-env dest)
+          (declare (ignore out))
+          (ok (eql code 0) err)
+          (ok (= 1 (length (%ros-calls env :build))) (format nil "one new build: ~s" (%calls env)))
+          (ok (null (%ros-calls env :script)) "the image runs"))))))
+
+(deftest issue-567-an-edited-client-source-rebuilds-the-image
+  (%posix-only
+    (%with-env (env)
+      (let ((dest (%dest-env (%new-dest env "dest"))))
+        (%run env '("--version") :extra-env dest)
+        (%touch-source env)
+        (%clear-calls env)
+        (multiple-value-bind (code out err) (%run env '("list") :extra-env dest)
+          (declare (ignore out))
+          (ok (eql code 0) err)
+          (ok (search "rebuilding the saved image" err) err)
+          (ok (= 1 (length (%ros-calls env :build))) (format nil "one rebuild: ~s" (%calls env)))
+          (ok (equal "--dynamic-space-size 4096 --end-runtime-options list"
+                     (car (last (%image-calls env))))
+              (format nil "~s" (%image-calls env))))
+        (%clear-calls env)
+        (%run env '("list") :extra-env dest)
+        (ok (null (%ros-calls env)) (format nil "then no more builds: ~s" (%calls env)))))))
+
+(deftest issue-567-another-client-tree-rebuilds-the-image
+  "CL_REPOSITORY_DEST names another tree: the image loaded its dependencies
+   from the old one, so it is built again."
+  (%posix-only
+    (%with-env (env)
+      (%run env '("--version") :extra-env (%dest-env (%new-dest env "dest-a")))
+      (%clear-calls env)
+      (multiple-value-bind (code out err)
+          (%run env '("list") :extra-env (%dest-env (%new-dest env "dest-b")))
+        (declare (ignore out))
+        (ok (eql code 0) err)
+        (ok (= 1 (length (%ros-calls env :build))) (format nil "one rebuild: ~s" (%calls env)))
+        (ok (null (%ros-calls env :script)) "the image runs")))))
+
+(deftest issue-567-a-changed-client-tree-probes-the-image
+  "A package directory removed from the client's tree (its native library
+   with it) under a valid stamp: the image is probed, and one that no longer
+   starts is rebuilt."
+  (%posix-only
+    (%with-env (env)
+      (let* ((dir (%new-dest env "dest"))
+             (dest (%dest-env dir))
+             (package (merge-pathnames "native-lib-1.0/" dir)))
+        (ensure-directories-exist package)
+        (%run env '("--version") :extra-env dest)
+        (uiop:delete-directory-tree package :validate t)
+        (with-open-file (o (%env-broken env) :direction :output :if-exists :supersede))
+        (%clear-calls env)
+        (multiple-value-bind (code out err) (%run env '("list") :extra-env dest)
+          (declare (ignore out))
+          (ok (eql code 0) err)
+          (ok (member "--end-runtime-options --version" (%image-calls env) :test #'equal)
+              (format nil "probed: ~s" (%image-calls env)))
+          (ok (= 1 (length (%ros-calls env :build))) (format nil "one rebuild: ~s" (%calls env)))
+          (ok (equal "--dynamic-space-size 4096 --end-runtime-options list"
+                     (car (last (%image-calls env))))
+              (format nil "~s" (%image-calls env))))))))
+
 (defvar *elapsed* 0)
 
 (defun %elapsed (thunk)

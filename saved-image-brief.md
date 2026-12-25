@@ -29,10 +29,18 @@ Windows.
     `<cache>/common-lisp/cl-repo/*/<release path>`) drops a release's images
     with its fasls. No change to install.sh's pruning.
 - Stamp: `<image>.stamp`, one line: client directory, lisp key, `uname -s`,
-  `uname -r`, `uname -m`, image size in bytes (lisp-mcp.sh's `stamp_key`).
+  `uname -r`, `uname -m`, the client's tree (`CL_REPOSITORY_DEST`, physical),
+  a checksum of its package directory names, image size in bytes (lisp-mcp.sh's
+  `stamp_key`). A package removed with its native library changes it: the
+  image is probed and rebuilt when it does not start (#567).
+- Build record: `<image>.build`, one line: client directory, lisp key, the
+  client's tree. Another value, or a client source (`src/`, `roswell/`,
+  top-level `*.asd`) newer than the image, rebuilds it (#567).
 - Build lock: directory `<image>.lock`; stale after 30 min. Built into a
   temporary file beside the image and renamed onto it.
-- Failed build: `<image>.failed` holds the stamp key of the attempt.
+- Failed build: `<image>.failed` holds the key of the attempt (client, lisp
+  key, OS, client's tree). It holds for an hour or until a client source is
+  newer than it; deleting it retries at once (#567).
 
 ## roswell/cl-repo (the launcher)
 
