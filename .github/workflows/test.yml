@@ -1094,19 +1094,85 @@ jobs:
           CL_REPOSITORY_DEST="$RUNNER_TEMP/current-453" \
             ros -L abcl-bin +Q -- "$client/roswell/cl-repo.ros" --version
 
-      # The release above has its own dependency snapshot. This checkout
-      # can already require newer versions (process-protocol 0.14.0, #382).
-      - name: Fetch current dependencies for the ABCL checkout launcher
+  # cl-repository#574: ci-action-abcl runs the published client, so an
+  # ABCL-only client fix stayed red on its own PR (#571). This job runs the
+  # checkout's client on ABCL: its dependencies, its cl-repo.ros, an install
+  # (layer extraction) and the test runner.
+  checkout-client-abcl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CL_REPOSITORY_LISP: abcl-bin
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup-roswell
+        with:
+          install-sbcl: "false"
+          lisp: abcl-bin
+
+      - name: ABCL is Roswell's default (roswell/cl-repo runs it)
+        run: ros use abcl-bin
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Java options for JNA
+        run: |
+          echo "JAVA_TOOL_OPTIONS=--enable-native-access=ALL-UNNAMED --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED ${JAVA_TOOL_OPTIONS:-}" >> "$GITHUB_ENV"
+
+      # This checkout's dependency versions, not a release's snapshot
+      # (process-protocol 0.14.0, #382; compression-protocol 0.15.0, #519).
+      - name: Client dependencies from OCI (this checkout's)
         uses: ./.github/actions/setup-client
         env:
           CL_REPOSITORY_CHECKOUT_QLFILE: qlfile
         with:
           prebuilt: "false"
 
+      - name: Demo projects
+        run: |
+          mkdir -p ci-abcl-demo ci-exit-demo
+          printf '%s\n' '(defsystem "ci-abcl-demo" :version "0.0.1" :depends-on ("alexandria"))' \
+            > ci-abcl-demo/ci-abcl-demo.asd
+          printf '%s\n' '(defsystem "ci-exit-demo" :version "0.0.1"' \
+            '  :perform (test-op (o c) (format t "~&half the suite~%") (uiop:quit 0 nil) (error "unreachable")))' \
+            > ci-exit-demo/ci-exit-demo.asd
+
+      # cl-repository#403: the launcher finds JNA itself, with no CLASSPATH:
+      # its cache, else Maven Central (SHA-256 pinned in roswell/abcl-jna.lisp).
+      - name: Cache cl-repo's JNA jar
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/common-lisp/cl-repo/jna
+          key: cl-repo-jna-5.14.0
+
+      - name: Install with this checkout's client on ABCL
+        run: |
+          set -euo pipefail
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND CLASSPATH
+          cd ci-abcl-demo
+          ros -L abcl-bin +Q -- "$GITHUB_WORKSPACE/roswell/cl-repo.ros" install alexandria </dev/null \
+            > "$RUNNER_TEMP/abcl-install.log" 2>&1 \
+            || { tail -40 "$RUNNER_TEMP/abcl-install.log"; echo "::error::cl-repo install failed on ABCL"; exit 1; }
+          ls "${XDG_DATA_HOME:-$HOME/.local/share}"/cl-repository/systems/alexandria/*/alexandria.asd \
+            || { tail -40 "$RUNNER_TEMP/abcl-install.log"; echo "::error::no alexandria.asd extracted"; exit 1; }
+          test -s "$HOME/.cache/common-lisp/cl-repo/jna/jna-5.14.0.jar" \
+            || { echo "::error::no JNA jar in cl-repo's cache"; exit 1; }
+
       # cl-repository#280: exercise the checkout launcher on ABCL.
       - name: Launcher on ABCL (passes a suite, fails an exit 0 midway)
         run: |
-          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND CLASSPATH
           (cd ci-abcl-demo && sh "$GITHUB_WORKSPACE/roswell/cl-repo" test > "$RUNNER_TEMP/abcl-ok.log" 2>&1) \
             || { tail -40 "$RUNNER_TEMP/abcl-ok.log"; echo "::error::cl-repo test failed on a passing project"; exit 1; }
           if (cd ci-exit-demo && sh "$GITHUB_WORKSPACE/roswell/cl-repo" test > "$RUNNER_TEMP/abcl-exit.log" 2>&1); then
@@ -1119,21 +1185,6 @@ jobs:
 
       # cl-repository#403: the launcher finds JNA itself, with no CLASSPATH:
       # its cache, else Maven Central (SHA-256 pinned in roswell/abcl-jna.lisp).
-      - name: Cache cl-repo's JNA jar
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/common-lisp/cl-repo/jna
-          key: cl-repo-jna-5.14.0
-
-      - name: Launcher on ABCL without CLASSPATH (JNA from cl-repo's cache)
-        run: |
-          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND CLASSPATH
-          (cd ci-abcl-demo && sh "$GITHUB_WORKSPACE/roswell/cl-repo" test > "$RUNNER_TEMP/abcl-jna.log" 2>&1) \
-            || { tail -40 "$RUNNER_TEMP/abcl-jna.log"; echo "::error::cl-repo test failed on ABCL without CLASSPATH"; exit 1; }
-          test -s "$HOME/.cache/common-lisp/cl-repo/jna/jna-5.14.0.jar" \
-            || { echo "::error::no JNA jar in cl-repo's cache"; exit 1; }
-
   # cl-repository#401: this checkout's test-system-impl.yml on ECL with uv
   # and an env line. The fixture's test-op fails unless uv runs and
   # CI_401_PROBE reaches the test. ECL is built once (~6 min) and cached.

@@ -5,7 +5,7 @@
   :description "ASDF plugin and build matrix for packaging CL systems as OCI artifacts"
   :class :package-inferred-system
   :pathname "src/packager"
-  :depends-on ("cl-repository-packager/all")
+  :depends-on ("cl-repository-packager/all" (:version "compression-protocol" "0.15.0"))
   :in-order-to ((test-op (test-op "cl-repository-packager/tests"))))
 
 (defsystem "cl-repository-packager/tests"

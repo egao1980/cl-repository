@@ -1,6 +1,6 @@
 (defpackage :cl-oci-client/registry
   (:use :cl)
-  (:import-from :cl-oci-client/env #:env-integer)
+  (:import-from :cl-oci-client/env #:env-integer #:define-setting)
   (:import-from :cl-oci-client/conditions #:registry-error #:auth-error #:not-found-error
                 #:credentials-rejected #:error-body-text)
   (:import-from :bordeaux-threads #:make-lock #:with-lock-held)
@@ -72,10 +72,6 @@
 ;;; image. The client makes a fresh REGISTRY per lookup, so without this each
 ;;; request was GET → 401 → token GET → GET again: three exchanges for one.
 
-(defvar *token-cache-enabled* t
-  "When true, REGISTRY-REQUEST reuses a bearer token obtained for the same
-   registry and repository until it expires.")
-
 (defvar *token-cache* (make-hash-table :test 'equal)
   "(base-url repository username) → (token . expiry-universal-time).")
 
@@ -114,10 +110,10 @@
             (let ((auth (registry-auth registry)))
               (and auth (cl-oci-client/auth:auth-config-username auth)))))))
 
-(defun token-cache-enabled-p ()
-  "*TOKEN-CACHE-ENABLED*, unless CL_REPO_TOKEN_CACHE is 0."
-  (and *token-cache-enabled*
-       (not (equal (uiop:getenv "CL_REPO_TOKEN_CACHE") "0"))))
+(define-setting token-cache-enabled-p "CL_REPO_TOKEN_CACHE"
+  :variable *token-cache-enabled* :default t :type :flag
+  :documentation "When true, REGISTRY-REQUEST reuses a bearer token obtained for the same
+   registry and repository until it expires; CL_REPO_TOKEN_CACHE=0 turns it off.")
 
 (defun cached-token (registry path)
   "A live bearer token remembered for PATH's repository, or NIL."
@@ -241,14 +237,11 @@
          (handle-auth-challenge registry headers))
         (t (signal-registry-error status url body))))))
 
-(defvar *blob-timeout* 3600
-  "Seconds a blob GET or PUT may take, body included; CL_REPO_BLOB_TIMEOUT
-   overrides it. http-backend-async times the whole exchange, so its 30 s default
-   fails a CUDA overlay layer (about 1 GB) even on a fast link.")
-
-(defun blob-timeout ()
-  "*BLOB-TIMEOUT*, or CL_REPO_BLOB_TIMEOUT when that is a positive integer."
-  (env-integer "CL_REPO_BLOB_TIMEOUT" *blob-timeout* :min 1))
+(define-setting blob-timeout "CL_REPO_BLOB_TIMEOUT"
+  :variable *blob-timeout* :default 3600 :min 1
+  :documentation "Seconds a blob GET or PUT may take, body included. http-backend-async
+   times the whole exchange, so its 30 s default fails a CUDA overlay layer
+   (about 1 GB) even on a fast link.")
 
 ;;; Transient failures (cl-repository#246)
 ;;;
@@ -258,11 +251,6 @@
 ;;; its digest, a manifest to its tag or digest. REGISTRY-REQUEST signals
 ;;; REGISTRY-TRANSIENT-ERROR with a RETRY restart around each send, and its
 ;;; default handler takes RETRY after a backoff while attempts remain.
-
-(defparameter *registry-retries* 4
-  "How many times REGISTRY-REQUEST sends a request again after a
-   REGISTRY-TRANSIENT-ERROR. CL_REPO_REGISTRY_RETRIES overrides it; 0 leaves
-   every transient error to the caller's handlers, with the RETRY restart.")
 
 (defparameter *registry-retry-base-delay* 1
   "Seconds before the first retry; each next one waits twice as long, up to
@@ -281,9 +269,11 @@
 (defun transient-status-p (status)
   (and (member status *transient-statuses*) t))
 
-(defun registry-retries ()
-  "*REGISTRY-RETRIES*, or CL_REPO_REGISTRY_RETRIES when that is an integer >= 0."
-  (env-integer "CL_REPO_REGISTRY_RETRIES" *registry-retries* :min 0))
+(define-setting registry-retries "CL_REPO_REGISTRY_RETRIES"
+  :variable *registry-retries* :default 4 :min 0
+  :documentation "How many times REGISTRY-REQUEST sends a request again after a
+   REGISTRY-TRANSIENT-ERROR; 0 leaves every transient error to the caller's
+   handlers, with the RETRY restart.")
 
 (defun retry-after-seconds (headers)
   "The delay-seconds of a Retry-After header in HEADERS, or NIL (absent, or

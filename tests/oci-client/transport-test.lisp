@@ -2,15 +2,34 @@
   (:use :cl :rove)
   (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-oci-client/http #:http-exchange #:*transport-retry* #:transport-failure-p
-                #:host-state #:url-host #:*unreachable-seconds* #:*connect-timeout*)
+                #:host-state #:*unreachable-seconds* #:*connect-timeout*)
+  (:import-from :cl-oci-client/url #:url-origin #:url-authority
+                #:repository-namespace #:repository-leaf)
   (:import-from :cl-oci-client/auth #:obtain-token)
   (:import-from :cl-oci-client/registry #:make-registry #:registry-request)
   (:import-from :cl-oci-client/conditions
                 #:auth-error #:registry-error-body #:error-body-summary
                 #:registry-transport-error #:registry-transport-error-attempts
                 #:registry-transport-error-cause
-                #:registry-unreachable #:registry-unreachable-sent-p #:registry-unreachable-host))
+                #:registry-unreachable #:registry-unreachable-sent-p #:registry-unreachable-host
+                #:condition-named-p))
 (in-package :cl-oci-client/tests/transport-test)
+
+(define-condition issue-544-internal (error) ())
+
+(deftest issue-544-condition-named-p
+  "Condition types by package and name: external symbols naming a class only."
+  (let ((c (make-condition 'simple-error :format-control "x")))
+    (ok (condition-named-p c "COMMON-LISP" "SIMPLE-ERROR") "matching type")
+    (ok (condition-named-p c "COMMON-LISP" "ERROR") "a superclass")
+    (ok (not (condition-named-p c "COMMON-LISP" "WARNING")) "another type")
+    (ok (not (condition-named-p c "NO-SUCH-PACKAGE-544" "ERROR")) "absent package")
+    (ok (not (condition-named-p c "COMMON-LISP" "NO-SUCH-SYMBOL-544")) "absent symbol")
+    (ok (not (condition-named-p c "COMMON-LISP" "CAR")) "a symbol that is no type: NIL, no error"))
+  (let ((c (make-condition 'issue-544-internal))
+        (package (package-name (symbol-package 'issue-544-internal))))
+    (ok (not (condition-named-p c package "ISSUE-544-INTERNAL")) "internal: refused")
+    (ok (condition-named-p c package "ISSUE-544-INTERNAL" :internal t) "internal when asked")))
 
 ;;; A fake transport: an http-protocol backend whose SEND runs a handler on
 ;;; each request. The handler returns an HTTP-RESPONSE (see RESPOND) or
@@ -184,11 +203,35 @@
              'registry-transport-error))
        (ok (eq :reachable (host-state "https://r.test/")))))))
 
-(deftest url-host-is-scheme-and-authority
-  (ok (equal "https://ghcr.io" (url-host "https://ghcr.io/v2/ns/x/tags/list")))
-  (ok (equal "http://127.0.0.1:9" (url-host "http://127.0.0.1:9/v2/")))
-  (ok (equal "https://ghcr.io" (url-host "HTTPS://GHCR.IO?x=1")))
-  (ok (equal "https://ghcr.io" (url-host "https://ghcr.io"))))
+(deftest url-origin-is-scheme-and-authority
+  (ok (equal "https://ghcr.io" (url-origin "https://ghcr.io/v2/ns/x/tags/list")))
+  (ok (equal "http://127.0.0.1:9" (url-origin "http://127.0.0.1:9/v2/")))
+  (ok (equal "https://ghcr.io" (url-origin "HTTPS://GHCR.IO?x=1")))
+  (ok (equal "https://ghcr.io" (url-origin "https://ghcr.io"))))
+
+(deftest-parametrize issue-545-url-authority-and-origin
+    ((url authority origin)
+     ("https://ghcr.io" "ghcr.io" "https://ghcr.io")
+     ("ghcr.io" "ghcr.io" "ghcr.io")
+     ("ghcr.io/v2/x" "ghcr.io" "ghcr.io")
+     ("localhost:5050" "localhost:5050" "localhost:5050")
+     ("http://localhost:5050/v2/" "localhost:5050" "http://localhost:5050")
+     ("https://ghcr.io:443/v2" "ghcr.io" "https://ghcr.io")
+     ("https://reg.example:8443" "reg.example:8443" "https://reg.example:8443")
+     ("http://[::1]:5000/v2/" "[::1]:5000" "http://[::1]:5000")
+     ("https://user:pw@Reg.Example/x" "reg.example" "https://reg.example")
+     ("https://h.io?q=1" "h.io" "https://h.io")
+     ("https://h.io#f" "h.io" "https://h.io")
+     ("HTTPS://GHCR.IO/V2/" "ghcr.io" "https://ghcr.io")
+     ("https://ghcr.io/" "ghcr.io" "https://ghcr.io"))
+  (ok (equal authority (url-authority url)) (format nil "authority of ~s" url))
+  (ok (equal origin (url-origin url)) (format nil "origin of ~s" url)))
+
+(deftest issue-545-repository-namespace-and-leaf
+  (ok (equal "egao1980/cl-systems" (repository-namespace "egao1980/cl-systems/alexandria")))
+  (ok (equal "alexandria" (repository-leaf "egao1980/cl-systems/alexandria")))
+  (ok (equal "" (repository-namespace "alexandria")))
+  (ok (equal "alexandria" (repository-leaf "alexandria"))))
 
 (deftest connecting-is-bounded-by-the-connect-timeout
   "#179: a black-holed host fails after *CONNECT-TIMEOUT*, not after the
@@ -307,7 +350,7 @@
 (deftest backend-load-failure-by-name
   (testing "a type listed by name counts as a load failure"
     (let ((cl-oci-client/http::*backend-load-failure-types*
-            '(("CL-OCI-CLIENT/TESTS/TRANSPORT-TEST" "FAKE-COMPILER-BUG"))))
+            '(("CL-OCI-CLIENT/TESTS/TRANSPORT-TEST" "FAKE-COMPILER-BUG" :internal t))))
       (ok (cl-oci-client/http::%backend-load-failure-p
            (make-condition 'fake-compiler-bug :format-control "x" :format-arguments '())))
       (ng (cl-oci-client/http::%backend-load-failure-p
@@ -318,7 +361,7 @@
       (ng (cl-oci-client/http::%backend-load-failure-p
            (make-condition 'simple-error :format-control "x" :format-arguments '())))))
   (testing "CCL's compiler giving up on the async stack falls back to dexador"
-    (ok (member '("CCL" "COMPILER-BUG") cl-oci-client/http::*backend-load-failure-types*
+    (ok (member '("CCL" "COMPILER-BUG" :internal t) cl-oci-client/http::*backend-load-failure-types*
                 :test #'equal))
     #+ccl
     (ok (cl-oci-client/http::%backend-load-failure-p

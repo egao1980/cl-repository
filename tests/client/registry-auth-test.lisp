@@ -3,9 +3,10 @@
   (:import-from :rove-fixtures #:with-fixture)
   (:import-from :cl-repository-test-support/fixtures #:scratch-directory #:environment #:function-stubs)
   (:import-from :cl-repository-client/registry-auth
-                #:registry-auth-from-environment #:pull-registry #:publish-registry #:registry-host
+                #:registry-auth-from-environment #:pull-registry #:publish-registry
                 #:credential-hosts #:docker-config-credentials #:*docker-config-file*
                 #:*default-token-username* #:absent-package-error-p)
+  (:import-from :cl-oci-client/url #:url-authority)
   (:import-from :cl-oci-client/auth
                 #:auth-config-username #:auth-config-password #:auth-config-source)
   (:import-from :cl-oci-client/registry #:registry-auth)
@@ -152,10 +153,10 @@
                  (registry-auth (pull-registry "https://ghcr.io")))))))
 
 (deftest registry-hosts
-  (ok (equal "ghcr.io" (registry-host "https://ghcr.io")))
-  (ok (equal "ghcr.io" (registry-host "ghcr.io")))
-  (ok (equal "ghcr.io" (registry-host "https://GHCR.IO/v2/")))
-  (ok (equal "localhost:5050" (registry-host "http://localhost:5050"))))
+  (ok (equal "ghcr.io" (url-authority "https://ghcr.io")))
+  (ok (equal "ghcr.io" (url-authority "ghcr.io")))
+  (ok (equal "ghcr.io" (url-authority "https://GHCR.IO/v2/")))
+  (ok (equal "localhost:5050" (url-authority "http://localhost:5050"))))
 
 (deftest nothing-prints-the-token
   (with-env (("CL_REPO_REGISTRY_TOKEN" "tok-do-not-print"))

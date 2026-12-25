@@ -2,6 +2,7 @@
   (:use :cl)
   (:import-from :cl-repository-client/config #:config-value)
   (:import-from :alexandria #:copy-hash-table)
+  (:import-from :cl-oci-client/url #:url-authority)
   (:export #:*source-policy*
            #:*source-rules*
            #:*default-source*
@@ -54,14 +55,6 @@
                         (string-equal (rule-name rule) name)))
                  *source-rules*))
 
-(defun registry-host (url)
-  "Extract the host[:port] authority from a registry URL string, lowercased.
-   \"https://ghcr.io/v2\" -> \"ghcr.io\", \"localhost:5050/x\" -> \"localhost:5050\"."
-  (let* ((no-scheme (let ((pos (search "://" url)))
-                      (if pos (subseq url (+ pos 3)) url)))
-         (end (or (position #\/ no-scheme) (length no-scheme))))
-    (string-downcase (subseq no-scheme 0 end))))
-
 (defun registry-matches-p (registry-url rule-from)
   "Check if REGISTRY-URL matches a rule's :from value.
    String rules match on the URL host (exact host[:port], or bare host
@@ -71,8 +64,8 @@
     ((null rule-from) t)
     ((eq rule-from :ql) nil)
     ((stringp rule-from)
-     (let ((host (registry-host registry-url))
-           (rule-host (registry-host rule-from)))
+     (let ((host (url-authority registry-url))
+           (rule-host (url-authority rule-from)))
        (or (string= host rule-host)
            ;; Rule without a port matches the same host on any port.
            (let ((colon (position #\: host)))

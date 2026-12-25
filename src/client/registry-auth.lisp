@@ -2,6 +2,7 @@
   (:use :cl)
   (:import-from :cl-oci-client/auth #:make-auth-config)
   (:import-from :cl-oci-client/registry #:make-registry)
+  (:import-from :cl-oci-client/url #:url-authority)
   (:import-from :cl-oci-client/conditions #:not-found-error #:auth-error #:credentials-rejected)
   (:import-from :babel #:octets-to-string)
   (:import-from :cl-base64 #:base64-string-to-usb8-array)
@@ -9,7 +10,6 @@
   (:export #:registry-auth-from-environment
            #:pull-registry
            #:publish-registry
-           #:registry-host
            #:credential-hosts
            #:docker-config-credentials
            #:*docker-config-file*
@@ -64,20 +64,12 @@
   (let ((v (uiop:getenv name)))
     (and v (plusp (length v)) v)))
 
-(defun registry-host (url)
-  "The host[:port] of a registry URL or host name, lowercased:
-   \"https://GHCR.io/\" and \"ghcr.io\" are both \"ghcr.io\"."
-  (let* ((scheme (search "://" url))
-         (start (if scheme (+ scheme 3) 0))
-         (end (or (position #\/ url :start start) (length url))))
-    (string-downcase (subseq url start end))))
-
 (defun credential-hosts ()
   "The hosts CL_REPO_REGISTRY_TOKEN is sent to: CL_REPO_REGISTRY_HOST, comma
    or space separated, else ghcr.io."
   (let ((v (%env "CL_REPO_REGISTRY_HOST")))
     (if v
-        (mapcar #'registry-host
+        (mapcar #'url-authority
                 (remove "" (uiop:split-string v :separator '(#\, #\Space #\Tab))
                         :test #'string=))
         (list *github-registry-host*))))
@@ -128,10 +120,10 @@
    config FILE, or NIL. An entry's key may be a host or a URL
    (\"https://ghcr.io\")."
   (let ((auths (%docker-auths file))
-        (host (registry-host host)))
+        (host (url-authority host)))
     (when auths
       (loop for key being the hash-keys of auths using (hash-value entry)
-            when (and (hash-table-p entry) (string= host (registry-host key)))
+            when (and (hash-table-p entry) (string= host (url-authority key)))
               do (let ((auth (gethash "auth" entry))
                        (username (gethash "username" entry))
                        (password (gethash "password" entry)))
@@ -149,7 +141,7 @@
    registry keeps its bearer token in it), or NIL to pull anonymously. The
    sources, in order, are in the comment above; the first that applies to
    REGISTRY-URL's host wins."
-  (let ((host (registry-host registry-url)))
+  (let ((host (url-authority registry-url)))
     (or (let ((token (%env "CL_REPO_REGISTRY_TOKEN")))
           (and token
                (member host (credential-hosts) :test #'string=)
@@ -182,5 +174,5 @@
       (format *error-output*
               "~&cl-repo: no push credentials for ~a: set CL_REPO_REGISTRY_TOKEN ~
                (or GITHUB_TOKEN + GITHUB_ACTOR for ghcr.io), or run docker login~%"
-              (registry-host url)))
+              (url-authority url)))
     (make-registry url :auth auth)))

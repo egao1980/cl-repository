@@ -6,8 +6,9 @@
   :class :package-inferred-system
   :pathname "src/client"
   :depends-on ("cl-repository-client/all"
-               (:version "process-protocol" "0.14.0")
-               (:version "cli-protocol" "0.3.0"))
+               (:version "process-protocol" "0.16.0")
+               (:version "cli-protocol" "0.3.0")
+               (:version "compression-protocol" "0.15.0"))
   :in-order-to ((test-op (test-op "cl-repository-client/tests"))))
 
 (defsystem "cl-repository-client/tests"

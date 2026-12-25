@@ -160,36 +160,37 @@
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
 
 (deftest split-tar-name-long-entries
-  (testing "names <= 100 chars stay in the name field"
-    (let ((result (cl-repository-packager/layer-builder::split-tar-name "short/name.lisp")))
-      (ok (string= (car result) ""))
-      (ok (string= (cdr result) "short/name.lisp"))))
-  (testing "names of 101-155 chars split without indexing past the end (regression)"
-    ;; 21 + 85 = 106 chars total: previously crashed with
-    ;; INVALID-ARRAY-INDEX-ERROR at (char name (length name)).
-    (let* ((prefix "cl-protobufs-2.0-rc1/")
-           (name (format nil "~a~a.dylib" prefix (make-string 79 :initial-element #\x)))
-           (result (cl-repository-packager/layer-builder::split-tar-name name)))
-      (ok (string= (car result) "cl-protobufs-2.0-rc1"))
-      (ok (= (length (cdr result)) 85))))
-  (testing "deep paths split at the last slash that fits both fields"
-    (let* ((name (format nil "~a/~a/~a"
-                         (make-string 60 :initial-element #\a)
-                         (make-string 60 :initial-element #\b)
-                         (make-string 60 :initial-element #\c)))
-           (result (cl-repository-packager/layer-builder::split-tar-name name)))
-      (ok (string= (cdr result) (make-string 60 :initial-element #\c)))
-      (ok (= (length (car result)) 121))))
-  (testing "unsplittable names signal instead of silently truncating"
-    (ok (signals (cl-repository-packager/layer-builder::split-tar-name
-                  (make-string 180 :initial-element #\z))
-                 'cl-repository-packager/layer-builder:tar-entry-name-too-long))
-    (let ((long (make-string 180 :initial-element #\z)))
-      (ok (search long (handler-case
-                           (progn (cl-repository-packager/layer-builder::split-tar-name long) "")
-                         (cl-repository-packager/layer-builder:tar-entry-name-too-long (c)
-                           (princ-to-string c))))
-          "the error names the path"))))
+  ;; #519: the ustar writer is compression-protocol's; the names still split
+  ;; into prefix + name, and an unsplittable one is refused.
+  (let* ((dir (uiop:ensure-directory-pathname
+               (merge-pathnames (format nil "cl-repo-split-~a/" (random 100000000))
+                                (uiop:temporary-directory))))
+         (file (merge-pathnames "f.lisp" dir)))
+    (ensure-directories-exist file)
+    (with-open-file (s file :direction :output :if-exists :supersede)
+      (write-string "(x)" s))
+    (unwind-protect
+         (flet ((names-of (rel) (tar-entry-names (make-tar-gzip-from-files (list (cons rel file))))))
+           (testing "names <= 100 chars stay in the name field"
+             (ok (equal '("short/name.lisp") (names-of "short/name.lisp"))))
+           (testing "names of 101-155 chars split"
+             (let ((name (format nil "cl-protobufs-2.0-rc1/~a.dylib" (make-string 79 :initial-element #\x))))
+               (ok (equal (list name) (names-of name)))))
+           (testing "deep paths split at a slash that fits both fields"
+             (let ((name (format nil "~a/~a/~a"
+                                 (make-string 60 :initial-element #\a)
+                                 (make-string 60 :initial-element #\b)
+                                 (make-string 60 :initial-element #\c))))
+               (ok (equal (list name) (names-of name)))))
+           (testing "unsplittable names signal instead of silently truncating"
+             (let ((long (make-string 180 :initial-element #\z)))
+               (ok (signals (names-of long)
+                            'cl-repository-packager/layer-builder:tar-entry-name-too-long))
+               (ok (search long (handler-case (progn (names-of long) "")
+                                  (cl-repository-packager/layer-builder:tar-entry-name-too-long (c)
+                                    (princ-to-string c))))
+                   "the error names the path"))))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
 (deftest long-entry-name-round-trip
   ;; cl-repository#392: a name split into the ustar prefix field extracts at
@@ -332,3 +333,19 @@
                 'salza2:gzip-compressor)))
     (ok (signals (cl-repository-packager/layer-builder::verify-tar-gzip good '("x")) 'error)
         "a block that isn't a header is caught before publishing")))
+
+(deftest issue-519-the-same-files-give-the-same-layer
+  "compression-protocol writes fixed dates: two builds a second apart are the
+   same bytes, so the same layer digest."
+  (let* ((dir (uiop:ensure-directory-pathname
+               (merge-pathnames (format nil "cl-repo-same-~a/" (random 100000000))
+                                (uiop:temporary-directory))))
+         (file (merge-pathnames "a.lisp" dir)))
+    (ensure-directories-exist file)
+    (with-open-file (s file :direction :output :if-exists :supersede)
+      (write-string "(a)" s))
+    (unwind-protect
+         (let ((one (make-tar-gzip-from-files (list (cons "a.lisp" file)) :tar-prefix "p-1/")))
+           (sleep 1.1)
+           (ok (equalp one (make-tar-gzip-from-files (list (cons "a.lisp" file)) :tar-prefix "p-1/"))))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))

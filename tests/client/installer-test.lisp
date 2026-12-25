@@ -24,7 +24,7 @@
 ;;; --- tar extraction safety ---
 
 (defun make-tar-header (name size &key (type (char-code #\0)) prefix (magic "ustar"))
-  "Build a minimal 512-byte tar header for tests (checksum not needed by parser).
+  "Build a minimal 512-byte tar header with its checksum, for tests.
    PREFIX goes in the ustar prefix field (345-499); MAGIC at 257 (NIL: none)."
   (let ((header (make-array 512 :element-type '(unsigned-byte 8) :initial-element 0))
         (name-bytes (babel:string-to-octets name :encoding :utf-8))
@@ -36,6 +36,10 @@
       (replace header (babel:string-to-octets magic :encoding :ascii) :start1 257))
     (when prefix
       (replace header (babel:string-to-octets prefix :encoding :utf-8) :start1 345))
+    (fill header (char-code #\Space) :start 148 :end 156)
+    (replace header (babel:string-to-octets (format nil "~6,'0o" (reduce #'+ header)) :encoding :ascii)
+             :start1 148)
+    (setf (aref header 154) 0)
     header))
 
 (defun make-tar-bytes (entries)

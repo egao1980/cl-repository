@@ -97,7 +97,7 @@
 ("compression-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/compression-protocol" :ref nil :branch nil :tag nil)
-  :version "github-5fae9daf2e7eb1ba25272c46e6c462068e10caf2"))
+  :version "github-330eab0e951591211b316e7b332f0ee4c8251ecc"))
 ("buffer-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/buffer-protocol" :ref nil :branch nil :tag nil)
@@ -121,7 +121,7 @@
 ("process-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/process-protocol" :ref nil :branch nil :tag nil)
-  :version "github-49fabe6b5ff1c09dcf8d8b53ae27a48c87f3e589"))
+  :version "github-f2bd690828f90955c03559416062587c40c966b8"))
 ("process-backend-uiop" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/process-backend-uiop" :ref nil :branch nil :tag nil)

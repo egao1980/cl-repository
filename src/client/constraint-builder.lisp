@@ -10,6 +10,7 @@
   (:import-from :cl-oci-client/content-discovery
                 #:list-tags-paginated #:parse-tag-list #:next-link-path)
   (:import-from :cl-oci-client/http #:response-header-value)
+  (:import-from :cl-oci-client/url #:repository-leaf)
   (:import-from :cl-oci-client/conditions #:registry-error #:registry-error-status
                 #:registry-transport-error #:registry-unreachable #:credentials-rejected)
   (:import-from :cl-oci-client/http #:ensure-http-backend)
@@ -246,9 +247,6 @@
                              (gethash +cl-alias-for+ ann))))))
     (registry-transport-error (e) (error e))
     (error () nil)))
-
-(defun repository-leaf (repo)
-  (subseq repo (1+ (or (position #\/ repo :from-end t) -1))))
 
 (defun tag-image-name (registry repo tag)
   "The package whose image REPO:TAG holds, OCI-PACKAGE-NAME of its config's
