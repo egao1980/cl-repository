@@ -94,7 +94,8 @@
       (testing "local artifacts ignored, LF line endings"
         (let ((ignore (file-text (merge-pathnames ".gitignore" target))))
           (ok (search "cl-repo.lock" ignore))
-          (ok (search ".cl-repository/" ignore)))
+          (ok (search ".cl-repository/" ignore))
+          (ok (search ".cl-repo-own-overlay.sexp" ignore) "the own-overlay marker (#562)"))
         (ok (search "*.lisp text eol=lf" (file-text (merge-pathnames ".gitattributes" target)))))
       (ok (search "Ada Lovelace" (file-text (merge-pathnames "LICENSE" target)))))))
 
