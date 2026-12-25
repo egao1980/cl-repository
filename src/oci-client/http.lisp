@@ -13,7 +13,7 @@
 
 (defpackage :cl-oci-client/http
   (:use :cl)
-  (:import-from :cl-oci-client/env #:env-integer)
+  (:import-from :cl-oci-client/env #:env-integer #:define-setting)
   (:import-from :cl-oci-client/url #:url-origin)
   (:import-from :http-protocol
                 #:*http-backend*
@@ -321,18 +321,14 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
   (with-lock-held (*host-outcomes-lock*)
     (clrhash *host-outcomes*)))
 
-(defparameter *connect-timeout* 10
-  "Seconds a request may take to connect (TCP, proxy and TLS setup) when its
-   timeout sets no connect phase. CL_REPO_CONNECT_TIMEOUT overrides it; 0
-   leaves setup to the request's whole timeout. A host that never answers a
-   connection (a black-holed address or network) fails in this time, not in
-   the request's whole timeout (30 s, or an hour for a blob).")
-
-(defun connect-timeout ()
-  "*CONNECT-TIMEOUT*, or CL_REPO_CONNECT_TIMEOUT when that is an integer >= 0;
-   NIL for 0 (no connect bound)."
-  (let ((n (env-integer "CL_REPO_CONNECT_TIMEOUT" *connect-timeout* :min 0)))
-    (and n (plusp n) n)))
+(define-setting connect-timeout "CL_REPO_CONNECT_TIMEOUT"
+  :variable *connect-timeout* :default 10 :min 0
+  :value (lambda (n) (and n (plusp n) n))
+  :documentation "Seconds a request may take to connect (TCP, proxy and TLS setup) when its
+   timeout sets no connect phase; NIL for 0, which leaves setup to the
+   request's whole timeout. A host that never answers a connection (a
+   black-holed address or network) fails in this time, not in the request's
+   whole timeout (30 s, or an hour for a blob).")
 
 (defun request-timeout (timeout)
   "TIMEOUT (NIL, seconds, a plist or an HTTP-TIMEOUT) with its connect phase
@@ -384,9 +380,9 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
         ((search "token" url) :token)
         (t :other)))
 
-(defun %trace-http-p ()
-  (let ((v (uiop:getenv "CL_REPO_TRACE_HTTP")))
-    (and v (plusp (length v)) (string/= v "0"))))
+(define-setting %trace-http-p "CL_REPO_TRACE_HTTP"
+  :type :flag :default nil
+  :documentation "True when every HTTP exchange is logged to *ERROR-OUTPUT* (%TRACE-EXCHANGE).")
 
 (defun %trace-exchange (method url status start)
   "With CL_REPO_TRACE_HTTP set, log one exchange to *ERROR-OUTPUT*:
@@ -471,14 +467,10 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
 ;;; makes a libuv loop of its own and the libuv backend's handle tables are
 ;;; not safe across threads (event-backend-libuv#31).
 
-(defparameter *batch-concurrency* 8
-  "How many requests HTTP-EXCHANGE-BATCH keeps in flight. CL_REPO_FETCH_JOBS
-   overrides it; 1 sends them one at a time.")
-
-(defun batch-concurrency ()
-  "*BATCH-CONCURRENCY*, or CL_REPO_FETCH_JOBS when that is a positive integer;
-   at least 1."
-  (max 1 (env-integer "CL_REPO_FETCH_JOBS" *batch-concurrency* :min 1)))
+(define-setting batch-concurrency "CL_REPO_FETCH_JOBS"
+  :variable *batch-concurrency* :default 8 :min 1
+  :documentation "How many requests HTTP-EXCHANGE-BATCH keeps in flight; 1 sends them one
+   at a time.")
 
 (defun %event (name)
   "Function NAME of event-protocol, loaded with the async backend only."
