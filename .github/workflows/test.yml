@@ -443,7 +443,10 @@ jobs:
               return 1
             fi
           }
-          cold quiet
+          # The script's cold load: CL_REPO_IMAGE=0, or the launcher builds the
+          # saved image (#535) and its compile goes to the image's log (#576).
+          cold image
+          cold quiet CL_REPO_IMAGE=0
           if grep -m 3 '^; compiling' "$RUNNER_TEMP/cold-quiet.err"; then
             echo "::error::a quiet cold start printed compiler output"
             exit 1
@@ -455,7 +458,7 @@ jobs:
             echo "::error::package-variance warning at client start (#433)"
             exit 1
           fi
-          cold verbose CL_REPO_VERBOSE=1
+          cold verbose CL_REPO_IMAGE=0 CL_REPO_VERBOSE=1
           grep -q '^; compiling' "$RUNNER_TEMP/cold-verbose.err" \
             || { echo "::error::CL_REPO_VERBOSE=1 printed no compiler output"; exit 1; }
           # The file being compiled when SBCL warns that a slot accessor
