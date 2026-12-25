@@ -2,7 +2,8 @@
   (:use :cl :rove)
   (:import-from :rove-fixtures #:with-fixture #:deffixture #:yield)
   (:import-from :cl-repository-test-support/fixtures #:environment #:function-stubs)
-  (:import-from :cl-oci-client/http #:http-exchange)
+  (:import-from :cl-oci-client/http #:http-exchange #:http-exchange-batch
+                #:with-batch-connections)
   (:import-from :cl-oci-client/registry
                 #:make-registry #:registry-request #:registry-request-batch #:clear-token-cache)
   (:import-from :cl-oci-client/conditions #:not-found-error #:registry-transport-error))
@@ -218,3 +219,171 @@
              "the token requests carried the credentials")
          (ok (every (lambda (r) (eql 0 (search "Bearer t-" (third r)))) others)
              "the registry got bearer tokens, not the credentials"))))))
+
+;;; #582: the event loop batches run on. A connection belongs to the loop
+;;; that opened it, so the batches of one operation keep their connections
+;;; only when they run on one loop. A fake loop stands in for
+;;; event-protocol's, which is loaded with the async backend only:
+;;; SEND-ASYNC queues the answer, RUN delivers what is queued until STOP.
+
+(defstruct fake-loop (queue '()) (stopped nil) (runs 0) (closed 0))
+
+(defvar *fake-event-backend* nil)
+
+(defvar *fake-loop* nil
+  "The loop a batch runs on, bound by it as event-protocol's *EVENT-LOOP* is.")
+
+(defvar *break-next-run* nil
+  "True: the next RUN of a fake loop signals LEFT-MID-RUN and clears this.")
+
+(define-condition left-mid-run (error) ())
+
+(defclass queued-backend (scripted-backend) ())
+
+(defmethod http-protocol:send-async ((backend queued-backend) client request
+                                     &key callback error-callback)
+  (declare (ignore client error-callback))
+  ;; a request for the repository "leave" leaves the batch: a non-local
+  ;; exit that is no error, as an interrupt is
+  (when (search "/v2/leave/" (http-protocol:http-request-url request))
+    (throw 'leave :left))
+  (let ((el *fake-loop*))
+    (setf (fake-loop-queue el)
+          (append (fake-loop-queue el)
+                  (list (lambda ()
+                          (funcall callback
+                                   (funcall (scripted-handler backend) request))))))))
+
+(defun fake-event (name note-loop)
+  "What %EVENT answers for NAME, on fake loops. NOTE-LOOP gets each new loop."
+  (cond
+    ((string= name "MAKE-EVENT-LOOP")
+     (lambda (eb)
+       (declare (ignore eb))
+       (let ((el (make-fake-loop)))
+         (funcall note-loop el)
+         el)))
+    ((string= name "RUN")
+     (lambda (eb el &key stop-when-idle)
+       (declare (ignore eb stop-when-idle))
+       (incf (fake-loop-runs el))
+       (setf (fake-loop-stopped el) nil)
+       (when (shiftf *break-next-run* nil)
+         (error 'left-mid-run))
+       (loop until (fake-loop-stopped el)
+             do (funcall (or (pop (fake-loop-queue el))
+                             (error "the fake loop ~a is idle and not stopped" el))))))
+    ((string= name "STOP")
+     (lambda (eb el)
+       (declare (ignore eb))
+       (setf (fake-loop-stopped el) t)))
+    ((string= name "CLOSE-EVENT-LOOP")
+     (lambda (eb el)
+       (declare (ignore eb))
+       (incf (fake-loop-closed el))))
+    ((string= name "SLEEP*")
+     (lambda (eb el seconds &key callback)
+       (declare (ignore eb el seconds callback))
+       :timer))
+    ((string= name "CANCEL")
+     (lambda (eb timer)
+       (declare (ignore eb timer))
+       nil))
+    (t (error "no fake for event-protocol's ~a" name))))
+
+(defun call-with-fake-loops (fn)
+  "Call FN with HTTP-EXCHANGE-BATCH running on fake loops, every request
+   answered 200. FN gets a function of no arguments: (runs closes) of each
+   loop made so far, oldest first."
+  (with-fixture (stub function-stubs)
+    (let* ((loops '())
+           (backend (make-instance 'queued-backend
+                                   :handler (lambda (request)
+                                              (declare (ignore request))
+                                              (respond 200 "{}"))))
+           (http-protocol:*http-backend* backend)
+           (cl-oci-client/http::*http-backend-kind* :async)
+           (cl-oci-client/http::*http-clients* '())
+           (cl-oci-client/http:*host-outcomes* (make-hash-table :test 'equal))
+           (*break-next-run* nil))
+      (funcall stub 'cl-oci-client/http::%make-event-backend (lambda () :fake-event-backend))
+      (funcall stub 'cl-oci-client/http::%loop-variables
+               (lambda () '(*fake-event-backend* *fake-loop*)))
+      (funcall stub 'cl-oci-client/http::%event
+               (lambda (name)
+                 (fake-event name (lambda (el) (setf loops (append loops (list el)))))))
+      (funcall fn (lambda ()
+                    (loop for el in loops
+                          collect (list (fake-loop-runs el) (fake-loop-closed el))))))))
+
+(defun fake-batch (&rest names)
+  "The statuses of one batch: a tag list request per name."
+  (mapcar #'second
+          (http-exchange-batch
+           (loop for name in names
+                 collect (list :method :get
+                               :url (format nil "https://registry.test/v2/~a/tags/list" name)))
+           :concurrency 4)))
+
+(deftest issue-582-a-batch-alone-makes-a-loop-and-closes-it
+  (call-with-fake-loops
+   (lambda (loops)
+     (ok (equal '(200 200 200) (fake-batch "a" "b" "c")))
+     (ok (equal '(200 200) (fake-batch "d" "e")))
+     (ok (equal '((1 1) (1 1)) (funcall loops))
+         "a loop per batch, each run once and closed"))))
+
+(deftest issue-582-the-batches-of-one-operation-run-on-one-loop
+  (call-with-fake-loops
+   (lambda (loops)
+     (with-batch-connections ()
+       (ok (equal '(200 200 200) (fake-batch "a" "b" "c")))
+       (ok (equal '(200 200) (fake-batch "d" "e")))
+       ;; an operation inside another shares its loop and leaves it open
+       (with-batch-connections ()
+         (ok (equal '(200 200) (fake-batch "f" "g"))))
+       (ok (equal '((3 0)) (funcall loops))
+           "one loop for three batches, open while the operation runs"))
+     (ok (equal '((3 1)) (funcall loops))
+         "closed once, when the outer operation ends"))))
+
+(deftest issue-582-an-operation-returns-what-its-body-returns
+  (call-with-fake-loops
+   (lambda (loops)
+     (ok (equal '(1 2) (multiple-value-list (with-batch-connections () (values 1 2)))))
+     (ok (null (funcall loops)) "no batch, no loop"))))
+
+(deftest issue-582-an-operation-that-unwinds-closes-its-loop
+  (call-with-fake-loops
+   (lambda (loops)
+     (ok (signals (with-batch-connections ()
+                    (fake-batch "a" "b")
+                    (error 'left-mid-run))
+                  'left-mid-run))
+     (ok (equal '((1 1)) (funcall loops))))))
+
+(deftest issue-582-a-loop-left-mid-run-is-not-used-again
+  (call-with-fake-loops
+   (lambda (loops)
+     (with-batch-connections ()
+       (setf *break-next-run* t)
+       (ok (signals (fake-batch "a" "b") 'left-mid-run))
+       (ok (equal '(200 200) (fake-batch "c" "d")))
+       (ok (equal '((1 0) (1 0)) (funcall loops))
+           "the next batch runs on a new loop"))
+     (ok (equal '((1 0) (1 1)) (funcall loops))
+         "the loop left mid-run is never closed, the one after it is"))))
+
+(deftest issue-582-a-batch-left-before-its-end-does-not-keep-its-loop
+  (call-with-fake-loops
+   (lambda (loops)
+     (with-batch-connections ()
+       ;; "a" is in flight when the batch is left: on a kept loop its answer
+       ;; would arrive in the next batch's run
+       (ok (eq :left (catch 'leave (fake-batch "a" "leave"))))
+       (ok (equal '((0 1)) (funcall loops))
+           "the loop is closed at once")
+       (ok (equal '(200 200) (fake-batch "c" "d")))
+       (ok (equal '((0 1) (1 0)) (funcall loops))
+           "the next batch runs on a new loop"))
+     (ok (equal '((0 1) (1 1)) (funcall loops))))))

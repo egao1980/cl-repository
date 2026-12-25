@@ -18,6 +18,8 @@
   (:import-from :http-protocol
                 #:*http-backend*
                 #:make-http-client
+                #:make-connection-pool
+                #:*connection-pool-constructor*
                 #:response-status
                 #:response-headers
                 #:response-body
@@ -54,7 +56,9 @@
            #:http-exchange-batch
            #:batch-concurrency
            #:async-backend-incomplete
-           #:async-backend-incomplete-function-name))
+           #:async-backend-incomplete-function-name
+           #:with-batch-connections
+           #:call-with-batch-connections))
 (in-package :cl-oci-client/http)
 
 (defvar *http-backend-kind* nil
@@ -207,12 +211,29 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
    run of pulls shares one client and its connection pool instead of making a
    client per request.")
 
+(defparameter *pool-connections* 32
+  "Idle connections the pool of a registry client keeps, at least.")
+
+(defun %connection-pool ()
+  "A connection pool for a registry client, or T: the backend's default.
+   http-protocol's default pool keeps 8 idle connections. A batch leaves
+   BATCH-CONCURRENCY of them per host, a registry answers from more than one
+   host (blobs redirect), and single requests keep one more: in the default
+   pool they push each other out, and what a later request needs is
+   connected again (#582)."
+  (or (and (eq *http-backend-kind* :async)
+           *connection-pool-constructor*
+           (make-connection-pool :max-size (max *pool-connections*
+                                                (* 4 (batch-concurrency)))))
+      t))
+
 (defun %http-client (verify)
   (let* ((version (%registry-http-version))
          (key (list *http-backend* verify version)))
     (or (cdr (assoc key *http-clients* :test #'equal))
         (let ((client (make-http-client *http-backend* :verify verify
-                                                       :http-version version)))
+                                                       :http-version version
+                                                       :pool (%connection-pool))))
           (push (cons key client) *http-clients*)
           client))))
 
@@ -476,6 +497,44 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
   "Function NAME of event-protocol, loaded with the async backend only."
   (fdefinition (find-symbol name "EVENT-PROTOCOL")))
 
+(defun %make-event-backend ()
+  "A new event backend of the kind the async stack runs on."
+  (funcall (symbol-value (find-symbol "*EVENT-BACKEND-MAKER*" "HTTP-BACKEND-ASYNC"))))
+
+(defun %loop-variables ()
+  "event-protocol's *EVENT-BACKEND* and *EVENT-LOOP*: the loop SEND-ASYNC
+   starts a request on."
+  (list (find-symbol "*EVENT-BACKEND*" "EVENT-PROTOCOL")
+        (find-symbol "*EVENT-LOOP*" "EVENT-PROTOCOL")))
+
+(defvar *batch-loop* nil
+  "Inside WITH-BATCH-CONNECTIONS: a list (event-backend event-loop) the
+   batches of this thread run on, (NIL NIL) until the first of them makes
+   the loop. NIL outside: each batch makes a loop and closes it.")
+
+(defun %close-batch-loop (holder)
+  (destructuring-bind (eb el) holder
+    (setf (first holder) nil
+          (second holder) nil)
+    (when el
+      (ignore-errors (funcall (%event "CLOSE-EVENT-LOOP") eb el)))))
+
+(defun call-with-batch-connections (thunk)
+  "Call THUNK with one event loop for every HTTP-EXCHANGE-BATCH it makes on
+   this thread, closed when THUNK returns or unwinds. A connection belongs
+   to the loop that opened it, so with a loop per batch every batch
+   connects and handshakes again (#582); on one loop the connections a
+   batch leaves idle serve the next. Nested calls share the outer loop."
+  (if *batch-loop*
+      (funcall thunk)
+      (let ((*batch-loop* (list nil nil)))
+        (unwind-protect (funcall thunk)
+          (%close-batch-loop *batch-loop*)))))
+
+(defmacro with-batch-connections (() &body body)
+  "Run BODY as CALL-WITH-BATCH-CONNECTIONS does a thunk."
+  `(call-with-batch-connections (lambda () ,@body)))
+
 (defun %async-batch (requests concurrency)
   "HTTP-EXCHANGE-BATCH on the async backend. A request to a host that is
    unreachable (HOST-STATE) is not sent: its result is REGISTRY-UNREACHABLE.
@@ -487,9 +546,12 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
          (timers (make-array n :initial-element nil))
          (pending (loop for r in requests for i from 0 collect (cons i r)))
          (remaining n)
-         (eb (funcall (symbol-value (find-symbol "*EVENT-BACKEND-MAKER*" "HTTP-BACKEND-ASYNC"))))
-         (el (funcall (%event "MAKE-EVENT-LOOP") eb))
-         (in-run nil))
+         (holder *batch-loop*)
+         (eb (or (first holder) (%make-event-backend)))
+         (el (or (second holder)
+                 (funcall (%event "MAKE-EVENT-LOOP") eb)))
+         (in-run nil)
+         (completed nil))
     (labels ((finish (i value)
                (unless (aref done i)
                  (setf (aref done i) t
@@ -549,19 +611,28 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
                                                                  :message "request timed out")))))))
                                  (error (e)
                                    (failed e))))))))))))
-      (progv (list (find-symbol "*EVENT-BACKEND*" "EVENT-PROTOCOL")
-                   (find-symbol "*EVENT-LOOP*" "EVENT-PROTOCOL"))
+      (progv (%loop-variables)
           (list eb el)
         (unwind-protect
-            (progn
-              (loop repeat concurrency while pending do (start-next))
-              (when (plusp remaining)
-                (setf in-run t)
-                (funcall (%event "RUN") eb el :stop-when-idle nil)
-                (setf in-run nil)))
-          ;; never from an unwind out of RUN itself: libuv is mid-iteration
-          (unless in-run
-            (funcall (%event "CLOSE-EVENT-LOOP") eb el)))))
+             (progn
+               (when holder
+                 (setf (first holder) eb
+                       (second holder) el))
+               (loop repeat concurrency while pending do (start-next))
+               (when (plusp remaining)
+                 (setf in-run t)
+                 (funcall (%event "RUN") eb el :stop-when-idle nil)
+                 (setf in-run nil))
+               (setf completed t))
+          ;; A kept loop serves the next batch only when this one ran to its
+          ;; end: requests left in flight would answer into that batch's run.
+          (unless (and holder completed)
+            (when holder
+              (setf (first holder) nil
+                    (second holder) nil))
+            ;; never from an unwind out of RUN itself: libuv is mid-iteration
+            (unless in-run
+              (funcall (%event "CLOSE-EVENT-LOOP") eb el))))))
     (coerce results 'list)))
 
 (defun http-exchange-batch (requests &key (concurrency (batch-concurrency)))
