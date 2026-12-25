@@ -386,6 +386,15 @@ cl-repo bundle my-app --output out/ --compression
 
 **Ошибки дают ненулевой код выхода.** Когда stdin не терминал (CI, pipe, `</dev/null`), у Lisp, который запускают `cl-repo run` / `cl-repo ros`, отладчик выключен: необработанная ошибка печатается (в SBCL с backtrace), и Lisp выходит с кодом 1 (#413). Раньше отладчик читал EOF и Lisp выходил с кодом 0, так что упавший шаг CI проходил. В терминале отладчик остаётся. `CL_REPO_DEBUGGER=1` оставляет его везде, `CL_REPO_DEBUGGER=0` выключает везде.
 
+**Дочерний Lisp получает настройку образа.** `cl-repo test` (тестовый образ или сам процесс клиента при `CL_REPO_TEST_IN_PROCESS=1`) и `cl-repo run` задают `CL_REPO_IMAGE_SETUP`: файл Lisp с формами настройки образа — ASDF, каталог fasl и его блокировка, quiet-deps, source registry, собственные копии (#527). В файле `cl-repo run` нет переключателя отладчика. Lisp, который запускают тесты или команда, загружает его и видит те же системы и fasl; пакет клиента ему не нужен, повторная загрузка безвредна:
+
+```lisp
+(require :asdf)
+(load (uiop:getenv "CL_REPO_IMAGE_SETUP"))
+```
+
+Файл лежит в `$XDG_CACHE_HOME/common-lisp/cl-repo/image-setup/<sha256>.lisp`, по одной форме в строке (`cl-repository-client/project:image-setup-file`).
+
 
 ## Версии
 
@@ -553,6 +562,7 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_VERBOSE=1` | Печатать вывод сборки клиента и заметки компилятора для зависимостей |
 | `CL_REPO_DEBUGGER` | `1` оставляет, `0` выключает отладчик Lisp, который запускают `cl-repo run` / `ros`; не задана: отладчик остаётся, только если stdin — терминал ([Запуск Lisp](#запуск-lisp)) |
 | `CL_REPO_TEST_IN_PROCESS=1` | Запускать `cl-repo test` в образе клиента |
+| `CL_REPO_IMAGE_SETUP` | Задают `cl-repo test` / `cl-repo run`: файл настройки образа, который дочерний Lisp загружает через `load` ([Запуск Lisp](#запуск-lisp)) |
 | `CL_REPO_TEST_MARKER` | Задаёт команда `cl-repo` для `test`: файл-маркер завершения |
 | `CL_REPO_DYNAMIC_SPACE_MB` | Исходный размер кучи SBCL для клиента и тестового образа (по умолчанию 4096) |
 | `CL_REPO_HTTP_BACKEND` | `async`, `dexador` или `auto` |
