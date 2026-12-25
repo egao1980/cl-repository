@@ -196,6 +196,98 @@
            (ok (null (uiop:directory-files dir)) "no file, no temp"))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
+(defun call-with-streamed-layer (layer fn)
+  "Call FN with a registry whose blob GET answers a stream over the file
+   holding LAYER (as http-protocol's :want-stream does) and a scratch store.
+   FN gets (descriptor streams store), STREAMS a list of the streams handed
+   out, in a cons."
+  (let* ((store (%scratch-dir "blob-store"))
+         (source (merge-pathnames "layer.tar.gz" (%scratch-dir "blob-source")))
+         (streams (list nil))
+         (descriptor (cl-oci/descriptor:make-descriptor
+                      :media-type "application/vnd.oci.image.layer.v1.tar+gzip"
+                      :digest (cl-oci/digest:compute-digest layer)
+                      :size (length layer)))
+         (real (fdefinition 'cl-oci-client/registry:registry-request)))
+    (with-open-file (o source :direction :output :element-type '(unsigned-byte 8))
+      (write-sequence layer o))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'cl-oci-client/registry:registry-request)
+                 (lambda (registry method path &key want-stream &allow-other-keys)
+                   (declare (ignore registry))
+                   (assert (and (eq method :get) (search "/blobs/" path) want-stream))
+                   (let ((in (open source :element-type '(unsigned-byte 8))))
+                     (push in (car streams))
+                     (values in 200 (make-hash-table :test 'equal)))))
+           (let ((cl-repository-client/installer::*systems-root*
+                   (merge-pathnames "systems/" store)))
+             (funcall fn descriptor streams store)))
+      (setf (fdefinition 'cl-oci-client/registry:registry-request) real)
+      (dolist (s (car streams)) (close s))
+      (uiop:delete-directory-tree store :validate t :if-does-not-exist :ignore)
+      (uiop:delete-directory-tree (uiop:pathname-directory-pathname source)
+                                  :validate t :if-does-not-exist :ignore))))
+
+(defun %blob-files (store)
+  (remove-if-not (lambda (p) (equal "blob" (pathname-type p)))
+                 (directory (merge-pathnames "**/*.*" store))))
+
+(deftest issue-526-a-layer-is-pulled-to-a-file
+  "cl-repository#526: PULL-VERIFIED-BLOB held each layer whole, 989 MB for
+   llama-cpp's windows-amd64 one, more while the HTTP backend built it. A
+   layer is copied from the response stream to a file in the store, checked
+   there, and extracted from it; the file goes afterwards."
+  (let* ((dir (%scratch-dir "blob-target"))
+         (size (* 16 1024 1024))
+         (payload (let ((v (make-array size :element-type '(unsigned-byte 8))))
+                    (dotimes (i size v) (setf (aref v i) (mod (* i 13) 251)))))
+         (layer (gzip-stored-blocks (make-tar-bytes "native/big.dll" payload))))
+    (unwind-protect
+         (call-with-streamed-layer
+          layer
+          (lambda (descriptor streams store)
+            (let ((consed 0))
+              (flet ((install ()
+                       (cl-repository-client/installer::call-with-verified-layer
+                        nil "ns/big" descriptor
+                        (lambda (file)
+                          (ok (probe-file file) "extracted from a file")
+                          (cl-repository-client/installer:extract-layer-stripping-prefix
+                           file dir "")))))
+                #+sbcl (let ((before (sb-ext:get-bytes-consed)))
+                         (install)
+                         (setf consed (- (sb-ext:get-bytes-consed) before)))
+                #-sbcl (install))
+              (ok (equalp (%file-octets (merge-pathnames "native/big.dll" dir)) payload)
+                  "the content")
+              (ok (= 1 (length (car streams))) "one GET")
+              (ok (notany #'open-stream-p (car streams)) "its stream closed")
+              (ok (and (null (%blob-files store))
+                       (null (uiop:subdirectories (merge-pathnames "staging/" store))))
+                  "no blob file or directory left")
+              #+sbcl (ok (< consed (floor size 2))
+                         ;; a cold image conses some MB on the first call (dispatch caches)
+                         (format nil "conses well under the layer: ~:d < ~:d" consed (floor size 2))))))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest issue-526-a-layer-that-does-not-match-is-not-extracted
+  (let ((layer (gzip-stored (make-tar-bytes "x.txt" (ascii-octets "x")))))
+    (call-with-streamed-layer
+     layer
+     (lambda (descriptor streams store)
+       (declare (ignore streams))
+       (let ((called nil)
+             (wrong (cl-oci/descriptor:make-descriptor
+                     :media-type (cl-oci/descriptor:descriptor-media-type descriptor)
+                     :digest (cl-oci/digest:compute-digest (ascii-octets "other"))
+                     :size (length layer))))
+         (ok (signals (cl-repository-client/installer::call-with-verified-layer
+                       nil "ns/x" wrong (lambda (file) (declare (ignore file)) (setf called t)))
+                      'cl-oci/conditions:oci-digest-mismatch))
+         (ng called "nothing extracted")
+         (ok (null (%blob-files store)) "no blob file left"))))))
+
 (defun %owner-executable-p (path)
   (logtest #o100 (cl-stack-pathlib:file-stat-mode (cl-stack-pathlib:stat path))))
 

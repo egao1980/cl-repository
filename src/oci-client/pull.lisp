@@ -19,7 +19,8 @@
            #:manifest-exists-p
            #:blob-exists-p
            #:*pull-cache*
-           #:remember-pull))
+           #:remember-pull
+           #:pull-blob-to-file))
 (in-package :cl-oci-client/pull)
 
 (defparameter *default-accept*
@@ -99,6 +100,38 @@
                                     (format nil "/v2/~a/blobs/~a" repository digest)
                                     :timeout (cl-oci-client/registry:blob-timeout)))
                 *pull-cache-max-blob*))
+
+(defconstant +blob-copy-buffer+ (* 64 1024)
+  "Octets PULL-BLOB-TO-FILE copies at a time.")
+
+(defun pull-blob-to-file (registry repository digest path)
+  "Pull the blob DIGEST into the file PATH (created or superseded), copied
+   as it arrives: a layer of a gigabyte never sits in the heap whole
+   (#526). The GET gets BLOB-TIMEOUT as PULL-BLOB does. No *PULL-CACHE*.
+   A failed copy deletes PATH. → the number of octets written."
+  (let ((body (registry-request registry :get
+                                (format nil "/v2/~a/blobs/~a" repository digest)
+                                :timeout (cl-oci-client/registry:blob-timeout)
+                                :want-stream t))
+        (done nil))
+    (ensure-directories-exist path)
+    (unwind-protect
+         (with-open-file (out path :direction :output :element-type '(unsigned-byte 8)
+                                   :if-exists :supersede :if-does-not-exist :create)
+           (prog1 (etypecase body
+                    (stream
+                     (let ((buffer (make-array +blob-copy-buffer+
+                                               :element-type '(unsigned-byte 8))))
+                       (loop for n = (read-sequence buffer body)
+                             while (plusp n)
+                             do (write-sequence buffer out :end n)
+                             sum n)))
+                    ((vector (unsigned-byte 8))
+                     (write-sequence body out)
+                     (length body)))
+             (setf done t)))
+      (when (streamp body) (close body))
+      (unless (or done (not (probe-file path))) (delete-file path)))))
 
 (defun head-manifest (registry repository reference)
   "HEAD a manifest. Returns (values status headers) or signals NOT-FOUND-ERROR."

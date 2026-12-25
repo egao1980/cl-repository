@@ -465,7 +465,7 @@ cl-repo prune --lock ../other-project # そのプロジェクトの lock にあ�
 cl-repo prune --delete
 ```
 
-残すもの: 各システムの最新バージョン（ASDF が読み込むもの）、最後にインストールされたバージョン、カレントディレクトリと各 `--lock <ファイルまたはプロジェクトディレクトリ>` の `cl-repo.lock`・`qlfile.lock`・`qlfile` にあるバージョン、実行中のクライアントを構成するバージョン。sync 済みのプロジェクトは `cl-repo.lock` にバージョンが記録されています。別の場所のプロジェクトは `--lock` で指定してください。削除したバージョンと一緒に、それだけが必要としていた provides リンク（`systems/X -> systems/NAME/`）、digest キャッシュのエントリ、`$XDG_CACHE_HOME/common-lisp/cl-repo/<impl>/` の fasl も削除されます。修復で `replaced/` に移されたツリーと、1 日より古い `staging/` のツリー（失敗したインストール）も表示し、`--delete` で削除します。`--delete` に `--dry-run` を付けると表示のみです。`cl-repo gc` は同じコマンドです。クライアント自身のリリース（`~/.cl-repository-client.releases/`）には触れません。古いものは `install.sh` が削除します。
+残すもの: 各システムの最新バージョン（ASDF が読み込むもの）、最後にインストールされたバージョン、カレントディレクトリと各 `--lock <ファイルまたはプロジェクトディレクトリ>` の `cl-repo.lock`・`qlfile.lock`・`qlfile` にあるバージョン、実行中のクライアントを構成するバージョン。sync 済みのプロジェクトは `cl-repo.lock` にバージョンが記録されています。別の場所のプロジェクトは `--lock` で指定してください。削除したバージョンと一緒に、それだけが必要としていた provides リンク（`systems/X -> systems/NAME/`）、`$XDG_CACHE_HOME/common-lisp/cl-repo/<impl>/` の fasl も削除されます。修復で `replaced/` に移されたツリーと、1 日より古い `staging/` のツリー（失敗したインストール）も表示し、`--delete` で削除します。`--delete` に `--dry-run` を付けると表示のみです。`cl-repo gc` は同じコマンドです。クライアント自身のリリース（`~/.cl-repository-client.releases/`）には触れません。古いものは `install.sh` が削除します。
 
 ## プライベートパッケージ
 
