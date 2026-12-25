@@ -38,12 +38,16 @@
     (t (values nil nil))))
 
 (defun system-direct-dep-specs (system)
-  "Alist of (name . minimum-version) for SYSTEM's direct :depends-on entries."
+  "Alist of (name . minimum-version) for SYSTEM's direct :depends-on and
+   :defsystem-depends-on entries. An extension a dependency's .asd needs
+   (asdf-native, cffi-grovel) is loaded with it, so it is in the closure and
+   the lock too (#593)."
   (let ((sys (if (typep system 'asdf:system)
                  system
                  (asdf:find-system system nil))))
     (when sys
-      (loop for dep in (asdf:system-depends-on sys)
+      (loop for dep in (append (asdf:system-depends-on sys)
+                               (asdf:system-defsystem-depends-on sys))
             for spec = (multiple-value-list (asdf-dep-spec dep))
             for name = (first spec)
             for minimum = (second spec)
