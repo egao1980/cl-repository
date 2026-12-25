@@ -7,7 +7,7 @@
                 #:install-system #:install-result-path #:system-install-path
                 #:installed-index-digest)
   (:import-from :cl-repository-client/quickload #:*registries*)
-  (:import-from :cl-repository-client/commands #:*default-namespace*)
+  (:import-from :cl-repository-client/registry-entry #:registry-url #:registry-namespace #:registry-type)
   (:import-from :cl-repository-client/source-policy #:system-denied-p #:registry-allowed-p)
   (:import-from :cl-repository-client/dep-satisfy #:asd-form-version)
   (:import-from :cl-repository-client/asd-text #:find-defsystem-span #:plist-value-span)
@@ -152,9 +152,9 @@
       ((and (uiop:directory-exists-p local) (installed-index-digest local)) local)
       (t
        (dolist (entry *registries* nil)
-         (let ((url (first entry))
-               (ns (getf (rest entry) :namespace *default-namespace*))
-               (type (getf (rest entry) :type :cl-repo)))
+         (let ((url (registry-url entry))
+               (ns (registry-namespace entry))
+               (type (registry-type entry)))
            (when (registry-allowed-p name url)
              (let ((result (handler-case
                                (install-system url (if (eq type :ocicl)
