@@ -41,6 +41,7 @@
   (:import-from :cl-repository-client/installer #:systems-root #:*requested-overlay*
                 #:system-install-path #:extract-layer)
   (:import-from :cl-repository-client/own-overlay #:supply-own-overlay #:+own-overlay-marker+)
+  (:import-from :cl-repository-client/registry-auth #:absent-package-error-p)
   (:import-from :cl-repository-client/qlot-integration
                 #:read-qlfile #:read-qlfile-lock #:locked-qlfile-entries
                 #:qlot-entry-kind #:qlot-entry-name #:qlot-entry-ref #:qlot-entry-snapshot)
@@ -461,14 +462,6 @@
               (copy-source-tree source-dir dir)
               (note-installed-locally name tag dir))))
         name))))
-
-(defun absent-package-error-p (e)
-  "True when registry error E means the package is not there: 404, or a
-   401/403 (GHCR's answer to an anonymous pull of a repository that does not
-   exist). Refused credentials (CREDENTIALS-REJECTED) are not: they are a
-   misconfiguration, and treating them as absent hides it (#186)."
-  (and (typep e '(or not-found-error auth-error))
-       (not (typep e 'credentials-rejected))))
 
 (defun install-or-publish (reference publish)
   "Install REFERENCE. When the registry has no such package, call PUBLISH and

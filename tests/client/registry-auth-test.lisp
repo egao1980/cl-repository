@@ -5,13 +5,12 @@
   (:import-from :cl-repository-client/registry-auth
                 #:registry-auth-from-environment #:pull-registry #:publish-registry #:registry-host
                 #:credential-hosts #:docker-config-credentials #:*docker-config-file*
-                #:*default-token-username*)
+                #:*default-token-username* #:absent-package-error-p)
   (:import-from :cl-oci-client/auth
                 #:auth-config-username #:auth-config-password #:auth-config-source)
   (:import-from :cl-oci-client/registry #:registry-auth)
   (:import-from :cl-oci-client/conditions #:auth-error #:not-found-error #:credentials-rejected)
-  (:import-from :cl-repository-client/constraint-builder #:list-tags/retry #:*tag-list-attempts*)
-  (:import-from :cl-repository-client/project #:absent-package-error-p))
+  (:import-from :cl-repository-client/constraint-builder #:list-tags/retry #:*tag-list-attempts*))
 (in-package :cl-repository-client/tests/registry-auth-test)
 
 ;;; Pull credentials from the environment (#186): which source wins, which

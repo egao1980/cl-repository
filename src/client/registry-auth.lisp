@@ -2,6 +2,7 @@
   (:use :cl)
   (:import-from :cl-oci-client/auth #:make-auth-config)
   (:import-from :cl-oci-client/registry #:make-registry)
+  (:import-from :cl-oci-client/conditions #:not-found-error #:auth-error #:credentials-rejected)
   (:import-from :babel #:octets-to-string)
   (:import-from :cl-base64 #:base64-string-to-usb8-array)
   (:import-from :yason)
@@ -12,8 +13,17 @@
            #:credential-hosts
            #:docker-config-credentials
            #:*docker-config-file*
-           #:*default-token-username*))
+           #:*default-token-username*
+           #:absent-package-error-p))
 (in-package :cl-repository-client/registry-auth)
+
+(defun absent-package-error-p (e)
+  "True when registry error E means the package is not there: 404, or a
+   401/403 (GHCR's answer to an anonymous pull of a repository that does not
+   exist). Refused credentials (CREDENTIALS-REJECTED) are not: they are a
+   misconfiguration, and treating them as absent hides it (#186)."
+  (and (typep e '(or not-found-error auth-error))
+       (not (typep e 'credentials-rejected))))
 
 ;;; Pull credentials (#186). A registry the client builds for a pull takes
 ;;; credentials from the environment, so private packages install; with none
