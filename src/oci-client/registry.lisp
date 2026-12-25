@@ -319,10 +319,12 @@
       (invoke-restart restart))))
 
 (defun registry-request (registry method path &key content content-type headers
-                                  accept (handle-auth t) timeout)
+                                                accept (handle-auth t) timeout want-stream)
   "Make an authenticated HTTP request to the registry.
    TIMEOUT overrides the HTTP client's default (see BLOB-TIMEOUT).
    Returns (values body status response-headers).
+   WANT-STREAM true: a 2xx BODY is a binary input stream the caller reads
+   and closes (#526); other answers are read whole as before.
    A transient failure (TRANSIENT-STATUS-P, or no response to a request
    other than GET or HEAD) signals REGISTRY-TRANSIENT-ERROR with a RETRY
    restart that sends the request again; by default it is taken
@@ -336,13 +338,30 @@
             (return (%registry-request-once registry method path attempt
                                             :content content :content-type content-type
                                             :headers headers :accept accept
-                                            :handle-auth handle-auth :timeout timeout))
+                                            :handle-auth handle-auth :timeout timeout
+                                            :want-stream want-stream))
           (retry ()
             :report (lambda (s) (format s "Send ~a ~a again." method url))
             nil))))))
 
+(defun %whole-body (body)
+  "BODY as octets: a stream (a WANT-STREAM answer) is read to its end and
+   closed. Error and challenge answers are small."
+  (if (streamp body)
+      (unwind-protect
+           (let ((out (make-array 0 :element-type '(unsigned-byte 8)
+                                    :adjustable t :fill-pointer 0))
+                 (buffer (make-array 4096 :element-type '(unsigned-byte 8))))
+             (loop for n = (read-sequence buffer body)
+                   while (plusp n)
+                   do (loop for i below n do (vector-push-extend (aref buffer i) out)))
+             (coerce out '(simple-array (unsigned-byte 8) (*))))
+        (close body))
+      body))
+
 (defun %registry-request-once (registry method path attempt
-                               &key content content-type headers accept handle-auth timeout)
+                               &key content content-type headers accept handle-auth timeout
+                                 want-stream)
   "One send of REGISTRY-REQUEST (ATTEMPT counts them), and the send again
    after a 401 challenge."
   (let* ((url (api-url registry path))
@@ -369,25 +388,28 @@
                          :verify (%verify registry)
                          ;; Blobs/manifests are opaque octets — don't CE-decode.
                          :decompress nil
-                         :timeout timeout))
+                         :timeout timeout
+                         :want-stream want-stream))
+      (unless (<= 200 status 299)
+        (setf body (%whole-body body)))
       (cond
-       ((<= 200 status 299)
-        (values body status resp-headers))
-       ((and handle-auth (= status 401))
-        (handle-auth-challenge registry resp-headers path)
-        (%registry-request-once registry method path attempt
-                                :content content :content-type content-type
-                                :headers headers :accept accept :handle-auth nil
-                                :timeout timeout))
-       ;; Basic credentials sent, and answered with 401 again
-       ((and (= status 401) (registry-basic-auth-p registry)
-             (credentials-p (registry-auth registry)))
-        (basic-credentials-rejected registry path))
-       ((transient-status-p status)
-        (error 'registry-transient-error
-               :method method :url url :status status :body (error-body-text body)
-               :attempt attempt :retry-after (retry-after-seconds resp-headers)))
-       (t (signal-registry-error status url body))))))
+        ((<= 200 status 299)
+         (values body status resp-headers))
+        ((and handle-auth (= status 401))
+         (handle-auth-challenge registry resp-headers path)
+         (%registry-request-once registry method path attempt
+                                 :content content :content-type content-type
+                                 :headers headers :accept accept :handle-auth nil
+                                 :timeout timeout :want-stream want-stream))
+        ;; Basic credentials sent, and answered with 401 again
+        ((and (= status 401) (registry-basic-auth-p registry)
+              (credentials-p (registry-auth registry)))
+         (basic-credentials-rejected registry path))
+        ((transient-status-p status)
+         (error 'registry-transient-error
+                :method method :url url :status status :body (error-body-text body)
+                :attempt attempt :retry-after (retry-after-seconds resp-headers)))
+        (t (signal-registry-error status url body))))))
 
 (defun parse-reference (reference)
   "Parse a reference like 'ghcr.io/namespace/name:tag' or 'registry/name@sha256:...'

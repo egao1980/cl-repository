@@ -269,6 +269,7 @@ Installed systems are pinned as ground truths unless `:force t` is passed.
 - **Canonical name + symlinks**: Install to `systems/<config.system-name>/<version>/`, create symlinks for secondary provided names
 - **Recorded digest**: each install directory records the index digest it came from in `.cl-repo-digest`. It is the only record: the old `systems/.digest-cache.sexp` is no longer read or written (#550). A sync pulls a tree again when it records another digest than the lock pins or the registry serves for its tag, or none
 - **Atomic replace**: a replacing install unpacks into `staging/` beside `systems/`, then two renames swap it in; the old tree moves to `replaced/NAME/VERSION-STAMP/`, where `cl-repo prune` finds it
+- **Layer blobs on disk**: each layer is pulled to a file in `staging/`, its size and digest checked there, unpacked from it, and deleted; a layer is never held in memory whole, and `cl-repo prune` removes one a killed install left (#526)
 - **Per-install ASDF refresh**: after each install the client adds the new install directory alone to the ASDF source registry, so its systems (symlinked names included) are found at once. It scans the whole store only when it cannot do that, for example when something else re-initialized the registry, and at the end of a batch of installs only when the registry is stale. `CL_REPO_FULL_RESCAN` (set to anything) scans the whole store after every install, as before 0.27.74
 
 ## Extracted Directory Structure

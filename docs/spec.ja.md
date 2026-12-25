@@ -55,7 +55,7 @@ S 式。エントリ（`:system`、`:version`、`:index-digest`、`:registry` �
 
 ## ストア
 
-`~/.local/share/cl-repository/`（`XDG_DATA_HOME` があれば `$XDG_DATA_HOME/cl-repository/`）の下に `systems/`、`staging/`、`replaced/` がある。各インストールは index digest を `.cl-repo-digest` に記録する。記録はこれだけで、以前の `systems/.digest-cache.sexp` はもう読み書きしない（#550）。古いツリーは `staging/` に展開した新しいツリーと 2 回の rename で差し替え、古いものは `replaced/NAME/VERSION-STAMP/` に移す。インストールのたびに、クライアントは新しいインストールのディレクトリだけを ASDF の source registry に加える。ストア全体を走査し直すのは、それができないとき（別のコードが registry を初期化し直したときなど）と、一連のインストールの最後に registry が古くなっているときだけ。`CL_REPO_FULL_RESCAN` に何か値を設定すると、0.27.74 より前と同じく、インストールのたびにストア全体を走査する。
+`~/.local/share/cl-repository/`（`XDG_DATA_HOME` があれば `$XDG_DATA_HOME/cl-repository/`）の下に `systems/`、`staging/`、`replaced/` がある。各インストールは index digest を `.cl-repo-digest` に記録する。記録はこれだけで、以前の `systems/.digest-cache.sexp` はもう読み書きしない（#550）。古いツリーは `staging/` に展開した新しいツリーと 2 回の rename で差し替え、古いものは `replaced/NAME/VERSION-STAMP/` に移す。各レイヤーは `staging/` 内のファイルに pull し、そこでサイズと digest を確認して展開し、そのあと削除する。レイヤー全体をメモリに持つことはなく、中断したインストールが残したものは `cl-repo prune` が削除する（#526）。インストールのたびに、クライアントは新しいインストールのディレクトリだけを ASDF の source registry に加える。ストア全体を走査し直すのは、それができないとき（別のコードが registry を初期化し直したときなど）と、一連のインストールの最後に registry が古くなっているときだけ。`CL_REPO_FULL_RESCAN` に何か値を設定すると、0.27.74 より前と同じく、インストールのたびにストア全体を走査する。
 
 ## 注意
 

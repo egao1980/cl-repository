@@ -19,7 +19,8 @@
            #:verify-digest
            #:parse-digest
            #:format-digest
-           #:digest-equal))
+           #:digest-equal
+           #:verify-file-digest))
 (in-package :cl-oci/digest)
 
 (defclass digest ()
@@ -89,6 +90,17 @@
 (defun verify-digest (data digest)
   "Verify that DATA matches DIGEST. Signals OCI-DIGEST-MISMATCH on failure."
   (let ((computed (compute-digest data :algorithm (digest-algorithm digest))))
+    (unless (digest-equal computed digest)
+      (error 'oci-digest-mismatch
+             :message "Digest verification failed"
+             :expected (format-digest digest)
+             :actual (format-digest computed)))
+    t))
+
+(defun verify-file-digest (path digest)
+  "Verify that the file at PATH matches DIGEST, reading it in chunks.
+   Signals OCI-DIGEST-MISMATCH on failure."
+  (let ((computed (compute-file-digest path :algorithm (digest-algorithm digest))))
     (unless (digest-equal computed digest)
       (error 'oci-digest-mismatch
              :message "Digest verification failed"

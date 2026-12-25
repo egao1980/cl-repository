@@ -6,8 +6,10 @@
   (:import-from :cl-oci/runtime #:*quiet* #:*dry-run* #:msg)
   (:import-from :cl-oci-client/registry #:registry)
   (:import-from :cl-repository-client/registry-auth #:pull-registry)
-  (:import-from :cl-oci-client/pull #:pull-manifest #:pull-manifest-raw #:pull-blob)
-  (:import-from :cl-oci/digest #:format-digest #:compute-digest #:verify-digest)
+  (:import-from :cl-oci-client/pull #:pull-manifest #:pull-manifest-raw #:pull-blob
+                #:pull-blob-to-file)
+  (:import-from :cl-oci/digest #:format-digest #:compute-digest #:verify-digest
+                #:verify-file-digest #:digest-hex)
   (:import-from :cl-oci/descriptor #:descriptor #:descriptor-digest #:descriptor-media-type
                 #:descriptor-size #:descriptor-annotations)
   (:import-from :cl-oci/manifest #:manifest #:manifest-layers #:manifest-config
@@ -365,6 +367,36 @@
     (verify-digest blob digest)
     blob))
 
+(defun blob-download-path (digest)
+  "Where a layer blob is written while it is pulled:
+   STAGING-ROOT/blob-HEX-TIME-RANDOM/layer.blob, outside the scanned systems
+   tree and on the store's file system. Two installs of one layer do not
+   share it, and a directory a killed process left is one of the staging
+   trees `cl-repo prune` removes after a day."
+  (merge-pathnames (format nil "blob-~a-~d-~d/layer.blob" (digest-hex digest)
+                           (get-universal-time)
+                           (random 1000000 (make-random-state t)))
+                   (staging-root)))
+
+(defun call-with-verified-layer (registry repository descriptor fn)
+  "Pull the layer DESCRIPTOR names to a file (PULL-BLOB-TO-FILE), check its
+   size and digest, and call FN with the file's pathname; the file is
+   deleted afterwards. A layer is never held in the heap whole (#526:
+   llama-cpp's windows-amd64 layer is 989 MB). → FN's values."
+  (let* ((digest (descriptor-digest descriptor))
+         (expected-size (descriptor-size descriptor))
+         (path (blob-download-path digest)))
+    (unwind-protect
+         (let ((size (pull-blob-to-file registry repository (format-digest digest) path)))
+           (when (and expected-size (/= size expected-size))
+             (error "Blob size mismatch for ~a: expected ~d bytes, got ~d"
+                    (format-digest digest) expected-size size))
+           (verify-file-digest path digest)
+           (funcall fn path))
+      (uiop:delete-directory-tree (uiop:pathname-directory-pathname path)
+                                  :validate (lambda (p) (uiop:subpathp p (staging-root)))
+                                  :if-does-not-exist :ignore))))
+
 (defvar *requested-overlay* nil
   "Named overlay installed on top of the automatic stack. NIL keeps named overlays out.")
 
@@ -515,8 +547,9 @@
          ;; Extract universal layers (strip OCICL-compatible prefix)
          (when universal-manifest
            (dolist (layer-desc (manifest-layers universal-manifest))
-             (let ((blob (pull-verified-blob registry repository layer-desc)))
-               (extract-layer-stripping-prefix blob target strip-prefix))))
+             (call-with-verified-layer registry repository layer-desc
+                                       (lambda (file)
+                                         (extract-layer-stripping-prefix file target strip-prefix)))))
          ;; Extract overlay layers -- skip source-role layers (already extracted
          ;; from universal manifest above; overlays include them for OCI client compat).
          ;; Non-source layers use the same OCICL prefix (e.g. "name-ver/native/..."),
@@ -541,8 +574,9 @@
                                   (gethash layer-digest-str
                                            (config-layer-roles config))))))
                  (unless (string= role "source")
-                   (let ((blob (pull-verified-blob registry repository layer-desc)))
-                     (extract-layer-stripping-prefix blob target strip-prefix)))))))
+                   (call-with-verified-layer registry repository layer-desc
+                                             (lambda (file)
+                                               (extract-layer-stripping-prefix file target strip-prefix))))))))
          (when config
            (drop-sibling-asds target name (config-provides config)))
          (record-file-manifest target)))
@@ -594,8 +628,9 @@
      name version index-digest
      (lambda (target)
        (dolist (layer-desc (manifest-layers manifest))
-         (let ((blob (pull-verified-blob registry repository layer-desc)))
-           (extract-layer-stripping-prefix blob target strip-prefix)))
+         (call-with-verified-layer registry repository layer-desc
+                                   (lambda (file)
+                                     (extract-layer-stripping-prefix file target strip-prefix))))
        (drop-sibling-asds target name (config-provides config))
        (record-file-manifest target)))
     (when (drop-stale-provides-links name (config-provides config))
@@ -647,10 +682,11 @@
         (claim-system-directory name)
         (ensure-directories-exist (merge-pathnames "x" install-dir))
         (dolist (ld layers)
-          (let ((blob (pull-verified-blob registry repository ld)))
-            (if strip-prefix
-                (extract-layer-stripping-prefix blob install-dir strip-prefix)
-                (extract-layer blob install-dir))))
+          (call-with-verified-layer registry repository ld
+                                    (lambda (file)
+                                      (if strip-prefix
+                                          (extract-layer-stripping-prefix file install-dir strip-prefix)
+                                          (extract-layer file install-dir)))))
         (record-file-manifest install-dir)
         (msg "~&Installed ~a ~a to ~a (ocicl)~%" name version install-dir)
         (make-install-result :path install-dir
@@ -670,17 +706,30 @@
   (let ((input (coerce tar-gz-data '(simple-array (unsigned-byte 8) (*)))))
     (chipz:decompress nil 'chipz:gzip input)))
 
+(defun file-octets (path)
+  "The contents of the file PATH as a simple octet vector."
+  (with-open-file (in path :element-type '(unsigned-byte 8))
+    (let ((octets (make-array (file-length in) :element-type '(unsigned-byte 8))))
+      (read-sequence octets in)
+      octets)))
+
 (defun call-with-gunzip-stream (tar-gz-data fn)
-  "Call FN with a binary input stream of the gunzip of TAR-GZ-DATA.
-   When STREAM-GUNZIP-P, FN reads a chipz decompressing stream. Otherwise
-   FN reads the buffer produced by GUNZIP-OCTETS."
-  (let ((input (coerce tar-gz-data '(simple-array (unsigned-byte 8) (*)))))
-    (if (stream-gunzip-p)
-        (funcall fn (chipz:make-decompressing-stream
-                     'chipz:gzip
-                     (flexi-streams:make-in-memory-input-stream input)))
-        (funcall fn (flexi-streams:make-in-memory-input-stream
-                     (gunzip-octets input))))))
+  "Call FN with a binary input stream of the gunzip of TAR-GZ-DATA, octets
+   or the pathname of a file (a pulled layer, #526). When STREAM-GUNZIP-P,
+   FN reads a chipz decompressing stream. Otherwise FN reads the buffer
+   produced by GUNZIP-OCTETS (a file is read whole first)."
+  (if (pathnamep tar-gz-data)
+      (if (stream-gunzip-p)
+          (with-open-file (in tar-gz-data :element-type '(unsigned-byte 8))
+            (funcall fn (chipz:make-decompressing-stream 'chipz:gzip in)))
+          (call-with-gunzip-stream (file-octets tar-gz-data) fn))
+      (let ((input (coerce tar-gz-data '(simple-array (unsigned-byte 8) (*)))))
+        (if (stream-gunzip-p)
+            (funcall fn (chipz:make-decompressing-stream
+                         'chipz:gzip
+                         (flexi-streams:make-in-memory-input-stream input)))
+            (funcall fn (flexi-streams:make-in-memory-input-stream
+                         (gunzip-octets input)))))))
 
 (defun extract-layer-stripping-prefix (tar-gz-data target-dir prefix)
   "Extract a tar+gzip layer to TARGET-DIR, stripping PREFIX from entry names."

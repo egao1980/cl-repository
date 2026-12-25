@@ -423,13 +423,16 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
       (funcall thunk)))
 
 (defun http-exchange (method url &key headers content (force-binary t) (verify t)
-                             (decompress t) timeout (retry *transport-retry*))
+                                   (decompress t) timeout (retry *transport-retry*) want-stream)
   "Perform METHOD on URL via http-protocol.
 
    Returns (values body status response-headers) on any completed response
    (including 4xx/5xx) — call sites decide whether to challenge/auth or error.
    This matches Dexador's multi-value shape while using httpx-style non-raising
    defaults (:raise-for-status nil).
+
+   WANT-STREAM true: BODY is a binary input stream the caller reads and
+   closes (a layer blob, #526); http-protocol puts no body limit on it.
 
    A request that gets no complete response (TRANSPORT-FAILURE-P) is retried
    per RETRY (*TRANSPORT-RETRY*: GET and HEAD) while its host answers, and
@@ -463,6 +466,7 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
                                :decompress decompress
                                :accept-encoding *accept-encoding*
                                :timeout timeout
+                               :want-stream want-stream
                                :raise-for-status nil)))))))
       (values (response-body res)
               (response-status res)
