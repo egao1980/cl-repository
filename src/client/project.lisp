@@ -207,26 +207,39 @@
 
 (defun locked-versions (directory)
   "Alist system → version from DIRECTORY's cl-repo.lock, or NIL (always NIL
-   under --no-lock, *USE-LOCKFILE*)."
-  (let ((path (lockfile-path directory)))
+   under --no-lock, *USE-LOCKFILE*). A client release this process accepted
+   (*ACCEPTED-CLIENT-PACKAGES*, #564) replaces the file's version."
+  (let ((path (lockfile-path directory))
+        (accepted cl-repository-client/sync-lock:*accepted-client-packages*))
     (when (and *use-lockfile* (probe-file path))
       (ignore-errors
-        (mapcar (lambda (e) (cons (lockfile-entry-system e) (lockfile-entry-version e)))
+        (mapcar (lambda (e)
+                  (let ((name (lockfile-entry-system e)))
+                    (cons name (or (cdr (assoc name accepted :test #'string=))
+                                   (lockfile-entry-version e)))))
                 (read-lockfile path))))))
 
 (defun accepted-client-directories (directory)
   "In accept mode give locked client packages precedence over the shared
-   store, even when another project cached a version there (#457).
+   store, even when another project cached a version there (#457). So do
+   the client releases this process accepted (*ACCEPTED-CLIENT-PACKAGES*,
+   #564), which cl-repo.lock may not mark :client-tree yet.
    Checkouts and explicit source overrides still come first."
-  (when (and *use-lockfile* (eq cl-repository-client/sync-lock:*client-tree-drift* :accept))
+  (when *use-lockfile*
     (let ((dest (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST"))
-          (path (lockfile-path directory)))
-      (when (and dest (probe-file path))
+          (path (lockfile-path directory))
+          (accepted cl-repository-client/sync-lock:*accepted-client-packages*))
+      (when (and dest (probe-file path)
+                 (or accepted (eq cl-repository-client/sync-lock:*client-tree-drift* :accept)))
         (let ((releases (cl-repository-client/client-tree:newest-release-directories dest)))
           (loop for entry in (ignore-errors (read-lockfile path))
                 for name = (lockfile-entry-system entry)
-                for dir = (car (gethash name releases))
-                when (and dir (cl-repository-client/lockfile:lockfile-entry-client-tree entry)
+                for (dir . version) = (gethash name releases)
+                when (and dir
+                          (if (assoc name accepted :test #'string=)
+                              (equal version (cdr (assoc name accepted :test #'string=)))
+                              (and (eq cl-repository-client/sync-lock:*client-tree-drift* :accept)
+                                   (cl-repository-client/lockfile:lockfile-entry-client-tree entry)))
                           (probe-file (merge-pathnames (format nil "~a.asd" name) dir)))
                   collect dir))))))
 
