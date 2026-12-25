@@ -351,12 +351,30 @@ as cuda) is kept as its own overlay."
           if sys collect sys
             else do (msg "~&; cl-repo: :install :with ~a is not findable; skipping~%" n))))
 
+(defun provided-siblings (system provides)
+  "The sibling primary systems of SYSTEM's package: each name of PROVIDES
+   that is a primary system other than SYSTEM's, found in SYSTEM's source
+   tree (a same-tree .asd mounted into the package). Test systems are left
+   out."
+  (let ((root (asdf:system-source-directory system))
+        (own (asdf:primary-system-name system)))
+    (loop for name in provides
+          for n = (string-downcase (string name))
+          for sibling = (and (string/= n own)
+                             (string= n (asdf:primary-system-name n))
+                             (not (test-system-name-p n))
+                             (asdf:find-system n nil))
+          when (and sibling (same-source-tree-p sibling root))
+            collect sibling)))
+
 (defun package-depends-on (system-name provides)
   "The dependencies of the package built from SYSTEM-NAME that provides
    PROVIDES: the external ones of its primary, of SYSTEM-NAME when it is a
-   secondary (#184), and of the :cl-repo (:install (:with ...)) systems
-   (#164). Siblings outside PROVIDES stay dependencies (#331). Call it again
-   when the provides list is narrowed after AUTO-PACKAGE-SPEC."
+   secondary (#184), of the :cl-repo (:install (:with ...)) systems (#164),
+   and of each sibling .asd the package provides (PROVIDED-SIBLINGS, #551:
+   cli-protocol mounted cli-backend-clingon and lost clingon). Siblings
+   outside PROVIDES stay dependencies (#331). Call it again when the
+   provides list is narrowed after AUTO-PACKAGE-SPEC."
   (let* ((requested (asdf:find-system system-name))
          (secondary (unless (string= (asdf:primary-system-name requested)
                                      (asdf:component-name requested))
@@ -366,7 +384,8 @@ as cuda) is kept as its own overlay."
                      requested))
          (extra-roots (remove-duplicates
                        (append (when secondary (list secondary))
-                               (install-with-systems system (system-cl-repo-properties system))))))
+                               (install-with-systems system (system-cl-repo-properties system))
+                               (provided-siblings system provides)))))
     (apply #'merge-dep-lists
            (mapcar (lambda (root) (collect-external-depends-on root :provides provides))
                    (cons system extra-roots)))))
