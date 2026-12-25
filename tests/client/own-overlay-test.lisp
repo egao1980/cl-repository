@@ -70,7 +70,6 @@
 
 (defun %key-names (function-name)
   "Names (strings) of the keyword parameters of FUNCTION-NAME."
-  (require :sb-introspect)
   (let ((list (uiop:symbol-call :sb-introspect :function-lambda-list function-name)))
     (mapcar (lambda (p)
               (let ((v (if (consp p) (first p) p)))

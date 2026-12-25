@@ -18,7 +18,7 @@
   ;; loads on demand, loaded here so no-ironclad-test sees it (dexador, cl-cookie).
   :depends-on ("cl-repository-client" "rove" "rove-fixtures" "cl-repository-test-support/fixtures"
                (:version "cl-stack-pathlib" "0.13.0") (:version "process-protocol" "0.5.0")
-               "http-backend-dexador" "http-encoding-chipz")
+               "http-backend-dexador" "http-encoding-chipz" (:feature :sbcl "sb-introspect"))
   :serial t
   :components ((:file "platform-resolver-test")
                (:file "lockfile-test")
