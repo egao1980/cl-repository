@@ -8,7 +8,10 @@
   :depends-on ("cl-repository-client/all"
                (:version "process-protocol" "0.16.0")
                (:version "cli-protocol" "0.3.0")
-               (:version "compression-protocol" "0.15.0"))
+               (:version "compression-protocol" "0.15.0")
+               ;; chipz 0.8.8: CCL x86-64 extracts layers without crashing when another
+               ;; thread GCs (#597, cl-stack-systems#221)
+               (:version "chipz" "0.8.8"))
   :in-order-to ((test-op (test-op "cl-repository-client/tests"))))
 
 (defsystem "cl-repository-client/tests"
