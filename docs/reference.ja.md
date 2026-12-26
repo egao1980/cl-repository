@@ -376,6 +376,8 @@ cl-repo bundle my-app --output out/ --compression
 
 コピーしたライブラリが OS の外からリンクしているものも `lib/` に入ります。macOS ではリンクを `@loader_path/<file>` に書き換えます（`install_name_tool` のあと ad hoc の `codesign`）。Linux ではそのライブラリを、それを必要とするものより先に、バンドル内のパスで開きます。SBCL のランタイム自身が OS の外からリンクしているライブラリ（Homebrew の SBCL は Homebrew の `libzstd`）もコピーし、それを `lib/` から見つけるランタイムのコピーから実行ファイルを保存します（macOS: `@executable_path/lib/`、Linux: `patchelf` で `$ORIGIN/lib`、なければ警告）。別の場所で動かすには `dist/<name>/` ディレクトリごとコピーします。ネイティブライブラリがなければ実行ファイル一つがプログラムです。
 
+`bundle` は、それらのライブラリの出どころであるパッケージのライセンスと通知のファイルも `dist/<name>/licenses/<package>/` にコピーします。対象はパッケージのルートにある `LICENSE*`、`COPYING*`、`COPYRIGHT*`、`NOTICE*`、`THIRD-PARTY*` と、`LICENSES/` 以下のすべてです。パッケージとは、ライブラリを含むディレクトリのシステム、または Homebrew の keg です。そのようなファイルがないパッケージのライブラリは、警告に名前が出ます。ビルド済みライブラリの通知を同梱するには、それを配布するパッケージのこれらの場所に置きます。
+
 `--compression`（または `:compression t`）は SBCL が `:sb-core-compression` 付きでビルドされていればコアを圧縮します。そうでなければ警告を出し、圧縮しません。SBCL が必要です（ほかではコンディション `bundle-unsupported`）。`:entry-point` がなければ `bundle-no-entry-point`、ビルドの失敗は `bundle-build-failed`（いずれも `bundle-error`）。
 
 未対応: アプリケーションパッケージ（`.app`、Windows GUI、AppImage、インストーラ）、CCL と ECL、Windows でバンドルの DLL がイメージの開いたもの以外に必要とする DLL、ライブラリの隣に置くネイティブのデータファイル。
