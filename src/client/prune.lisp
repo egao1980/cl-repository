@@ -385,6 +385,16 @@
                               (null (prune-plan-own-overlays plan))))
       (format stream "~&Run cl-repo prune --delete to remove them.~%"))))
 
+(defun %mirrored-directory (parts)
+  "The absolute directory whose fasls ASDF mirrors under PARTS. On Windows the
+   first part is the drive letter (C/Users/..., #528)."
+  (let ((drive (and (uiop:os-windows-p) (stringp (first parts))
+                    (= 1 (length (first parts))) (alpha-char-p (char (first parts) 0)))))
+    (if drive
+        (uiop:parse-native-namestring
+         (format nil "~a:/~{~a/~}" (first parts) (rest parts)))
+        (make-pathname :directory (cons :absolute parts)))))
+
 (defun %orphan-source-p (parts)
   "Only trust an absolute mirror below an available filesystem root."
   (let* ((top (first parts))
@@ -394,8 +404,8 @@
     (and (> (length parts) depth)
          (every #'stringp parts)
          (handler-case
-             (and (probe-file (make-pathname :directory (cons :absolute (subseq parts 0 depth))))
-                  (not (probe-file (make-pathname :directory (cons :absolute parts)))))
+             (and (probe-file (%mirrored-directory (subseq parts 0 depth)))
+                  (not (probe-file (%mirrored-directory parts))))
            (file-error () nil)))))
 
 (defun %cache-children (dir)

@@ -95,8 +95,7 @@
    The secondary is a local root; only its missing deps are installed."
   (with-asdf-state ()
     (let* ((dir (uiop:ensure-directory-pathname
-                 (uiop:ensure-pathname
-                  (format nil "~a/cl-repo-ensdep-~36r/" (uiop:temporary-directory) (random (expt 36 6))))))
+                 (format nil "~a/cl-repo-ensdep-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
            (asd (merge-pathnames "cl-ensdep-foo.asd" dir))
            (calls '())
            (sym 'cl-repository-client/quickload::ensure-systems)
@@ -139,8 +138,7 @@
    :version check); its own missing deps are."
   (with-asdf-state ()
     (let* ((dir (uiop:ensure-directory-pathname
-                 (uiop:ensure-pathname
-                  (format nil "~a/cl-repo-ensdep-~36r/" (uiop:temporary-directory) (random (expt 36 6))))))
+                 (format nil "~a/cl-repo-ensdep-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
            (calls '())
            (sym 'cl-repository-client/quickload::ensure-systems)
            (orig (fdefinition sym)))
@@ -334,8 +332,7 @@
    must make asdf-native missing, not abort the install."
   (with-asdf-state ()
     (let* ((dir (uiop:ensure-directory-pathname
-                 (uiop:ensure-pathname
-                  (format nil "~a/cl-repo-dsd-~36r/" (uiop:temporary-directory) (random (expt 36 6))))))
+                 (format nil "~a/cl-repo-dsd-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
            (write-asd (lambda (name text)
                         (with-open-file (out (merge-pathnames (format nil "~a.asd" name) dir)
                                              :direction :output :if-exists :supersede)
@@ -365,8 +362,7 @@
    cl-repo bundle loads."
   (with-asdf-state ()
     (let* ((dir (uiop:ensure-directory-pathname
-                 (uiop:ensure-pathname
-                  (format nil "~a/cl-repo-593-~36r/" (uiop:temporary-directory) (random (expt 36 6))))))
+                 (format nil "~a/cl-repo-593-~36r/" (uiop:temporary-directory) (random (expt 36 6)))))
            (names '("cl-593-root" "cl-593-pkg" "cl-593-definer" "cl-593-helper"))
            (write-asd (lambda (name text)
                         (with-open-file (out (merge-pathnames (format nil "~a.asd" name) dir)
