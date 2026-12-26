@@ -105,7 +105,15 @@
 ("http-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-protocol" :ref nil :branch nil :tag nil)
-  :version "github-77b28f9f85111eca3633a456404f41ca03ac90ed"))
+  :version "github-5107d9633d626bab0f3c501d6bac3116cd65b4ec"))
+("telemetry-protocol" .
+ (:class qlot/source/github:source-github
+  :initargs (:repos "egao1980/telemetry-protocol" :ref nil :branch nil :tag nil)
+  :version "github-972e9b596f5e0a1e901abe10ee4b37953900a1f5"))
+("log-protocol" .
+ (:class qlot/source/github:source-github
+  :initargs (:repos "egao1980/log-protocol" :ref nil :branch nil :tag nil)
+  :version "github-a5425e4846e8648572f1a6432d1c88d7b8c1887c"))
 ("mime-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/mime-protocol" :ref nil :branch nil :tag nil)

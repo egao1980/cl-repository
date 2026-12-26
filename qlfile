@@ -35,6 +35,9 @@ github egao1980/compression-protocol
 # compression-protocol HEAD depends on buffer-protocol (#474)
 github egao1980/buffer-protocol
 github egao1980/http-protocol
+# http-protocol 0.15.0+ depends on telemetry-protocol and log-protocol (#613)
+github egao1980/telemetry-protocol
+github egao1980/log-protocol
 # http-protocol 0.4.1+ depends on mime-protocol (→ serdes-protocol)
 github egao1980/mime-protocol
 github egao1980/serdes-protocol
