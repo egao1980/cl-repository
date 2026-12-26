@@ -163,6 +163,31 @@ GATED_DEPS="gone"
 check "a plain dep missing from OCI still fails" "died" \
   "$( (pull_system_tree "${work}/tree" have >/dev/null 2>&1) && echo pulled || echo died)"
 
+# --- registry reads (#609): a miss fails at once, a dropped connection is retried ---
+unset -f oras 2>/dev/null
+mkdir -p "${work}/oras"
+cat > "${work}/oras/oras" <<'STUB'
+#!/bin/sh
+# fails with $ORAS_ERROR on the first $ORAS_FAILURES calls
+n=$(( $(cat "$ORAS_COUNT" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$ORAS_COUNT"
+[ "$n" -gt "$ORAS_FAILURES" ] || { echo "$ORAS_ERROR" >&2; exit 1; }
+echo '{"ok":1}'
+STUB
+chmod +x "${work}/oras/oras"
+read_with() {  # read_with FAILURES ERROR: output|status|calls
+  rm -f "${work}/oras/count"
+  (
+    export PATH="${work}/oras:/usr/bin:/bin" ORAS_COUNT="${work}/oras/count" ORAS_FAILURES="$1" ORAS_ERROR="$2"
+    export REGISTRY_RETRY_DELAY=0
+    out="$(registry_read manifest fetch example/x:1 2>/dev/null)"
+    printf '%s|%s|%s' "${out}" "$?" "$(cat "${ORAS_COUNT}")"
+  )
+}
+check "a dropped connection is retried" '{"ok":1}|0|3' "$(read_with 2 'Error: unexpected EOF')"
+check "a missing package fails at once" '|1|1' "$(read_with 9 'Error: example/x:1: not found')"
+check "a registry that stays away fails" '|1|4' "$(read_with 9 'Error: i/o timeout')"
+
 # --- a real Lisp, when there is one: it agrees with this machine ---
 if PATH="${real_path}" command -v ros >/dev/null 2>&1; then
   real="$(PATH="${real_path}" lisp_platform)"
