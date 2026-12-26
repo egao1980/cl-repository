@@ -17,6 +17,7 @@
                (:file "manifest-test")
                (:file "serialization-test")
                (:file "system-names-test")
+               (:file "asd-reader-test")
                (:file "all"))
   :perform (test-op (o c)
                     (symbol-call :cl-repository-test-support :call-with-suite-asdf-state

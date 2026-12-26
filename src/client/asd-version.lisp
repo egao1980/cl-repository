@@ -2,8 +2,11 @@
   (:use :cl)
   (:import-from :cl-oci/runtime #:msg)
   (:import-from :cl-repository-client/project #:discover-project-system)
-  (:import-from :cl-repository-client/asd-text
-                #:find-defsystem-span #:plist-value-span #:splice)
+  (:import-from :cl-oci/asd-reader
+                #:read-asd-source #:write-asd-source #:asd-source-text
+                #:find-system-entry #:system-entry-element #:system-entry-name-end
+                #:plist-option #:element-start #:element-end #:element-text #:element-value
+                #:element-conditional-p)
   (:export #:cmd-version
            #:bump-version
            #:read-asd-version
@@ -55,36 +58,46 @@ reset. :revision is the 4th part, the package revision on an upstream release
     (unless (probe-file path) (%fail "no ~A.asd in ~A" primary (namestring dir)))
     (values path (string-downcase name))))
 
+(defun %locate-version (directory system)
+  "→ (values version path source entry value-element name unsafe). UNSAFE says why the
+:version cannot be edited here, or is NIL."
+  (multiple-value-bind (path name) (%asd-path directory system)
+    (let* ((source (read-asd-source path))
+           (entry (or (find-system-entry source name)
+                      (%fail "no (defsystem ~S ...) in ~A" name (namestring path)))))
+      (multiple-value-bind (element unsafe)
+          (plist-option source (system-entry-element entry) ":version" :skip 2)
+        (when (and element
+                   (char/= #\" (char (asd-source-text source) (element-start element))))
+          (%fail "~A: :version is ~A, not a literal string; edit it by hand"
+                 (namestring path) (element-text source element)))
+        (values (and element (values (element-value source element)))
+                path source entry element name
+                (or unsafe
+                    (and (element-conditional-p (system-entry-element entry))
+                         "depends on a #+ or #- before the defsystem")))))))
+
 (defun read-asd-version (directory &key system)
   "→ (values version path system-name). VERSION is NIL when the defsystem has
 no :version; a non-literal :version (e.g. (:read-file-form ...)) signals."
-  (multiple-value-bind (path name) (%asd-path directory system)
-    (let ((text (uiop:read-file-string path)))
-      (multiple-value-bind (start end) (find-defsystem-span text name)
-        (unless start (%fail "no (defsystem ~S ...) in ~A" name (namestring path)))
-        (multiple-value-bind (v-start v-end) (plist-value-span text start end ":version" :skip 2)
-          (values (when v-start
-                    (let ((v (subseq text v-start v-end)))
-                      (unless (char= (char v 0) #\")
-                        (%fail "~A: :version is ~A, not a literal string; edit it by hand" name v))
-                      (subseq v 1 (1- (length v)))))
-                  path name))))))
+  (multiple-value-bind (version path source entry element name) (%locate-version directory system)
+    (declare (ignore source entry element))
+    (values version path name)))
 
 (defun write-asd-version (directory new &key system)
   "Set SYSTEM's :version to NEW in its .asd, changing nothing else. Inserts
-:version after the name when there is none. → (values old new path)."
+:version after the name when there is none. Signals VERSION-ERROR and writes
+nothing when the :version is there twice or depends on a #+ or #-.
+→ (values old new path)."
   (%parts new)
-  (multiple-value-bind (old path name) (read-asd-version directory :system system)
-    (let ((text (uiop:read-file-string path)))
-      (multiple-value-bind (start end name-end) (find-defsystem-span text name)
-        (multiple-value-bind (v-start v-end) (plist-value-span text start end ":version" :skip 2)
-          (let ((updated (if v-start
-                             (splice text v-start v-end (format nil "~S" new))
-                             (splice text name-end name-end (format nil "~%  :version ~S" new)))))
-            (with-open-file (out path :direction :output :if-exists :supersede
-                                      :external-format :utf-8)
-              (write-string updated out))
-            (values old new path)))))))
+  (multiple-value-bind (old path source entry element name unsafe) (%locate-version directory system)
+    (when unsafe
+      (%fail "~A: the :version of ~A ~A; edit it by hand" (namestring path) name unsafe))
+    (if element
+        (write-asd-source source (element-start element) (element-end element) (format nil "~S" new))
+        (let ((end (system-entry-name-end entry)))
+          (write-asd-source source end end (format nil "~%  :version ~S" new))))
+    (values old new path)))
 
 (defun cmd-version (directory &key set bump system)
   "Print the project's version; with SET or BUMP (\"major\" \"minor\" \"patch\"

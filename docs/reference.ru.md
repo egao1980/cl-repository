@@ -400,7 +400,7 @@ cl-repo bundle my-app --output out/ --compression
 
 ## Версии
 
-`cl-repo version` печатает `:version`, `cl-repo version 1.4.0` задаёт, `cl-repo version --bump major|minor|patch|revision` повышает (`revision` — четвёртая часть поверх upstream-релиза: `3.5.9` → `3.5.9.1`). Меняется только строка версии в `.asd`; `--system foo/bar` выбирает другой `defsystem`. Workflow публикации делает `cl-repo version "$V"` — без `sed` и скриптов синхронизации.
+`cl-repo version` печатает `:version`, `cl-repo version 1.4.0` задаёт, `cl-repo version --bump major|minor|patch|revision` повышает (`revision` — четвёртая часть поверх upstream-релиза: `3.5.9` → `3.5.9.1`). Меняется только строка версии в `.asd`, код из файла не выполняется. Если `:version` не строковый литерал, указан дважды или зависит от `#+`/`#-`, команда отказывается и файл не трогает; `--system foo/bar` выбирает другой `defsystem`. Workflow публикации делает `cl-repo version "$V"` — без `sed` и скриптов синхронизации.
 
 `cl-repo --version` (или `-V`) печатает сам клиент: релиз, из которого установлен его каталог, и каталог, `cl-repo 0.27.73 (/home/me/.cl-repository-client.releases/20261204T143713Z.PTmAet/cl-oci-0.27.73/)`. Клиент, запущенный из checkout, печатает `unknown version`.
 
@@ -444,7 +444,7 @@ cl-repo publish my-cffi-lib --registry ghcr.io --namespace my-org/my-project
 
 2. **Соберите нативные библиотеки** на каждой целевой платформе (в CI или локально).
 
-3. **Запишите overlay в `.asd`**, затем опубликуйте. `add-overlay` только правит файл, и только значение `:overlays` этой системы: комментарии, `#+` и вёрстка сохраняются. Вызов без флагов — os и arch этой машины. Любой из `--os`, `--arch`, `--lisp` оставляет только указанные части (флаг без значения — эта машина). Файлы кладите в `lib/<key>/`, grovel — в `grovel/<key>/`.
+3. **Запишите overlay в `.asd`**, затем опубликуйте. `add-overlay` только правит файл, и только этот один overlay: остальные overlay, формы `#.`, комментарии, `#+` и вёрстка сохраняются. Вызов без флагов — os и arch этой машины. Любой из `--os`, `--arch`, `--lisp` оставляет только указанные части (флаг без значения — эта машина). Файлы кладите в `lib/<key>/`, grovel — в `grovel/<key>/`.
 
 ```sh
 cl-repo add-overlay --os linux --arch amd64

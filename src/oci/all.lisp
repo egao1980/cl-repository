@@ -12,4 +12,5 @@
    :cl-oci/image-index
    :cl-oci/config
    :cl-oci/serialization
-   :cl-oci/system-names))
+   :cl-oci/system-names
+   :cl-oci/asd-reader))

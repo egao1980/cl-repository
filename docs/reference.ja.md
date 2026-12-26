@@ -400,7 +400,7 @@ cl-repo bundle my-app --output out/ --compression
 
 ## バージョン
 
-`cl-repo version` は `:version` を表示し、`cl-repo version 1.4.0` で設定、`cl-repo version --bump major|minor|patch|revision` で上げる（`revision` は上流リリースへの4番目: `3.5.9` → `3.5.9.1`）。`.asd` のバージョン文字列だけが変わる。`--system foo/bar` で別の `defsystem` を選ぶ。公開ワークフローは `cl-repo version "$V"` を使い、`sed` や同期スクリプトは不要。
+`cl-repo version` は `:version` を表示し、`cl-repo version 1.4.0` で設定、`cl-repo version --bump major|minor|patch|revision` で上げる（`revision` は上流リリースへの4番目: `3.5.9` → `3.5.9.1`）。`.asd` のバージョン文字列だけが変わり、ファイル内のコードは評価しない。`:version` が文字列リテラルでない、二重にある、`#+`/`#-` に依存する場合は拒否し、ファイルは変更しない。`--system foo/bar` で別の `defsystem` を選ぶ。公開ワークフローは `cl-repo version "$V"` を使い、`sed` や同期スクリプトは不要。
 
 `cl-repo --version`（または `-V`）はクライアント自身を表示する。そのディレクトリのインストール元のリリースとディレクトリで、`cl-repo 0.27.73 (/home/me/.cl-repository-client.releases/20261204T143713Z.PTmAet/cl-oci-0.27.73/)` のようになる。checkout から実行したクライアントは `unknown version` と表示する。
 
@@ -441,7 +441,7 @@ push には [プライベートパッケージ](#プライベートパッケー�
 
 2. **各対象プラットフォームでネイティブライブラリをビルド**（CI またはローカル）。
 
-3. **overlay を `.asd` に書き、そのあと公開する。** `add-overlay` はファイルだけを、しかもそのシステムの `:overlays` の値だけを編集する（コメント・`#+`・レイアウトはそのまま）。フラグなしはこのマシンの os と arch。`--os` / `--arch` / `--lisp` のどれかを渡すと、渡した部分だけがキーになる（値なしはそのマシン）。成果物は `lib/<key>/`、grovel は `grovel/<key>/`。
+3. **overlay を `.asd` に書き、そのあと公開する。** `add-overlay` はファイルだけを、しかもその overlay 1 つだけを編集する（ほかの overlay・`#.`・コメント・`#+`・レイアウトはそのまま）。フラグなしはこのマシンの os と arch。`--os` / `--arch` / `--lisp` のどれかを渡すと、渡した部分だけがキーになる（値なしはそのマシン）。成果物は `lib/<key>/`、grovel は `grovel/<key>/`。
 
 ```sh
 cl-repo add-overlay --os linux --arch amd64

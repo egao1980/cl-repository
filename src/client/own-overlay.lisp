@@ -12,7 +12,6 @@
   (:import-from :cl-repository-client/source-policy #:system-denied-p #:registry-allowed-p)
   (:import-from :cl-repository-client/dep-satisfy #:asd-form-version)
   (:import-from :cl-repository-client/platform-resolver #:detect-local-platform)
-  (:import-from :cl-repository-client/asd-text #:find-defsystem-span #:plist-value-span)
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:read-sexp-file)
   (:export #:own-overlay-wanted-p
            #:copy-own-overlay
@@ -219,19 +218,6 @@
                                 (append (getf (own-overlay-marker checkout) :files) written)))
     written))
 
-(defun checkout-version (asd name)
-  "The literal :version string of NAME in ASD, read as data; NIL when none."
-  (or (asd-form-version asd name)
-      ;; the reader gave up (a package prefix this image lacks): the text
-      (let ((text (uiop:read-file-string asd)))
-        (multiple-value-bind (start end) (find-defsystem-span text name)
-          (when start
-            (multiple-value-bind (vs ve) (plist-value-span text start end ":version" :skip 2)
-              (when (and vs (< (1+ vs) ve)
-                         (char= (char text vs) #\")
-                         (char= (char text (1- ve)) #\"))
-                (subseq text (1+ vs) (1- ve)))))))))
-
 (defun own-overlay-systems-root ()
   "Where INSTALL-OWN-VERSION installs: own-overlay/systems/ beside the
    systems store. The systems store is an ASDF :tree, and a copy of the
@@ -286,7 +272,7 @@
   (let* ((checkout (uiop:ensure-directory-pathname checkout))
          (asd (merge-pathnames (format nil "~a.asd" system) checkout)))
     (when (own-overlay-wanted-p asd)
-      (let* ((version (checkout-version asd system))
+      (let* ((version (asd-form-version asd system))
              (dir (and version
                        (restart-case (funcall install system version)
                          (continue ()
