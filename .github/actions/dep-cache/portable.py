@@ -59,6 +59,7 @@ def compact():
 def save():
     stage.mkdir()
     (stage / "origin").write_text(str(snapshot.absolute()))
+    (stage / "store").write_text(str(store))
     if not store.is_dir():
         return
     shutil.copytree(store, snapshot, symlinks=True)
@@ -84,6 +85,11 @@ def restore():
         return
     relocate(snapshot, Path((stage / "origin").read_text()), store)
     shutil.copytree(snapshot, store, symlinks=True, dirs_exist_ok=True)
+    # A fasl can hold the path it was compiled at (trivial-mimes looks for its
+    # data file there), so it is only good under the same home (#606).
+    if (stage / "store").read_text() != str(store):
+        print("dep-cache: systems from another home, compiling them here")
+        return
     for impl in implementations(stage / "fasl"):
         target = fasl / impl / store.relative_to("/")
         if not target.exists():

@@ -29,7 +29,7 @@ macOS / Windows は job container 非対応なので VM 上でインストール
 
 **クライアントはビルド済み。** VM 上（macOS、Windows、`ci-image` なしの Ubuntu）では `setup-lisp` がビルド済みクライアント `cl-repo-bin:<version>-<os>-<arch>` を pull します。クライアント、その bootstrap 依存、それらの fasl を 1 回の pull で取り、digest でキャッシュします。ソースツリーを pull するのは、クライアントをビルドする cl-repository 自身のジョブだけです（`prebuilt: "false"`）。他の Lisp も同じツリーを使い、クライアントを一度だけコンパイルします。詳細：[oras でクライアントを入れる](reference.ja.md#oras-でクライアントを入れる)。
 
-**依存キャッシュ。** `test-system.yml` と `test-system-impl.yml` はインストール済みシステムを fasl ごとキャッシュします（[dep-cache](../.github/actions/dep-cache/README.md)）。完全一致のキーがないジョブは、同じ OS、アーキテクチャ、Lisp バージョン、ci-base イメージの最新キャッシュを復元します。同じ日、それ以前の日、それ以前のクライアントバージョンの順です。プロジェクト自身の fasl はキャッシュしません。毎回、checkout からプロジェクトのシステムとテストシステムをコンパイルします（#461）。
+**依存キャッシュ。** `test-system.yml` と `test-system-impl.yml` はインストール済みシステムを fasl ごとキャッシュします（[dep-cache](../.github/actions/dep-cache/README.md)）。完全一致のキーがないジョブは、同じ OS、アーキテクチャ、Lisp バージョン、ci-base イメージの最新キャッシュを復元します。同じ日、それ以前の日、それ以前のクライアントバージョンの順です。別のホームディレクトリで作られたキャッシュからはシステムだけを使い、コンパイルし直します（#606）。プロジェクト自身の fasl はキャッシュしません。毎回、checkout からプロジェクトのシステムとテストシステムをコンパイルします（#461）。
 
 ## カバレッジ
 

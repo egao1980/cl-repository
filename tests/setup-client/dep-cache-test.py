@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,13 +45,34 @@ class JobCache(unittest.TestCase):
             target = new / ".local/share/cl-repository/systems"
             self.assertEqual((target / "alias").resolve(), target / "example")
             self.assertEqual((target / "alias/1.0/data").read_text(), "warm")
+            # A fasl can hold the path it was compiled at (#606).
             moved = Path(str(compiled).replace(str(old), str(new)))
-            self.assertEqual(moved.stat().st_mtime_ns, compiled.stat().st_mtime_ns)
-            self.assertEqual(moved.read_text(), "compiled")
+            self.assertFalse(moved.exists())
             self.assertTrue(compiled.exists())
             self.assertTrue(obsolete.exists())
             self.assertFalse((target / "example/0.1").exists())
             self.assertFalse((new / "checkout/.cl-repo-dep-cache").exists())
+
+    def test_same_home_keeps_the_fasls(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp).resolve()
+            source = home / ".local/share/cl-repository/systems/example/1.0"
+            compiled = home / ".cache/common-lisp/cl-repo/sbcl" / source.relative_to("/") / "example.fasl"
+            job = home / "checkout"
+            for directory in (source, compiled.parent, job):
+                directory.mkdir(parents=True)
+            compiled.write_text("compiled")
+            stamp = compiled.stat().st_mtime_ns
+            for mode in ("save", "restore"):
+                subprocess.run([sys.executable, ACTION / "portable.py", mode], cwd=job,
+                               env={"HOME": str(home), "PATH": os.environ["PATH"],
+                                    "FASL": str(home / ".cache/common-lisp")}, check=True)
+                if mode == "save":  # the next job starts on an empty runner
+                    shutil.rmtree(home / ".local")
+                    shutil.rmtree(home / ".cache")
+            self.assertTrue(source.is_dir())
+            self.assertEqual(compiled.read_text(), "compiled")
+            self.assertEqual(compiled.stat().st_mtime_ns, stamp)
 
 
 if __name__ == "__main__":
