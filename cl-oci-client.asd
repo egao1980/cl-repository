@@ -5,13 +5,14 @@
   :description "OCI Distribution Spec v1.1 HTTP client"
   :class :package-inferred-system
   :pathname "src/oci-client"
+  ;; 0.15.0: *HTTP-TELEMETRY* (#613).
   ;; cl-stack-ssl first: it pins cl+ssl to its own OpenSSL before dexador loads
   ;; cl+ssl. The primary system, not cl-stack-ssl/paths: setup-client skips
   ;; "foo/bar" dependencies.
   ;; http-backend-dexador: fallback when the async/libuv stack cannot load.
   ;; http-protocol 0.4.3: a truncated response is HTTP-INCOMPLETE-RESPONSE (#161);
   ;; 0.7.1: no package-variance warning when it is compiled (#433).
-  :depends-on ((:version "cl-stack-ssl" "3.5.9.28") (:version "http-protocol" "0.7.1")
+  :depends-on ((:version "cl-stack-ssl" "3.5.9.28") (:version "http-protocol" "0.15.0")
                (:version "encoding-protocol" "0.19.0")
                "cl-oci-client/all" "http-backend-dexador")
   :in-order-to ((test-op (test-op "cl-oci-client/tests"))))

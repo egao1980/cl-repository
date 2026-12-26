@@ -14,7 +14,9 @@
                 #:client-tree-version-mismatch-client #:install-locked-version
                 #:use-client-version #:*client-tree-drift*
                 #:*client-tree-accept-writes-lock*
-                #:*accepted-client-packages*)
+                #:*accepted-client-packages*
+                #:*refused-client-packages*
+                #:client-release-below-floor)
   (:import-from :cl-repository-client/commands #:lockfile-digest-mismatch)
   (:import-from :cl-repository-client/lockfile
                 #:lockfile-entry #:read-lockfile #:write-lockfile #:read-lockfile-inputs
@@ -173,6 +175,7 @@
                  (cl-repository-client/project:*use-lockfile* t)
                  (cl-repository-client/asdf-integration:*locked-versions* nil)
                  (cl-repository-client/sync-lock:*accepted-client-packages* '())
+                 (*refused-client-packages* '())
                  (cl-repository-client/constraint-builder:*resolution-cache* nil)
                  (cl-oci-client/pull:*pull-cache* nil)
                  (cl-repository-client/constraint-builder::*version-lister*
@@ -2015,6 +2018,12 @@
   (sync dir)
   (replace-client-package dest "cl-repo-lk-b" "2.0" "1.0"))
 
+(defun run-sync-error (dir &rest keys)
+  "SYNC-ERROR in a process of its own: no client release accepted or refused yet."
+  (setf *accepted-client-packages* '()
+        *refused-client-packages* '())
+  (apply #'sync-error dir keys))
+
 (deftest issue-182-another-client-copy-than-the-locked-one-signals
   (with-fake-registry (dir)
     (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
@@ -2270,6 +2279,153 @@
      (ok (null (sync-error dir :locked t)) "no error")
      (ok (equal '(("cl-repo-lk-b" . "1.0")) (closure-packages '("cl-repo-lk-b")))
          "the project loads the locked 1.0"))))
+
+(defmacro with-floor-above-the-client ((dir dest depends-on &rest client-packages) &body body)
+  "A project with DEPENDS-ON, its lock written while the client had lk-b 2.0;
+   then the client has lk-b 1.0 (cl-repository#620)."
+  `(with-fake-registry (,dir)
+     (with-client-tree (,dir ,dest ("cl-repo-lk-b" "2.0") ,@client-packages)
+       (write-asd ,dir ,depends-on)
+       (sync ,dir)
+       (replace-client-package ,dest "cl-repo-lk-b" "2.0" "1.0")
+       ,@body)))
+
+(deftest issue-620-accept-installs-what-the-clients-release-is-too-old-for
+  "cl-repository#620: the project asks for lk-b 2.0, the lock has it, the
+   client's own tree has 1.0. Accept is not possible: 2.0 is installed."
+  (dolist (writes '(nil t))
+    (dolist (locked '(nil t))
+      (with-floor-above-the-client (dir dest '((:version "cl-repo-lk-b" "2.0")))
+        (let ((*client-tree-drift* :accept)
+              (*client-tree-accept-writes-lock* writes)
+              (before (lock-of dir)))
+          (dotimes (run 2)
+            (let ((err (run-sync-error dir :locked locked)))
+              (ok (null err) (format nil "locked ~a, run ~d: no error (~a)" locked run err)))
+            (ok (equal (and (zerop run) '(("cl-repo-lk-b" . "2.0"))) (calls-installs *calls*))
+                (format nil "run ~d installs lk-b 2.0 once: ~s" run (calls-installs *calls*)))
+            (ok (equal '(("cl-repo-lk-b" . "2.0")) (closure-packages '("cl-repo-lk-b")))
+                "the project loads 2.0 from the install tree"))
+          (ok (equal before (lock-of dir)) "the lock keeps 2.0"))))))
+
+(deftest issue-620-a-floor-of-a-dependency-counts-too
+  "cl-repository#620: lk-a, not the project, asks for lk-b 2.0."
+  (let ((*spec* '(("cl-repo-lk-a" ("1.0" (:version "cl-repo-lk-b" "2.0")))
+                  ("cl-repo-lk-b" ("1.0") ("2.0")))))
+    (with-floor-above-the-client (dir dest '("cl-repo-lk-a"))
+      (let ((*client-tree-drift* :accept)
+            (*client-tree-accept-writes-lock* nil))
+        (let ((err (run-sync-error dir :locked t)))
+          (ok (null err) (format nil "no error (~a)" err)))
+        (ok (equal '(("cl-repo-lk-a" . "1.0") ("cl-repo-lk-b" . "2.0"))
+                   (closure-packages '("cl-repo-lk-a" "cl-repo-lk-b")))
+            "lk-b 2.0 comes from the install tree")))))
+
+(deftest issue-620-a-raised-floor-over-a-client-tree-entry-resolves
+  "cl-repository#620: the lock has the client's lk-b 1.0, then the project
+   asks for 2.0. Accept puts the client's locked releases first, and the
+   installed 2.0 stayed hidden behind the client's 1.0."
+  (with-fake-registry (dir)
+    (with-client-tree (dir dest ("cl-repo-lk-b" "2.0"))
+      (%drifted dir dest)
+      (let ((*client-tree-drift* :accept))
+        (ok (null (run-sync-error dir)) "accept takes the client's 1.0")
+        (ok (equal "1.0" (second (assoc "cl-repo-lk-b" (lock-of dir) :test #'string=))))
+        (write-asd dir '((:version "cl-repo-lk-b" "2.0")))
+        (let ((err (run-sync-error dir)))
+          (ok (null err) (format nil "the raised floor resolves (~a)" err)))
+        (ok (equal "2.0" (second (assoc "cl-repo-lk-b" (lock-of dir) :test #'string=))))
+        (ng (client-tree-lock-p dir "cl-repo-lk-b"))
+        (ok (equal '(("cl-repo-lk-b" . "2.0")) (closure-packages '("cl-repo-lk-b"))))))))
+
+(deftest issue-620-a-resolved-version-is-not-swapped-for-an-older-client-release
+  "cl-repository#620 as reported: the project loads the running client's own
+   package, an old lock has lk-b 1.0, the client's tree 2.0, and the project
+   now asks for 3.0. The sync installs 3.0; accept took the client's 2.0."
+  (let ((*spec* '(("cl-repo-lk-a" ("1.0" "cl-repo-lk-b"))
+                  ("cl-repo-lk-b" ("1.0") ("2.0") ("3.0")))))
+    (dolist (mode '(:accept :error))
+      (call-with-own-client-over-an-old-lock
+       (lambda (dir)
+         (write-asd dir '("cl-repo-lk-own" (:version "cl-repo-lk-b" "3.0")))
+         (let ((*client-tree-drift* mode))
+           (dotimes (run 2)
+             (let ((err (run-sync-error dir)))
+               (ok (null err) (format nil "~(~a~), run ~d: no error (~a)" mode run err)))
+             (ok (equal "3.0" (second (assoc "cl-repo-lk-b" (lock-of dir) :test #'string=)))
+                 (format nil "the lock has 3.0: ~s" (lock-of dir)))
+             (ok (equal '(("cl-repo-lk-b" . "3.0")) (closure-packages '("cl-repo-lk-b")))
+                 "the project loads 3.0"))))))))
+
+(deftest issue-620-an-error-names-the-floor
+  (let ((*client-tree-drift* :accept)
+        (*client-tree-accept-writes-lock* nil))
+    (with-floor-above-the-client (dir dest '((:version "cl-repo-lk-b" "2.0")))
+      (with-stubs ((cl-repository-client/installer:install-system
+                    (lambda (&rest args)
+                      (declare (ignore args))
+                      (error 'cl-oci-client/conditions:registry-unreachable
+                             :url "https://fake.test"))))
+        (let ((err (run-sync-error dir :locked t)))
+          (ok (typep err 'client-release-below-floor) (format nil "~s" (type-of err)))
+          (dolist (part '("cl-repo-lk-b 2.0" "1.0"))
+            (ok (search part (princ-to-string err)) (format nil "~a in: ~a" part err)))))))
+  (testing "the mismatch, when nothing picks a restart"
+    (with-floor-above-the-client (dir dest '((:version "cl-repo-lk-b" "2.0")))
+      (let ((offered nil) (report nil))
+        (handler-bind ((client-tree-version-mismatch
+                         (lambda (c)
+                           (setf report (princ-to-string c)
+                                 offered (list (find-restart 'install-locked-version c)
+                                               (find-restart 'use-client-version c)))
+                           (install-locked-version c))))
+          (sync dir))
+        (ok (first offered) "install-locked-version is offered")
+        (ng (second offered) "use-client-version is not")
+        (ok (search "requires cl-repo-lk-b 2.0" report) report)
+        (ng (search "accept" report) "accept is not suggested")))))
+
+(deftest issue-620-client-packages-over-the-installed-dependency-are-installed-too
+  "cl-repository#620 with #182: the client's lk-u is built on the client's
+   lk-b 1.0. With lk-b 2.0 installed the project takes its lk-u from the
+   install tree as well, in accept mode too: one image, one tree for both."
+  (let ((*spec* (append *spec* '(("cl-repo-lk-u" ("1.0" "cl-repo-lk-b"))))))
+    (with-floor-above-the-client (dir dest '("cl-repo-lk-u" (:version "cl-repo-lk-b" "2.0"))
+                                      ("cl-repo-lk-u" "1.0" ("cl-repo-lk-b")))
+      (let ((*client-tree-drift* :accept)
+            (*client-tree-accept-writes-lock* nil))
+        (dotimes (run 2)
+          (let ((err (run-sync-error dir :locked t)))
+            (ok (null err) (format nil "run ~d: no error (~a)" run err)))
+          (ok (null (closure-client-packages '("cl-repo-lk-u" "cl-repo-lk-b")))
+              "nothing comes from the client's tree")
+          (ok (equal '(("cl-repo-lk-b" . "2.0") ("cl-repo-lk-u" . "1.0"))
+                     (closure-packages '("cl-repo-lk-u" "cl-repo-lk-b")))))))))
+
+(deftest issue-620-a-floor-an-accepted-client-release-brings
+  "cl-repository#620 with #564: accept takes the client's lk-a 2.0 for the
+   locked 1.0. Only 2.0 asks for lk-b 2.0, which the client's lk-b 1.0, taken
+   in the same pass, does not meet: lk-b 2.0 is installed after all."
+  (let ((*spec* '(("cl-repo-lk-a" ("1.0" "cl-repo-lk-b") ("2.0" (:version "cl-repo-lk-b" "2.0")))
+                  ("cl-repo-lk-b" ("1.0") ("2.0")))))
+    (call-with-own-client-over-an-old-lock
+     (lambda (dir)
+       (let ((dest (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST"))
+             (lock (merge-pathnames "cl-repo.lock" dir)))
+         (write-client-package dest "cl-repo-lk-a" "2.0" '((:version "cl-repo-lk-b" "2.0")))
+         (replace-client-package dest "cl-repo-lk-b" "2.0" "1.0")
+         (write-lockfile (loop for (name version) in '(("cl-repo-lk-a" "1.0") ("cl-repo-lk-b" "2.0"))
+                               collect (lock-entry-for name version (fake-digest name version)
+                                                       "https://fake.test"))
+                         lock (read-lockfile-inputs lock))
+         (let* ((*client-tree-drift* :accept)
+                (*client-tree-accept-writes-lock* nil)
+                (err (run-sync-error dir :locked t)))
+           (ok (null err) (format nil "no error (~a)" err)))
+         (ok (equal '(("cl-repo-lk-a" . "2.0") ("cl-repo-lk-b" . "2.0"))
+                    (closure-packages '("cl-repo-lk-a" "cl-repo-lk-b")))
+             "lk-b 2.0 from the install tree, and the client's lk-a version beside it (#182)")))
+     :project '("cl-repo-lk-own" "cl-repo-lk-a"))))
 
 (deftest issue-182-a-client-package-the-registry-lacks-stays-in-the-client-tree
   "Moving a client-tree package over a replaced dependency into the install

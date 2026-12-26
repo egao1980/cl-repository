@@ -25,6 +25,7 @@
                 #:running-client-directories)
   (:import-from :cl-repository-client/integrity #:load-manifest)
   (:import-from :cl-repository-client/dep-satisfy #:asd-form-version)
+  (:import-from :cl-repository-client/version-utils #:version<)
   (:import-from :cl-oci/digest #:format-digest #:compute-digest)
   (:import-from :cl-oci-client/pull #:pull-manifest-raw)
   (:import-from :cl-repository-client/config-store #:stored-entry)
@@ -77,7 +78,11 @@
            #:lockfile-tag-moved-system
            #:lockfile-tag-superseded
            #:lockfile-tag-superseded-directory
-           #:*accepted-client-packages*))
+           #:*accepted-client-packages*
+           #:*refused-client-packages*
+           #:refuse-client-package
+           #:client-releases-below
+           #:client-release-below-floor))
 (in-package :cl-repository-client/sync-lock)
 
 ;;; cl-repo.lock as the record of a project's dependency closure: the
@@ -1069,27 +1074,32 @@
 (define-condition client-tree-version-mismatch (error)
   ((system :initarg :system :reader client-tree-version-mismatch-system)
    (locked :initarg :locked :reader client-tree-version-mismatch-locked)
-   (client :initarg :client :reader client-tree-version-mismatch-client))
+   (client :initarg :client :reader client-tree-version-mismatch-client)
+   (floor :initarg :floor :initform nil :reader client-tree-version-mismatch-floor
+          :documentation "(name . version), a :version floor of the closure the client's release does not meet, or NIL."))
   (:documentation
    "cl-repo.lock locks a package at one version, and the project would load
     another one from the running client's own tree (#172, #182): the
     client was upgraded, or the lock comes from a machine with another
     client. Restarts: INSTALL-LOCKED-VERSION puts the locked version into
     the install tree, which the project registry searches first;
-    USE-CLIENT-VERSION takes the client's copy and writes it into the lock.")
+    USE-CLIENT-VERSION takes the client's copy and writes it into the lock.
+    With a FLOOR the client's release does not meet there is no
+    USE-CLIENT-VERSION (#620).")
   (:report (lambda (c s)
-             (format s "cl-repo.lock locks ~a ~a, but the client's own tree has ~a ~a, ~
-                        which the project would load instead. Run again with ~
-                        --client-tree install (install ~a ~a for the project) or ~
-                        --client-tree accept (use ~a and update cl-repo.lock); ~
-                        CL_REPO_CLIENT_TREE sets the same."
-                     (client-tree-version-mismatch-system c)
-                     (client-tree-version-mismatch-locked c)
-                     (client-tree-version-mismatch-system c)
-                     (client-tree-version-mismatch-client c)
-                     (client-tree-version-mismatch-system c)
-                     (client-tree-version-mismatch-locked c)
-                     (client-tree-version-mismatch-client c)))))
+             (let ((system (client-tree-version-mismatch-system c))
+                   (locked (client-tree-version-mismatch-locked c))
+                   (client (client-tree-version-mismatch-client c))
+                   (floor (client-tree-version-mismatch-floor c)))
+               (format s "cl-repo.lock locks ~a ~a, but the client's own tree has ~a ~a, ~
+                          which the project would load instead~:[~*~*~;, and the project ~
+                          requires ~a ~a or newer~]. Run again with ~
+                          --client-tree install (install ~a ~a for the project)~@[ or ~
+                          --client-tree accept (use ~a and update cl-repo.lock)~]; ~
+                          CL_REPO_CLIENT_TREE sets the same."
+                       system locked system client
+                       floor (car floor) (cdr floor)
+                       system locked (and (null floor) client))))))
 
 (defvar *client-tree-drift* :error
   "What a sync does about a CLIENT-TREE-VERSION-MISMATCH no handler takes:
@@ -1128,51 +1138,139 @@
         (acons package version (remove package *accepted-client-packages*
                                        :key #'car :test #'string=))))
 
-(defun settle-client-tree-drift (names entries)
+(defvar *refused-client-packages* '()
+  "Names of the packages whose release in the client's own tree this process
+   does not let the project registry put before the install tree: a :version
+   floor asks for more (#620), or the package is installed too because a
+   dependency of it is (#182).")
+
+(defun refuse-client-package (package &key keep-version)
+  "Record that the project loads PACKAGE from the install tree
+   (*REFUSED-CLIENT-PACKAGES*), at the version USE-CLIENT-VERSION took with
+   KEEP-VERSION."
+  (unless keep-version
+    (setf *accepted-client-packages*
+          (remove package *accepted-client-packages* :key #'car :test #'string=)))
+  (pushnew package *refused-client-packages* :test #'string=))
+
+(defun client-releases-below (minimums)
+  "Alist package → (name . minimum): the packages whose release in the
+   client's own tree is older than one of MINIMUMS, an alist system name →
+   version (#620). As in ASDF, a system with no :version meets any."
+  (let* ((root (client-tree-root))
+         (releases (and root (cl-repository-client/client-tree:newest-release-directories root)))
+         (result '()))
+    (when releases
+      (loop for (name . minimum) in minimums
+            for loaded = (dependency-client-package name)
+            for primary = (asdf:primary-system-name name)
+            for file = (if loaded
+                           (registry-search name)
+                           (let ((dir (car (gethash primary releases))))
+                             (and dir (probe-file (merge-pathnames (format nil "~a.asd" primary) dir)))))
+            for have = (and file (asd-form-version file name))
+            for package = (or loaded primary)
+            when (and have (version< have minimum)
+                      (not (assoc package result :test #'string=)))
+              do (push (list* package name minimum) result)))
+    result))
+
+(define-condition client-release-below-floor (error)
+  ((floor :initarg :floor :reader client-release-below-floor-floor
+          :documentation "(name . version), the floor.")
+   (package :initarg :package :reader client-release-below-floor-package)
+   (client :initarg :client :reader client-release-below-floor-client)
+   (locked :initarg :locked :reader client-release-below-floor-locked)
+   (cause :initarg :cause :reader client-release-below-floor-cause))
+  (:documentation
+   "The project needs a newer release than the client's own tree has, and the
+    one cl-repo.lock names cannot be installed (#620).")
+  (:report (lambda (c s)
+             (format s "The project requires ~a ~a or newer. The client's own tree has ~a ~a, ~
+                        and ~a ~a (cl-repo.lock) could not be installed: ~a"
+                     (car (client-release-below-floor-floor c))
+                     (cdr (client-release-below-floor-floor c))
+                     (client-release-below-floor-package c)
+                     (client-release-below-floor-client c)
+                     (client-release-below-floor-package c)
+                     (client-release-below-floor-locked c)
+                     (client-release-below-floor-cause c)))))
+
+(defun install-over-client-release (entry client floor)
+  "INSTALL-LOCKFILE-ENTRIES of ENTRY, which the project loads in place of the
+   client's release CLIENT. With FLOOR ((name . version), #620) the client's
+   is no fallback: a failure signals CLIENT-RELEASE-BELOW-FLOOR."
+  (if floor
+      (handler-case (install-lockfile-entries (list entry))
+        ((and error (not lockfile-tag-moved)) (e)
+          (error 'client-release-below-floor
+                 :floor floor :package (lockfile-entry-system entry) :client client
+                 :locked (princ-to-string (lockfile-entry-version entry)) :cause e)))
+      (install-lockfile-entries (list entry))))
+
+(defun settle-client-tree-drift (names entries &optional minimums)
   "Signal CLIENT-TREE-VERSION-MISMATCH for each CLIENT-TREE-DRIFT of the
    closure NAMES against ENTRIES (lock entries), with the restarts
    INSTALL-LOCKED-VERSION (install the entry: the install tree is searched
    first) and USE-CLIENT-VERSION (replace the entry with the client's
    version, ACCEPT-CLIENT-PACKAGE). *CLIENT-TREE-DRIFT* picks one when no
    handler does.
+   MINIMUMS, an alist system name → version, are the closure's :version
+   floors. A client release below one is never taken (#620): :ACCEPT installs
+   the locked version. When that is below the floor too, or the project
+   already loads an installed one, there is nothing to settle here.
    → (values entries reregister accepted): ENTRIES with the accepted ones
-   replaced; REREGISTER true when something was installed or accepted
+   replaced; REREGISTER true when something was installed, accepted or refused
    (register the project again); ACCEPTED true when an entry changed (write
    the lock, unless *CLIENT-TREE-ACCEPT-WRITES-LOCK* is NIL)."
-  (let ((installed nil) (accepted nil))
-    (dolist (drift (client-tree-drift names entries))
+  (let* ((installed nil) (accepted nil)
+         (drifts (client-tree-drift names entries))
+         (below (and drifts (client-releases-below minimums)))
+         (loaded (and below (closure-client-packages names))))
+    (dolist (drift drifts)
       (destructuring-bind (package locked client) drift
-        (let ((entry (find package entries :key #'lockfile-entry-system :test #'string=)))
-          (restart-case
-              (handler-bind ((client-tree-version-mismatch
-                               (lambda (c)
-                                 (case *client-tree-drift*
-                                   (:install (install-locked-version c))
-                                   (:accept (use-client-version c))))))
-                (error 'client-tree-version-mismatch
-                       :system package :locked locked :client client))
-            (install-locked-version ()
-              :report (lambda (s)
-                        (format s "Install ~a ~a, as cl-repo.lock says, for the project."
-                                package locked))
-              (msg "~&; cl-repo: cl-repo.lock locks ~a ~a, the client's tree has ~a; ~
-                    installing ~a for the project~%" package locked client locked)
-              (install-lockfile-entries (list entry))
-              (setf installed t))
-            (use-client-version ()
-              :report (lambda (s)
-                        (format s "Use the client's ~a ~a and write it into cl-repo.lock."
-                                package client))
-              (msg "~&; cl-repo: cl-repo.lock locks ~a ~a; taking the client's ~a~:[ ~
-                    (cl-repo.lock left as it is)~;~]~%"
-                   package locked client *client-tree-accept-writes-lock*)
-              (setf entries (substitute (first (client-tree-lock-entries
-                                                (list (cons package client))))
-                                        entry entries)
-                    accepted t
-                    ;; the registry takes the client's release from now on
-                    installed t)
-              (accept-client-package package client))))))
+        (let ((entry (find package entries :key #'lockfile-entry-system :test #'string=))
+              (floor (cdr (assoc package below :test #'string=))))
+          (when floor
+            (refuse-client-package package)
+            (setf installed t))
+          (unless (and floor
+                       (or (version< locked (cdr floor))
+                           (not (assoc package loaded :test #'string=))))
+            (restart-case
+                (handler-bind ((client-tree-version-mismatch
+                                 (lambda (c)
+                                   (case *client-tree-drift*
+                                     (:install (install-locked-version c))
+                                     (:accept (if floor
+                                                  (install-locked-version c)
+                                                  (use-client-version c)))))))
+                  (error 'client-tree-version-mismatch
+                         :system package :locked locked :client client :floor floor))
+              (install-locked-version ()
+                :report (lambda (s)
+                          (format s "Install ~a ~a, as cl-repo.lock says, for the project."
+                                  package locked))
+                (msg "~&; cl-repo: cl-repo.lock locks ~a ~a, the client's tree has ~a~
+                      ~:[~*~*~;, below the required ~a ~a~]; installing ~a for the project~%"
+                     package locked client floor (car floor) (cdr floor) locked)
+                (install-over-client-release entry client floor)
+                (setf installed t))
+              (use-client-version ()
+                :test (lambda (c) (declare (ignore c)) (null floor))
+                :report (lambda (s)
+                          (format s "Use the client's ~a ~a and write it into cl-repo.lock."
+                                  package client))
+                (msg "~&; cl-repo: cl-repo.lock locks ~a ~a; taking the client's ~a~:[ ~
+                      (cl-repo.lock left as it is)~;~]~%"
+                     package locked client *client-tree-accept-writes-lock*)
+                (setf entries (substitute (first (client-tree-lock-entries
+                                                  (list (cons package client))))
+                                          entry entries)
+                      accepted t
+                      ;; the registry takes the client's release from now on
+                      installed t)
+                (accept-client-package package client)))))))
     (values entries installed accepted)))
 
 ;;; A client-tree package over a replaced dependency (#182). The client

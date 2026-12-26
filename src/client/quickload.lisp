@@ -1079,18 +1079,18 @@
 
 (defun dependency-closure (system-name &key (also-tests t) with)
   "The walk of ENSURE-SYSTEM-DEPENDENCIES from the same roots, installing
-   nothing: (values closure missing). CLOSURE is every system name reached,
-   the local roots included; MISSING the names not satisfied (absent, older
-   than a minimum, or from a Quicklisp tree)."
+   nothing: (values closure missing minimums). CLOSURE is every system name
+   reached, the local roots included; MISSING the names not satisfied (absent,
+   older than a minimum, or from a Quicklisp tree); MINIMUMS an alist name →
+   the highest :version floor met."
   (let ((name (string-downcase (string system-name))))
     (if (asdf:find-system name nil)
         (multiple-value-bind (local-roots extras)
             (dependency-roots name :also-tests also-tests :with with)
           (multiple-value-bind (missing minimums closure)
               (collect-missing-asdf-deps local-roots extras)
-            (declare (ignore minimums))
-            (values closure missing)))
-        (values nil (list name)))))
+            (values closure missing minimums)))
+        (values nil (list name) nil))))
 
 (defun ensure-system-dependencies (system-name &key (also-tests t) with silent version force
                                                     sources deny allow default-source

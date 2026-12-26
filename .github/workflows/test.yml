@@ -209,6 +209,10 @@ jobs:
         shell: bash
         run: bash tests/setup-client/prebuilt-test.sh
 
+      - name: install.sh's cl-repo runs its own client (#621)
+        shell: bash
+        run: bash tests/install/launcher-test.sh
+
       - name: native publish keeps the execute bit (#536)
         if: runner.os != 'Windows'
         shell: bash

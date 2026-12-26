@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# install.sh's `cl-repo` runs the client it was installed with
+# (cl-repository#621). CL_REPOSITORY_DEST at run time still wins.
+#
+#   bash tests/install/launcher-test.sh
+#
+# install.sh runs beside a stub setup-client.sh: the "client" it installs is a
+# launcher that prints its own version and arguments. No network, no Lisp.
+set -Euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/cl-repo-install-test.XXXXXX")"
+trap 'rm -rf "${work}"' EXIT
+
+failures=0
+checks=0
+check() {  # check NAME EXPECTED ACTUAL
+  checks=$((checks + 1))
+  if [[ "$2" == "$3" ]]; then
+    printf 'ok   %s\n' "$1"
+  else
+    printf 'FAIL %s\n     expected: %s\n     actual:   %s\n' "$1" "$2" "$3"
+    failures=$((failures + 1))
+  fi
+}
+
+mkdir -p "${work}/src/.github/actions/setup-client" "${work}/stubs" "${work}/home"
+cp "${here}/../../install.sh" "${work}/src/install.sh"
+cat > "${work}/src/.github/actions/setup-client/setup-client.sh" <<'STUB'
+#!/usr/bin/env bash
+client="${CL_REPOSITORY_DEST}/cl-oci-${STUB_VERSION}"
+mkdir -p "${client}/roswell"
+: > "${client}/roswell/cl-repo.ros"
+printf '#!/bin/sh\necho "cl-repo %s $*"\n' "${STUB_VERSION}" > "${client}/roswell/cl-repo"
+STUB
+for tool in ros oras; do
+  printf '#!/bin/sh\nexit 0\n' > "${work}/stubs/${tool}"
+  chmod +x "${work}/stubs/${tool}"
+done
+
+export HOME="${work}/home" PATH="${work}/stubs:${PATH}"
+unset CL_REPOSITORY_DEST CL_REPOSITORY_CLIENT_DIR CL_REPO_BIN_DIR
+
+install() {  # install VERSION [VAR=VALUE ...]
+  local version="$1"
+  shift
+  env STUB_VERSION="${version}" "$@" bash "${work}/src/install.sh" > "${work}/install.log" 2>&1 \
+    || { cat "${work}/install.log"; echo "FAIL install.sh ${version}"; exit 1; }
+}
+
+other="${work}/it's a \$dir/client"
+mkdir -p "$(dirname "${other}")"
+install 1.0.0
+install 2.0.0 CL_REPOSITORY_DEST="${other}" CL_REPO_BIN_DIR="${work}/other-bin"
+
+check "the default install runs its client" \
+  "cl-repo 1.0.0 --version" "$("${HOME}/.local/bin/cl-repo" --version 2>&1)"
+check "an install in another directory runs its own client" \
+  "cl-repo 2.0.0 --version" "$("${work}/other-bin/cl-repo" --version 2>&1)"
+check "CL_REPOSITORY_DEST at run time wins" \
+  "cl-repo 1.0.0 --version" \
+  "$(CL_REPOSITORY_DEST="${HOME}/.cl-repository-client" "${work}/other-bin/cl-repo" --version 2>&1)"
+
+install 2.1.0 CL_REPOSITORY_DEST="${other}" CL_REPO_BIN_DIR="${work}/other-bin"
+check "an upgrade there is found" \
+  "cl-repo 2.1.0 --version" "$("${work}/other-bin/cl-repo" --version 2>&1)"
+
+if [[ -f "${work}/other-bin/cl-repo.cmd" ]]; then
+  check "cl-repo.cmd runs the same client" "cl-repo 2.1.0 --version" \
+    "$(MSYS_NO_PATHCONV=1 cmd.exe /c "$(cygpath -w "${work}/other-bin/cl-repo.cmd")" --version 2>&1 | tr -d '\r')"
+fi
+
+printf '%d checks, %d failed\n' "${checks}" "${failures}"
+[[ "${failures}" -eq 0 ]]

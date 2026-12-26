@@ -38,7 +38,7 @@ qlot を使っている場合、`cl-repo` も「プロジェクト単位で依�
 
 `install.sh` はクライアントを `~/.cl-repository-client`、コマンドを `~/.local/bin/cl-repo` に入れる。もう一度実行するとアップグレードする。`~/.cl-repository-client` は `~/.cl-repository-client.releases/` の下のリリースディレクトリへのシンボリックリンク。アップグレードは新しいクライアントを新しいリリースディレクトリに作り、`cl-repo --version` で確かめてから、1 回の rename でシンボリックリンクをそこに向ける。各 `cl-repo` は起動時のリリースディレクトリから動くので、アップグレード中に動いているコマンドは自分のクライアントを使い続け、失敗したアップグレードは古いクライアントを残す。直前のリリースは残り、それより古いものは 1 時間変更がなければ削除される。
 
-`install.sh` は `CL_REPOSITORY_DEST`（クライアントのディレクトリ、絶対パス）、`CL_REPO_BIN_DIR`（`cl-repo` を置く場所）、`CL_REPOSITORY_CLIENT_VERSION`（OCI タグ、既定は `latest`）、`CL_REPOSITORY_REF`（パイプで実行したときの `setup-client.sh` の git ref、既定は `main`）、`CL_REPOSITORY_PLATFORM`（`darwin/amd64` のような `os/arch`。入れるネイティブライブラリのプラットフォーム）を読む。既定のネイティブライブラリは、`cl-repo` を実行する Roswell の既定の Lisp 用のものである。
+`install.sh` は `CL_REPOSITORY_DEST`（クライアントのディレクトリ、絶対パス）、`CL_REPO_BIN_DIR`（`cl-repo` を置く場所）、`CL_REPOSITORY_CLIENT_VERSION`（OCI タグ、既定は `latest`）、`CL_REPOSITORY_REF`（パイプで実行したときの `setup-client.sh` の git ref、既定は `main`）、`CL_REPOSITORY_PLATFORM`（`darwin/amd64` のような `os/arch`。入れるネイティブライブラリのプラットフォーム）を読む。既定のネイティブライブラリは、`cl-repo` を実行する Roswell の既定の Lisp 用のものである。書き出された `cl-repo` は、インストール先のディレクトリのクライアントを実行する。実行時に `CL_REPOSITORY_DEST` を設定すると別のディレクトリを使う（[#621](https://github.com/egao1980/cl-repository/issues/621)）。
 
 クライアントのビルドは stdout に何も書かない。stdout はコマンドの出力だけで、アップグレード後の最初の実行（クライアントをコンパイルする）でも `V=$(cl-repo --version)` はバージョンの行を受け取る。コンパイラの出力は表示しない。`CL_REPO_VERBOSE=1` で stderr に出し、ビルドが失敗したときはエラーの前に stderr に出す。cl-repo 自身の警告と、ロード中のライブラリの警告はこれまでどおり stderr に出る。
 
@@ -305,6 +305,8 @@ cl-repo が起動するイメージ（クライアント、テストイメージ
 - クライアントが別のバージョンを持つ（クライアントを更新した、または別のクライアントのマシンで lock を書いた）: sync は `cl-repo.lock locks alexandria 1.0.1, but the client's own tree has alexandria 1.0.2, …`（コンディション `client-tree-version-mismatch`）で失敗する。プロジェクトが lock と違うバージョンで動くことはない。`--client-tree install` は lock のバージョンを、プロジェクトが最初に探すインストールツリーに入れる。`--client-tree accept` はクライアントのコピーを使い、lock に書く（`--locked` でも）。`CL_REPO_CLIENT_TREE=install|accept` も同じ。Lisp ではリスタート `install-locked-version` と `use-client-version`。`*client-tree-accept-writes-lock*` が NIL なら `use-client-version` は lock を書き換えない。解決し直す sync も古い lock と同じように照らし合わせる。
 
 デフォルトは `error`。CI では `ci` アクションと用意された workflow のデフォルトが `accept` で、lock は書かれない。ジョブはランナーのクライアントを使い、コミット済みの `cl-repo.lock` はそのまま（[#375](https://github.com/egao1980/cl-repository/issues/375)、[CI](ci.ja.md#クライアントツリーの-lock-エントリ)）。解決し直す sync（lock が最新でない）は、他の解決する sync と同じく checkout に新しい lock を書く。
+
+プロジェクトまたはその依存が `:version` で求める下限に届かないクライアントのリリースは使わない。その場合 `accept` は `cl-repo.lock` のバージョンをインストールする。それも古すぎれば、sync は解決し直す。どちらもできなければ、エラーがその下限を示す（[#620](https://github.com/egao1980/cl-repository/issues/620)）。
 
 古いクライアントが書いた lock にはこのエントリがない。lock は最新のままで、`--locked` でない sync がエントリを加える。
 

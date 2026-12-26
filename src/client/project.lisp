@@ -8,6 +8,7 @@
   (:import-from :cl-repository-client/quickload
                 #:add-registry #:ensure-system-dependencies #:ensure-systems
                 #:dependency-closure #:collect-missing-asdf-deps #:installed-satisfies-p
+                #:unsatisfied-dependencies
                 #:*install-recorder*)
   (:import-from :cl-repository-client/asd-rewrite #:asd-defsystem-depends-on)
   (:import-from :cl-oci-client/conditions #:registry-error #:not-found-error #:auth-error
@@ -29,6 +30,8 @@
                 #:refresh-stale-installs
                 #:client-tree-entry-satisfied-p #:client-tree-unlocked
                 #:client-tree-lock-entries #:settle-client-tree-drift
+                #:refuse-client-package
+                #:client-releases-below
                 #:*client-tree-accept-writes-lock*
                 #:client-copies-over-replaced #:lockfile-entry-unavailable)
   (:import-from :cl-repository-client/target-lisps
@@ -36,7 +39,7 @@
                 #:*target-lisps* #:*install-target* #:run-targets #:target-families #:command-roswell-lisp
                 #:make-target #:target-family #:target-features #:target-systems)
   (:import-from :cl-repository-client/asdf-integration
-                #:configure-asdf-source-registry #:output-translations-form #:fasl-lock-form
+                #:configure-asdf-source-registry #:registry-search #:output-translations-form #:fasl-lock-form
                 #:quiet-deps-form
                 #:abcl-jna-form)
   (:import-from :cl-repository-client/installer #:systems-root #:*requested-overlay*
@@ -229,7 +232,8 @@
   "In accept mode give locked client packages precedence over the shared
    store, even when another project cached a version there (#457). So do
    the client releases this process accepted (*ACCEPTED-CLIENT-PACKAGES*,
-   #564), which cl-repo.lock may not mark :client-tree yet.
+   #564), which cl-repo.lock may not mark :client-tree yet. The ones it
+   refused (*REFUSED-CLIENT-PACKAGES*, #620) get none.
    Checkouts and explicit source overrides still come first."
   (when *use-lockfile*
     (let ((dest (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST"))
@@ -242,6 +246,8 @@
                 for name = (lockfile-entry-system entry)
                 for (dir . version) = (gethash name releases)
                 when (and dir
+                          (not (member name cl-repository-client/sync-lock:*refused-client-packages*
+                                       :test #'string=))
                           (if (assoc name accepted :test #'string=)
                               (equal version (cdr (assoc name accepted :test #'string=)))
                               (and (eq cl-repository-client/sync-lock:*client-tree-drift* :accept)
@@ -906,15 +912,18 @@ install tree, since the project's .asd is read in this image."
           :also-tests (getf (ci-plist name) :also-tests t))))
 
 (defun project-closure (dir &optional system (qlfile t))
-  "(values closure missing) of the project in DIR, or of SYSTEM alone: every
-   system name the sync's dependency walk reaches from the project systems
-   and their extras, the .asd files' :defsystem-depends-on and (QLFILE) the
-   findable qlfile entries; and the names it finds unsatisfied. Reads .asd
-   files and installs nothing."
-  (let ((closure '()) (missing '()))
-    (flet ((add (names unmet)
+  "(values closure missing minimums) of the project in DIR, or of SYSTEM
+   alone: every system name the sync's dependency walk reaches from the
+   project systems and their extras, the .asd files' :defsystem-depends-on and
+   (QLFILE) the findable qlfile entries; the names it finds unsatisfied; and
+   an alist name → the highest :version floor. Reads .asd files and installs
+   nothing."
+  (let ((closure '()) (missing '()) (minimums (make-hash-table :test #'equal)))
+    (flet ((add (names unmet floors)
              (setf closure (union closure names :test #'string=)
-                   missing (union missing unmet :test #'string=))))
+                   missing (union missing unmet :test #'string=))
+             (loop for (name . minimum) in floors
+                   do (note-minimum minimums name minimum))))
       (dolist (name (sync-system-names dir system))
         (multiple-value-call #'add
                              (apply #'dependency-closure name (sync-walk-options name dir system))))
@@ -923,10 +932,55 @@ install tree, since the project's .asd is read in this image."
                                 (remove-if-not (lambda (name) (asdf:find-system name nil))
                                                (qlfile-system-names dir))))))
         (when extra
-          (multiple-value-bind (unmet minimums names) (collect-missing-asdf-deps '() extra)
-            (declare (ignore minimums))
-            (add names unmet)))))
-    (values closure missing)))
+          (multiple-value-bind (unmet floors names) (collect-missing-asdf-deps '() extra)
+            (add names unmet floors)))))
+    (values closure missing
+            (loop for name being the hash-keys of minimums using (hash-value minimum)
+                  collect (cons name minimum)))))
+
+(defun register-project-again (dir names)
+  "REGISTER-PROJECT after a sync changed where some of the closure NAMES come
+   from. ASDF's answer for each that moved is dropped: inside an ASDF
+   operation (the suite of a project that syncs) FIND-SYSTEM is cached, and
+   the next walk would read the old .asd. A system this image runs stays."
+  (register-project dir)
+  (dolist (name names)
+    (let* ((system (asdf:registered-system name))
+           (old (and system (asdf:system-source-file system)))
+           (new (and old (registry-search name))))
+      (when (and new (not (uiop:pathname-equal old new))
+                 (not (pinned-system-p name))
+                 (not (asdf:component-loaded-p name)))
+        (asdf:clear-system name)))))
+
+(defun refuse-client-releases (dir system)
+  "Take back the precedence ACCEPTED-CLIENT-DIRECTORIES gives a client
+   release that is below a :version floor of the closure (#620), and register
+   the project in DIR again. → true when there was one."
+  (let ((before (accepted-client-directories dir)))
+    (when before
+      (multiple-value-bind (closure missing minimums) (project-closure dir system)
+        (declare (ignore missing))
+        (mapc #'refuse-client-package (mapcar #'car (client-releases-below minimums)))
+        (unless (equal before (accepted-client-directories dir))
+          (register-project-again dir closure)
+          t)))))
+
+(defun settle-client-tree (dir system entries)
+  "SETTLE-CLIENT-TREE-DRIFT of the closure of the project in DIR against
+   ENTRIES, and the project registered again. A client release taken can
+   bring a floor another one taken does not meet: then that one is refused
+   and ENTRIES are settled again. → (values entries accepted)"
+  (loop
+    (multiple-value-bind (closure missing minimums) (project-closure dir system)
+      (declare (ignore missing))
+      (multiple-value-bind (settled reregister accepted)
+          (settle-client-tree-drift closure entries minimums)
+        (when reregister
+          (register-project-again dir closure))
+        (unless (and accepted
+                     (refuse-client-releases dir system))
+          (return (values settled accepted)))))))
 
 ;;; Lisps (#469). Feature-gated dependencies are resolved for the target
 ;;; Lisps (*TARGET-LISPS*): the running Lisp and the one --lisp,
@@ -1045,16 +1099,22 @@ install tree, since the project's .asd is read in this image."
         (lockfile-tag-moved (e)
           (setf reason (princ-to-string e)))))
     (unless reason
-      (multiple-value-setq (entries rewrite)
-        (settle-client-tree-lock dir system entries :strict strict)))
+      (handler-case (multiple-value-setq (entries rewrite)
+                                         (settle-client-tree-lock dir system entries :strict strict))
+        ;; the locked version to install over the client's (#620)
+        (lockfile-tag-moved (e)
+          (setf reason (princ-to-string e)))))
     (unless reason
       (let ((gap (locked-defsystem-depends-on-gap dir)))
         (when gap
           (setf reason (format nil "~{~a~^, ~} (:defsystem-depends-on) not installed" gap)))))
     (unless reason
-      (multiple-value-bind (closure missing) (project-closure dir system)
+      (multiple-value-bind (closure missing minimums) (project-closure dir system)
         (setf reason (or (if missing
-                             (format nil "~{~a~^, ~} not installed or too old" missing)
+                             (format nil "~{~a~@[ (~a or newer)~]~^, ~} not installed or too old"
+                                     (loop for name in missing
+                                           collect name
+                                           collect (cdr (assoc name minimums :test #'string=))))
                              (lockfile-closure-gap entries closure))
                          ;; a locked multi-system image next to the newer
                          ;; own packages of what it bundles (#222)
@@ -1084,21 +1144,25 @@ install tree, since the project's .asd is read in this image."
    client's copy in use, with a warning. → the packages tried."
   (let ((done '()))
     (loop repeat 20
+          for closure = (project-closure dir system)
           for over = (remove-if (lambda (pair) (member (car pair) done :test #'string=))
-                                (client-copies-over-replaced (project-closure dir system)))
+                                (client-copies-over-replaced closure))
           while over
           do (dolist (entry (client-tree-lock-entries over))
                (msg "~&; cl-repo: the client's ~a ~a needs a dependency the project loads ~
                      from the install tree; installing it there too~%"
                     (lockfile-entry-system entry) (lockfile-entry-version entry))
                ;; a registry without the tag: the client's copy stays in use
-               (handler-case (install-lockfile-entries (list entry))
+               (handler-case (progn (install-lockfile-entries (list entry))
+                               ;; accept mode puts the client's copy first otherwise
+                               (refuse-client-package (lockfile-entry-system entry)
+                                                      :keep-version t))
                  ((or cl-oci-client/conditions:not-found-error lockfile-entry-unavailable) (e)
                    (msg "~&; cl-repo: WARNING: could not install ~a ~a (~a); the project ~
                          loads the client's copy~%"
                         (lockfile-entry-system entry) (lockfile-entry-version entry) e))))
              (setf done (append done (mapcar #'car over)))
-             (register-project dir))
+             (register-project-again dir closure))
     done))
 
 (defun settle-client-tree-lock (dir system entries &key strict)
@@ -1111,13 +1175,10 @@ install tree, since the project's .asd is read in this image."
    get an entry. → (values entries rewrite), REWRITE true when the lock
    file should be written."
   (let ((rewrite nil))
-    (multiple-value-bind (settled installed accepted)
-        (settle-client-tree-drift (project-closure dir system) entries)
+    (multiple-value-bind (settled accepted) (settle-client-tree dir system entries)
       (setf entries settled
             ;; CI (#375): the client's copy for this run, the lock as committed
-            rewrite (and accepted *client-tree-accept-writes-lock*))
-      (when installed
-        (register-project dir)))
+            rewrite (and accepted *client-tree-accept-writes-lock*)))
     (unless *dry-run*
       (isolate-client-dependents dir system))
     (unless strict
@@ -1130,14 +1191,13 @@ install tree, since the project's .asd is read in this image."
     (values entries rewrite)))
 
 (defun settle-resolved-client-tree (dir system)
-  "After a resolving sync of the project in DIR: SETTLE-CLIENT-TREE-DRIFT
+  "After a resolving sync of the project in DIR: SETTLE-CLIENT-TREE
    against the old cl-repo.lock, so the client's copy of a package does not
    silently replace the version the lock had (#182)."
   (let* ((path (lockfile-path dir))
          (previous (and (probe-file path) (ignore-errors (read-lockfile path)))))
     (when previous
-      (when (nth-value 1 (settle-client-tree-drift (project-closure dir system) previous))
-        (register-project dir)))))
+      (settle-client-tree dir system previous))))
 
 (defun sync-resolving (dir system)
   "Install what the .asd files and qlfile of DIR ask for (SYSTEM only, when
@@ -1171,6 +1231,19 @@ install tree, since the project's .asd is read in this image."
     (dolist (name entries)
       (when (asdf:find-system name nil)
         (ensure-system-dependencies name :also-tests nil :newest t :keep entries)))))
+
+(defun sync-resolving-past-client (dir system)
+  "SYNC-RESOLVING. In accept mode a locked client release hides what the sync
+   installs for a floor above it (#620): the walk then fails on that floor,
+   the release is refused (REFUSE-CLIENT-RELEASES) and the sync goes on."
+  (loop
+    (block refused
+      (handler-bind ((unsatisfied-dependencies
+                       (lambda (e)
+                         (declare (ignore e))
+                         (when (refuse-client-releases dir system)
+                           (return-from refused)))))
+        (return (sync-resolving dir system))))))
 
 (defun refresh-project-trees (dir system &key installs checked (qlfile t))
   "REFRESH-STALE-INSTALLS for the closure of the project in DIR (SYSTEM
@@ -1355,10 +1428,10 @@ install tree, since the project's .asd is read in this image."
                      (let ((checked (make-hash-table :test 'equal)))
                        (unless *dry-run*
                          (refresh-project-trees dir system :checked checked :qlfile nil))
-                       (sync-resolving dir system)
+                       (sync-resolving-past-client dir system)
                        (unless *dry-run*
                          (when (refresh-project-trees dir system :installs installs :checked checked)
-                           (sync-resolving dir system))))
+                           (sync-resolving-past-client dir system))))
                      (unless *dry-run*
                        (settle-package-lines dir system)
                        (when outer
