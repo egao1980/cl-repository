@@ -16,6 +16,7 @@
            #:copy-own-overlay
            #:supply-own-overlay
            #:install-own-version
+           #:own-overlay-systems-root
            #:own-overlay-unavailable
            #:own-overlay-unavailable-system
            #:own-overlay-unavailable-version
