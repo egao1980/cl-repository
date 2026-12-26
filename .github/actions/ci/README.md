@@ -76,7 +76,7 @@ Honest `:depends-on` + `foo/tests` is enough. Extras that are **not** in the asd
 | Key | Meaning |
 |-----|---------|
 | `:with` | CI-only systems for `ensure-system-dependencies` |
-| `:sources` | Per-system source pins (`((name :ql) …)`) |
+| `:sources` | Per-system source pins (`((name :oci) …)`); `:ql` needs a Lisp with Quicklisp |
 | `:also-tests` | Walk `system/tests` (default `t`) |
 | `:load-before-test` | Extra `asdf:load-system` before `test-system` |
 | `:record-versions` | Alist → `GITHUB_ENV` after install |

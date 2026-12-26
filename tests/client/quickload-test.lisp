@@ -21,6 +21,42 @@
                 #:system-lookup-error #:system-lookup-error-failures))
 (in-package :cl-repository-client/tests/quickload-test)
 
+(deftest issue-600-a-quicklisp-source-without-quicklisp-is-an-error
+  "cl-repository#600: load X --source X=ql queued Quicklisp, never fetched and
+   exited 0."
+  (with-asdf-state ()
+    (if (find-package "QL")
+        (skip "this image has Quicklisp")
+        (let ((cl-repository-client/quickload:*registries* '())
+              (condition nil))
+          (handler-case (cl-repository-client/quickload:load-system
+                         '("cl-repo-600-a" "cl-repo-600-b")
+                         :silent t :default-source :any
+                         :sources '(("cl-repo-600-a" :ql) ("cl-repo-600-b" :ql)))
+            (cl-repository-client/quickload:quicklisp-unavailable (c) (setf condition c)))
+          (ok condition)
+          (ok (equal '("cl-repo-600-a" "cl-repo-600-b")
+                     (cl-repository-client/quickload:quicklisp-unavailable-systems condition)))
+          (ok (search "Quicklisp is not available" (princ-to-string condition)))))))
+
+(deftest issue-600-load-system-signals-a-failed-load
+  "cl-repository#600: a system that does not load was a message, and success."
+  (with-asdf-state ()
+    (let* ((name "cl-repo-600-broken")
+           (dir (uiop:ensure-directory-pathname
+                 (merge-pathnames (format nil "cl-repo-600-~d/" (random 1000000 (make-random-state t)))
+                                  (uiop:temporary-directory))))
+           (asd (merge-pathnames (format nil "~a.asd" name) dir)))
+      (ensure-directories-exist dir)
+      (with-open-file (out asd :direction :output)
+        (format out "(defsystem ~s :perform (load-op (o c) (error \"no luck\")))" name))
+      (unwind-protect
+           (progn
+             (asdf:load-asd asd)
+             (ok (signals (cl-repository-client/quickload:load-system name :silent t) 'error)))
+        (asdf:clear-system name)
+        (uiop:delete-directory-tree dir :validate t)))))
+
 (deftest test-asdf-dep-name-string
   (ok (string= "alexandria" (asdf-dep-name "Alexandria")))
   (ok (string= "alexandria" (asdf-dep-name 'alexandria))))

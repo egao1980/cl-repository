@@ -399,6 +399,25 @@
       (%drop-empty-fixture)))
   #-sbcl (skip "the test image needs SBCL"))
 
+(deftest issue-600-a-sync-honours-the-projects-sources
+  "cl-repository#600: :ci :sources was read by nothing in a sync, which ended
+   with not in the registry."
+  (with-asdf-state ()
+    (if (find-package "QL")
+        (skip "this image has Quicklisp")
+        (let ((dir (%scratch-dir "600"))
+              (cl-repository-client/quickload:*registries* '()))
+          (%write-file (merge-pathnames "c600-project.asd" dir)
+                       "(defsystem \"c600-project\" :depends-on (\"c600-missing\")
+  :properties (:cl-repo (:ci (:sources ((\"c600-missing\" :ql))))))")
+          (unwind-protect
+               (progn
+                 (asdf:load-asd (merge-pathnames "c600-project.asd" dir))
+                 (ok (signals (cl-repository-client/project::sync-resolving dir "c600-project")
+                              'cl-repository-client/quickload:quicklisp-unavailable)))
+            (asdf:clear-system "c600-project")
+            (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))
+
 (deftest no-tests-guard-is-in-the-test-form
   "The test image's test form watches for the no-tests condition by name
    (the image has no client), with and without a completion marker."

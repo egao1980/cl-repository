@@ -384,6 +384,11 @@
   (mapcar (lambda (name) (string-downcase (string name)))
           (uiop:ensure-list (getf (ci-plist system-name) :with))))
 
+(defun project-sources (system-name)
+  "The :ci :sources of SYSTEM-NAME, ((name source) ...) with downcased names."
+  (loop for (name source) in (getf (ci-plist system-name) :sources)
+        collect (list (string-downcase (string name)) source)))
+
 (defun project-load-before-test (system-name)
   (mapcar (lambda (name) (string-downcase (string name)))
           (uiop:ensure-list (getf (ci-plist system-name) :load-before-test))))
@@ -1156,8 +1161,9 @@ install tree, since the project's .asd is read in this image."
             (asdf:clear-system name))))
       (ensure-defsystem-depends-on dir))
     (dolist (name names)
-      (apply #'ensure-system-dependencies name :newest t :keep entries
-             (sync-walk-options name dir system)))
+      (let ((options (sync-walk-options name dir system)))
+        (apply #'ensure-system-dependencies name :newest t :keep entries
+                                                 :sources (project-sources name) options)))
     ;; installed packages, not checkouts: no test systems, no :ci extras
     (dolist (name entries)
       (when (asdf:find-system name nil)
