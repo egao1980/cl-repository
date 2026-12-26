@@ -317,8 +317,12 @@
   (let ((saved asdf:*source-registry-parameter*))
     (cl-repository-ci-lib:clear-checkout-systems)
     (asdf:initialize-source-registry
-     (%registry-form (remove nil (list (namestring (cl-repo:systems-root))
-                                       (cl-repository-ci-lib:nonempty-env "CL_REPOSITORY_DEST")))))
+     (%registry-form
+      ;; The client tree comes first: a system of it that is not loaded yet
+      ;; (http-backend-dexador) must fit the ones that are. The install tree can
+      ;; hold a newer copy that needs a newer http-protocol (#611).
+      (remove nil (list (cl-repository-ci-lib:nonempty-env "CL_REPOSITORY_DEST")
+                        (namestring (cl-repo:systems-root))))))
     (cl-repository-ci-lib:log-stage "load packager")
     (unwind-protect
          (%ci-muffle
