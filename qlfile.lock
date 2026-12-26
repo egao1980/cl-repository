@@ -73,7 +73,7 @@
 ("cli-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cli-protocol" :ref nil :branch nil :tag nil)
-  :version "github-fd44e6271fdd6f759c00c481c497168bc81c11cb"))
+  :version "github-448fccc0b4392b42fee72f7c59142a3f717069a7"))
 ("encoding-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/encoding-protocol" :ref nil :branch nil :tag nil)
