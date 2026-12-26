@@ -322,7 +322,7 @@
   "A test-op that returns after the framework's no-tests warning makes
    cmd-test signal NO-TESTS-RAN: a run that tested nothing is not green
    (#512). The condition counts only when its name is exported."
-  (ok (equal '(("ROVE" "NO-TESTS-FOUND")) cl-repository-client/project:*no-tests-conditions*)
+  (ok (equal '(("ROVE" "NO-TESTS-FOUND" "NO-TESTS-FOUND-SYSTEM-NAME")) cl-repository-client/project:*no-tests-conditions*)
       "Rove's exported warning is the default")
   #+sbcl
   (let ((cl-repository-client/project:*no-tests-conditions*
@@ -347,6 +347,58 @@
       (%drop-empty-fixture)))
   #-sbcl (skip "the test image needs SBCL"))
 
+(defun %named-empty-run-check (system)
+  "A test-op body that defines the system CL-REPO-EMPTY-ELSEWHERE in a
+   directory of its own, then signals CL-REPO-EMPTY-FIXTURE:NOTHING-RAN with a
+   reader that names SYSTEM, and returns."
+  (format nil "(progn ~
+     (unless (find-package \"CL-REPO-EMPTY-FIXTURE\") ~
+       (make-package \"CL-REPO-EMPTY-FIXTURE\" :use nil)) ~
+     (let* ((type (intern \"NOTHING-RAN\" \"CL-REPO-EMPTY-FIXTURE\")) ~
+            (reader (intern \"NOTHING-RAN-SYSTEM\" \"CL-REPO-EMPTY-FIXTURE\")) ~
+            (dir (uiop:ensure-directory-pathname ~
+                  (merge-pathnames (format nil \"cl-repo-empty-elsewhere-~~D/\" ~
+                                           (random 1000000 (make-random-state t))) ~
+                                   (uiop:temporary-directory)))) ~
+            (asd (merge-pathnames \"cl-repo-empty-elsewhere.asd\" dir))) ~
+       (export type \"CL-REPO-EMPTY-FIXTURE\") ~
+       (eval (list 'define-condition type '(warning) (list (list 'name :initarg :name :reader reader)))) ~
+       (ensure-directories-exist dir) ~
+       (with-open-file (out asd :direction :output) ~
+         (write-string \"(defsystem \\\"cl-repo-empty-elsewhere\\\")\" out)) ~
+       (unwind-protect (progn (asdf:load-asd asd) (warn type :name ~S)) ~
+         (asdf:clear-system \"cl-repo-empty-elsewhere\") ~
+         (uiop:delete-directory-tree dir :validate t))))"
+          system))
+
+(deftest issue-603-an-empty-run-of-another-system-does-not-count
+  "cl-repository#603: Rove's own suite runs empty fixture systems in temporary
+   directories; their no-tests warnings are not about the system under test."
+  #+sbcl
+  (let ((cl-repository-client/project:*no-tests-conditions*
+          '(("CL-REPO-EMPTY-FIXTURE" "NOTHING-RAN" "NOTHING-RAN-SYSTEM"))))
+    (ok (eq :passed (%fresh-image-test "cl-repo-fresh-elsewhere"
+                                       (%named-empty-run-check "cl-repo-empty-elsewhere")))
+        "a fixture elsewhere")
+    (ok (eq :no-tests (%fresh-image-test "cl-repo-fresh-itself"
+                                         (%named-empty-run-check "cl-repo-fresh-itself")))
+        "the system under test")
+    (ok (eq :no-tests (%fresh-image-test "cl-repo-fresh-unknown"
+                                         (%named-empty-run-check "cl-repo-no-such-system")))
+        "a system ASDF does not know")
+    (unwind-protect
+         (progn
+           (ok (eq :passed (%fresh-image-test "cl-repo-here-elsewhere"
+                                              (%named-empty-run-check "cl-repo-empty-elsewhere")
+                                              :in-subprocess nil))
+               "a fixture elsewhere, this image")
+           (ok (eq :no-tests (%fresh-image-test "cl-repo-here-itself"
+                                                (%named-empty-run-check "cl-repo-here-itself")
+                                                :in-subprocess nil))
+               "the system under test, this image"))
+      (%drop-empty-fixture)))
+  #-sbcl (skip "the test image needs SBCL"))
+
 (deftest no-tests-guard-is-in-the-test-form
   "The test image's test form watches for the no-tests condition by name
    (the image has no client), with and without a completion marker."
@@ -355,7 +407,7 @@
         (without (car (last (cl-repository-client/project::test-image-forms "demo" nil nil)))))
     (dolist (form (list with-marker without))
       (ok (search "(asdf:test-system \"demo\")" form))
-      (ok (search "(\"ROVE\" \"NO-TESTS-FOUND\")" form))
+      (ok (search "(\"ROVE\" \"NO-TESTS-FOUND\" " form))
       (ok (let ((*package* (find-package :cl-user)))
             (consp (read-from-string form)))
           "the form reads"))
@@ -1741,6 +1793,53 @@
    file loaded. No comments: ros reads -e text as one line.")
 
 #-windows
+(defun %settle-run (probe)
+  "Run the form PROBE (a string) in a fresh SBCL that holds cl-repo's fasl
+   lock, with the installed system c531-dep, the checkout's c531-user, which
+   depends on it, and c603-fixture, which is neither; each counts its loads.
+   -> what PROBE printed from CLREPO- to the line's end, or the end of the
+   output."
+  (let* ((tmp (%scratch-dir "531"))
+         (dep (merge-pathnames "systems/c531-dep/1.0/" tmp))
+         (project (merge-pathnames "project/" tmp))
+         (elsewhere (merge-pathnames "elsewhere/" tmp)))
+    (flet ((write-system (dir name file &optional depends-on)
+             (%write-file (merge-pathnames (format nil "~a.asd" name) dir)
+                          (format nil "(defsystem ~s :depends-on ~s :components ((:file ~s)))"
+                                  name depends-on file))
+             (%write-file (merge-pathnames (format nil "~a.lisp" file) dir)
+                          (format nil "(defvar cl-user::*~a-loads* 0) (incf cl-user::*~:*~a-loads*)"
+                                  name))))
+      (write-system dep "c531-dep" "dep")
+      (write-system project "c531-user" "user" '("c531-dep"))
+      (write-system elsewhere "c603-fixture" "fixture"))
+    (unwind-protect
+         (let* ((forms (list "(require \"asdf\")"
+                             "(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (ignore-errors (format *error-output* \"~&Unhandled: ~A~%\" c) (finish-output *error-output*)) (uiop:quit 1)))"
+                             (let ((cl-repository-client/installer::*systems-root*
+                                     (merge-pathnames "systems/" tmp)))
+                               (with-standard-io-syntax
+                                   (let ((*print-readably* nil))
+                                     (prin1-to-string
+                                      `(progn
+                                         ,(cl-repository-client/asdf-integration:output-translations-form)
+                                         ,(cl-repository-client/asdf-integration:fasl-lock-form (list project)))))))
+                             (format nil "(asdf:initialize-source-registry '(:source-registry~{ (:directory ~s)~} :ignore-inherited-configuration))"
+                                     (mapcar #'namestring (list dep project elsewhere)))
+                             probe))
+                (out (uiop:run-program
+                      (append (list "env" (format nil "XDG_CACHE_HOME=~a" (uiop:native-namestring (merge-pathnames "cache/" tmp)))
+                                    "ros" "-L" "sbcl-bin" "+Q")
+                              (loop for f in forms append (list "-e" f))
+                              (list "-q"))
+                      :output :string :error-output :output :input nil :ignore-error-status t))
+                (at (search "CLREPO-" out)))
+           (if at
+               (subseq out at (position #\Newline out :start at))
+               (subseq out (max 0 (- (length out) 1500)))))
+      (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore))))
+
+#-windows
 (deftest issue-531-a-loaded-install-is-settled
   "cl-repository#531: another image recompiled a shared fasl of an installed
    system (or rewrote its dependency record) while this image had it
@@ -1750,40 +1849,31 @@
    sources."
   (if (not (%ros-has-impl-p "sbcl-bin"))
       (skip "ros -L sbcl-bin: not installed")
-      (let* ((tmp (%scratch-dir "531"))
-             (dep (merge-pathnames "systems/c531-dep/1.0/" tmp))
-             (project (merge-pathnames "project/" tmp)))
-        (%write-file (merge-pathnames "c531-dep.asd" dep)
-                     "(defsystem \"c531-dep\" :components ((:file \"dep\")))")
-        (%write-file (merge-pathnames "dep.lisp" dep)
-                     "(defvar cl-user::*c531-dep-loads* 0) (incf cl-user::*c531-dep-loads*)")
-        (%write-file (merge-pathnames "c531-user.asd" project)
-                     "(defsystem \"c531-user\" :depends-on (\"c531-dep\") :components ((:file \"user\")))")
-        (%write-file (merge-pathnames "user.lisp" project)
-                     "(defvar cl-user::*c531-user-loads* 0) (incf cl-user::*c531-user-loads*)")
-        (unwind-protect
-             (let* ((forms (list "(require \"asdf\")"
-                                 "(setf *debugger-hook* (lambda (c h) (declare (ignore h)) (ignore-errors (format *error-output* \"~&Unhandled: ~A~%\" c) (finish-output *error-output*)) (uiop:quit 1)))"
-                                 (with-standard-io-syntax
-                                     (let ((*print-readably* nil))
-                                       (prin1-to-string
-                                        `(progn
-                                           ,(cl-repository-client/asdf-integration:output-translations-form)
-                                           ,(cl-repository-client/asdf-integration:fasl-lock-form (list project))))))
-                                 (format nil "(asdf:initialize-source-registry '(:source-registry (:directory ~s) (:directory ~s) :ignore-inherited-configuration))"
-                                         (namestring dep) (namestring project))
-                                 *settle-probe-form*))
-                    (out (uiop:run-program
-                          (append (list "env" (format nil "XDG_CACHE_HOME=~a" (uiop:native-namestring (merge-pathnames "cache/" tmp)))
-                                        "ros" "-L" "sbcl-bin" "+Q")
-                                  (loop for f in forms append (list "-e" f))
-                                  (list "-q"))
-                          :output :string :error-output :output :input nil :ignore-error-status t))
-                    (at (search "CLREPO-531" out))
-                    (line (and at (subseq out at (position #\Newline out :start at)))))
-               (ok (equal line "CLREPO-531 dep=1 user=2")
-                   (or line (subseq out (max 0 (- (length out) 1500))))))
-          (uiop:delete-directory-tree tmp :validate t :if-does-not-exist :ignore)))))
+      (let ((line (%settle-run *settle-probe-form*)))
+        (ok (equal line "CLREPO-531 dep=1 user=2") line))))
+
+#-windows
+(deftest issue-603-only-installed-files-are-settled
+  "cl-repository#603: a suite that writes a system in a temporary directory,
+   loads it and loads it again with :FORCE, or without its fasl, got no second
+   load (Rove's snapshot update). Only a file under cl-repo's install
+   directories is settled; ASDF decides about any other."
+  (if (not (%ros-has-impl-p "sbcl-bin"))
+      (skip "ros -L sbcl-bin: not installed")
+      (let ((line (%settle-run
+                   "(flet ((run (&rest options)
+                             (apply (function asdf:load-system) \"c603-fixture\" options)
+                             (symbol-value (find-symbol \"*C603-FIXTURE-LOADS*\" \"CL-USER\"))))
+                      (let* ((first (run))
+                             (again (run))
+                             (forced (run :force t))
+                             (compiled (progn
+                                         (delete-file (first (asdf:output-files 'asdf:compile-op (asdf:find-component \"c603-fixture\" \"fixture\"))))
+                                         (run))))
+                        (format t \"~&CLREPO-603 ~a ~a ~a ~a~%\" first again forced compiled)
+                        (finish-output)
+                        (uiop:quit 0)))")))
+        (ok (equal line "CLREPO-603 1 1 2 3") line))))
 
 (defun %fasl-stamps (cache)
   "((fasl . write date) ...) of every compile output under CACHE (any Lisp's

@@ -324,7 +324,7 @@ cl-repo が起動するイメージ（クライアント、テストイメージ
 
 テストイメージが成功とみなされるのは、終了コード 0 で終わり、`asdf:test-system` が戻った後に完了マーカーを書いた場合だけである。テストの途中で終了コード 0 で終わったイメージは「the test image exited before the test-op finished」（コンディション `test-image-exited-early`）で失敗する。テストが `cl-repo` 自身のプロセスで動くとき（`CL_REPO_TEST_IN_PROCESS=1`、CCL、ECL、ABCL）も `cl-repo` コマンドが同じことを確かめる。`test` を含むコマンドラインでは空のマーカーファイルを作り、`CL_REPO_TEST_MARKER` でその名前を渡してクライアントを子プロセスとして起動する。一番外側の `cl-repo test` がそこに `started` を書き、テストが戻ったら `done` を書く。`started` のまま終了コード 0 で終わると失敗になる。`ci` アクションの test フェーズも同じことを確かめる。
 
-test-op のないシステムは終了コード 0 で終わる。テストを 1 つも実行しなかった test-op は失敗になる (#512)。test-op の実行中にテストフレームワークが「テストなし」の警告を通知すると、test-op が戻っても `cl-repo test` と `ci` アクションは "the test-op ran no tests" で失敗する (コンディション `no-tests-ran`、リスタート `continue`)。この警告は Rove 0.15.1 からエクスポートされる `rove:no-tests-found` で、それより古い Rove では検出されない。対象のコンディションは `*no-tests-conditions*` に並ぶ。
+test-op のないシステムは終了コード 0 で終わる。テストを 1 つも実行しなかった test-op は失敗になる (#512)。test-op の実行中にテストフレームワークが「テストなし」の警告を通知すると、test-op が戻っても `cl-repo test` と `ci` アクションは "the test-op ran no tests" で失敗する (コンディション `no-tests-ran`、リスタート `continue`)。この警告は Rove 0.15.1 からエクスポートされる `rove:no-tests-found` で、それより古い Rove では検出されない。対象のコンディションは `*no-tests-conditions*` に並ぶ。プロジェクト外のシステム (テストスイートが一時ディレクトリに書く、またはファイルなしで定義するフィクスチャ) を指す警告は数えない (#603)。
 
 ### カバレッジ
 
