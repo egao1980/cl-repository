@@ -120,8 +120,36 @@ oci_pkg_name() {
   printf '%s' "${1//+/-plus-}"
 }
 
+# `oras ARGS`, a registry read. Fails at once when the registry says there is no
+# such thing; any other failure (a dropped connection, a 5xx) says nothing about
+# the package, so it is retried, and its error is printed (#609).
+registry_read() {
+  local attempt=1 max=4 delay="${REGISTRY_RETRY_DELAY:-3}" err out
+  err="$(mktemp "${TMPDIR:-/tmp}/cl-repo-oras.XXXXXX")"
+  while true; do
+    if out="$(oras "$@" 2>"${err}")"; then
+      rm -f "${err}"
+      printf '%s\n' "${out}"
+      return 0
+    fi
+    if grep -Eqi 'not found|(name|manifest)[ _]unknown|denied|unauthorized|forbidden' "${err}"; then
+      rm -f "${err}"
+      return 1
+    fi
+    printf '  no answer from the registry (%s/%s): oras %s: %s\n' \
+      "${attempt}" "${max}" "$*" "$(tail -1 "${err}")" >&2
+    if [[ "${attempt}" -ge "${max}" ]]; then
+      rm -f "${err}"
+      return 1
+    fi
+    sleep "${delay}"
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+  done
+}
+
 fetch_manifest() {
-  oras manifest fetch "$1"
+  registry_read manifest fetch "$1"
 }
 
 # Sets RESOLVED_REF, RESOLVED_VER, RESOLVED_DEPS (comma-separated)
@@ -135,14 +163,14 @@ resolve_system() {
   RESOLVED_DEPS=""
 
   if [[ -z "${want}" || "${want}" == latest ]]; then
-    if json="$(fetch_manifest "${image}:latest" 2>/dev/null)"; then
+    if json="$(fetch_manifest "${image}:latest")"; then
       load_manifest_fields "${json}"
       ver="${MF_VER}"; alias="${MF_ALIAS}"; atype="${MF_ATYPE}"; deps="${MF_DEPS}"
       if is_anchor "${atype}"; then
         [[ -n "${ver}" ]] || die "anchor ${image}:latest has no org.opencontainers.image.version"
-        if fetch_manifest "${image}:${ver}" >/dev/null 2>&1; then
+        if fetch_manifest "${image}:${ver}" >/dev/null; then
           tag="${ver}"
-        elif [[ -n "${alias}" ]] && fetch_manifest "${CLIENT_NS}/${alias}:${ver}" >/dev/null 2>&1; then
+        elif [[ -n "${alias}" ]] && fetch_manifest "${CLIENT_NS}/${alias}:${ver}" >/dev/null; then
           RESOLVED_REF="${CLIENT_NS}/${alias}:${ver}"
           RESOLVED_VER="${ver}"
           json="$(fetch_manifest "${RESOLVED_REF}")"
@@ -159,7 +187,7 @@ resolve_system() {
         fi
       fi
     else
-      tag="$(nocr "$(oras repo tags "${image}" 2>/dev/null | highest_tag || true)")"
+      tag="$(nocr "$(registry_read repo tags "${image}" | highest_tag || true)")"
       [[ -n "${tag}" ]] || return 1
     fi
   else
@@ -495,7 +523,7 @@ pull_system_tree() {
       continue
     fi
     if [[ "${pulled}" -ne 1 ]]; then
-      die "not in OCI: ${name} (tried ${SYSTEMS_NS}/{${oci_name},${name}} and ${CLIENT_NS}/{${oci_name},${name}})"
+      die "not in OCI, or the registry did not answer (see above): ${name} (tried ${SYSTEMS_NS}/{${oci_name},${name}} and ${CLIENT_NS}/{${oci_name},${name}})"
     fi
     if [[ -n "${deps}" ]]; then
       while IFS= read -r dep; do
