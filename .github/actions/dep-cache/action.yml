@@ -18,11 +18,13 @@ description: >-
   a dependency's fasl is newer than its own fasl.
 
   The key names the OS and architecture, the Lisp implementation and its
-  version, the ci-base image build, the client version, and changes every
+  version, the ci-base image build, the home directory (a hash), the
+  client version, and changes every
   UTC day and whenever any .asd, cl-repo.lock or cl-repo.conf in the
   checkout changes. A job that misses its exact key restores the newest
   cache of, in order: the same day and client; the same client from an
-  earlier day; an earlier client. Never another Lisp, Lisp version or
+  earlier day; an earlier client; another home directory, from which only
+  the systems are taken and compiled anew (#606). Never another Lisp, Lisp version or
   ci-base image (#217, #248): those are the cache line, the prefix every
   restore key shares. The install phase always resolves against the
   registry, so new dependency releases are picked up (each version is
@@ -103,20 +105,23 @@ runs:
         # CL_CI_IMAGE_BUILD (ci-base job containers): a rebuilt image starts a new
         # cache line, so it never restores fasls of the image before (#217).
         # The cache line: never restored across these (#217, #248).
-        line="${RUNNER_OS}-${RUNNER_ARCH}-cl-deps-v3-${IMPL}-${lisp}-image-${CL_CI_IMAGE_BUILD:-none}"
-        client="${line}-client-${CL_REPOSITORY_CLIENT_VERSION:-unknown}"
+        line="${RUNNER_OS}-${RUNNER_ARCH}-cl-deps-v4-${IMPL}-${lisp}-image-${CL_CI_IMAGE_BUILD:-none}"
+        # Fasls can hold the path they were compiled at: a job prefers the caches
+        # of its own home, and takes only the systems from another one (#606).
+        home="$(printf %s "${HOME}" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-8)"
+        client="${line}-home-${home}-client-${CL_REPOSITORY_CLIENT_VERSION:-unknown}"
         prefix="${client}-${day}-"
         {
           echo "prefix=${prefix}"
           echo "key=${prefix}${hash}"
           echo "fasl=${cache_home}/common-lisp"
-          # Fallbacks, nearest first: same day, same client, any client.
+          # Fallbacks, nearest first: same day, same client, any client, any home.
           echo "restore-keys<<CL_REPO_EOF"
-          printf '%s\n' "${prefix}" "${client}-" "${line}-client-"
+          printf '%s\n' "${prefix}" "${client}-" "${line}-home-${home}-client-" "${line}-home-"
           echo "CL_REPO_EOF"
         } >> "${GITHUB_OUTPUT}"
         echo "dep cache key ${prefix}${hash}"
-        echo "dep cache fallbacks ${client}-, ${line}-client-"
+        echo "dep cache fallbacks ${client}-, ${line}-home-${home}-client-, ${line}-home-"
 
     # The cache version includes its path. A slot-specific absolute HOME
     # would miss even with the same key (#317). Keep Windows junctions on
