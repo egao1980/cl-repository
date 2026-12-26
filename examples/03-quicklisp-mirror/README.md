@@ -59,17 +59,6 @@ See what would be pushed without pushing:
   :dry-run t)
 ```
 
-## CLI
-
-```bash
-cl-repo ql-export http://beta.quicklisp.org/dist/quicklisp.txt \
-  --registry http://localhost:5050 --namespace cl-systems
-
-# Incremental
-cl-repo ql-export http://beta.quicklisp.org/dist/quicklisp.txt \
-  --registry http://localhost:5050 --incremental
-```
-
 ## Use the mirror
 
 ```lisp

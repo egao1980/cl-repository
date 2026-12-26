@@ -722,17 +722,17 @@ exec ros +Q -- $0 "$@"
   (format t "  --no-deps             For 'install': the named systems only, not their dependencies~%")
   (format t "  --os <os>             Target OS for add-overlay (e.g. linux, darwin, windows)~%")
   (format t "  --arch <arch>         Target arch for add-overlay (e.g. amd64, arm64)~%")
-  (format t "  --os-version <ver>    OS version for add-overlay (e.g. ubuntu-22.04, macos-14)~%")
   (format t "  --lisp <impl>         CL implementation for add-overlay (optional)~%")
   (format t "                        test: run the suite on this Roswell Lisp (ccl-bin/1.14,~%")
   (format t "                        ecl/26.5.5) through ros -L; default CL_REPOSITORY_LISP~%")
   (format t "                        sync, test, install: (:feature ...) dependencies are resolved~%")
   (format t "                        for this Lisp too (run: from ros -L <impl>)~%")
-  (format t "  --native-paths <p>    Comma-separated native lib paths for add-overlay~%")
-  (format t "  --tag <tag>           Version tag for add-overlay (default: from .asd or latest)~%")
+  (format t "  --tag <tag>           Version tag for publish (as --version)~%")
   (format t "  --version <ver>       Force the package version for publish~%")
   (format t "  --system <name>       ASDF system when the directory has several .asd files~%")
   (format t "  --protect <name>      Protect a system from updates (repeatable)~%")
+  (format t "~%An option the command does not take, an option without its value or an extra argument~%")
+  (format t "is an error (exit 2).~%")
   (format t "~%Environment (the launcher):~%")
   (format t "  CL_REPO_IMAGE=0       Load the client in each run; by default SBCL runs a saved image of it~%")
   (format t "  CL_REPO_IMAGE_DIR     Root of the saved images (default ~~/.cache/common-lisp/cl-repo/images)~%")
@@ -752,8 +752,8 @@ exec ros +Q -- $0 "$@"
    Accumulate flags (--protect) collect multiple values into a list."
   (let ((cmd-args nil)
         (options nil)
-        (boolean-flags '("quiet" "dry-run" "incremental" "remote" "force" "skip-catalog"
-                         "locked" "no-lock" "no-own-overlay" "all-systems" "delete" "coverage" "compression"
+        (boolean-flags '("quiet" "dry-run" "remote" "force"
+                         "locked" "no-lock" "no-own-overlay" "delete" "coverage" "compression"
                          "no-deps"
                          "strict"
                          "third-party"))
@@ -900,6 +900,18 @@ exec ros +Q -- $0 "$@"
                :skip-existing (not (getf opts :force))
                (flag-args opts '(:strict :third-party))))))
 
+(defun check-arguments (command cmd-args opts)
+  "Leave with 2 when COMMAND would ignore a part of its command line (#618).
+   By name: this script also runs over an older client's tree, which has no
+   such check."
+  (let* ((package (find-package :cl-repository-client/completion))
+         (check (and package (find-symbol "CHECK-COMMAND-LINE" package))))
+    (when (and check (fboundp check))
+      (handler-case (funcall check command cmd-args opts)
+        (error (e)
+          (format *error-output* "~&Error: ~a~%See cl-repo --help~%" e)
+          (ros:quit 2))))))
+
 (defun main (&rest argv)
   (setf argv (expand-lisp-command argv))
   (let ((own (subseq argv 0 (position "--" argv :test #'string=))))
@@ -914,6 +926,7 @@ exec ros +Q -- $0 "$@"
       (cmd-client-version)
       (ros:quit 0)))
   (multiple-value-bind (cmd-args opts) (parse-options (rest argv))
+    (check-arguments (first argv) cmd-args opts)
     (let* ((command (first argv))
            (registry-url (getf opts :registry))
            (namespace (getf opts :namespace))
