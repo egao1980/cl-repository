@@ -1379,7 +1379,10 @@ install tree, since the project's .asd is read in this image."
    project: CMD-LOCK, a lock of every installed system."
   (let ((dir (uiop:ensure-directory-pathname directory)))
     (if (project-directory-p dir)
-        (progn
+        ;; One pin for both steps: writing the lock walks the closure again, and
+        ;; an .asd read there loads its :defsystem-depends-on. Unpinned, that
+        ;; replaced the client's own systems by the locked versions (#601).
+        (with-loaded-systems-pinned (:except (list dir) :keep *reload-unsafe-systems* :warn-shadowing nil)
           ;; a resolving sync writes the lock too; its entries give the digests
           (cmd-sync :directory dir)
           (unless *dry-run*

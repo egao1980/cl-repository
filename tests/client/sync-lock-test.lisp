@@ -272,6 +272,22 @@
     (ok (equal *closure-lock* (lock-of dir)) "an every-installed lock: the closure")
     (ok (null (lockfile-stale-reason dir)) "the lock is current")))
 
+;;; cl-repository#601: the closure for the lock was walked again after the
+;;; sync's pin had ended. Reading an .asd there loaded its
+;;; :defsystem-depends-on, the locked versions, over the client's own systems.
+(deftest issue-601-cmd-lock-walks-the-closure-with-the-clients-systems-pinned
+  (with-fake-registry (dir)
+    (sync dir)
+    (let ((walk #'cl-repository-client/project:project-closure)
+          (pinned '()))
+      (with-stubs ((cl-repository-client/project:project-closure
+                    (lambda (&rest args)
+                      (push (and (cl-oci-client/pin:pinned-system-p "alexandria") t) pinned)
+                      (apply walk args))))
+        (cmd-lock-project :directory dir))
+      (ok (<= 2 (length pinned)) "the sync and the lock both walk")
+      (ok (every #'identity pinned)))))
+
 (deftest a-current-lock-is-installed-without-resolving
   (with-fake-registry (dir)
     (sync dir)
