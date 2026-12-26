@@ -371,6 +371,30 @@
          (uiop:delete-directory-tree dir :validate t))))"
           system))
 
+(deftest issue-532-a-refused-fasl-rename-is-tried-again
+  "cl-repository#532: on Windows another program that read a new fasl made the
+   rename fail, and the client died."
+  (unless (find-package "CL-REPO-FASL-LOCK")
+    (load (second (third (cl-repository-client/asdf-integration:fasl-lock-form)))))
+  (let ((calls 0))
+    (flet ((run (failures type)
+             (setf calls 0)
+             (handler-case
+                 (uiop:symbol-call :cl-repo-fasl-lock :call-retrying-rename #p"/x/a.fasl"
+                                   (lambda ()
+                                     (if (<= (incf calls) failures)
+                                         (error 'file-error
+                                                :pathname (make-pathname :name "a-tmp1" :type type))
+                                         :done))
+                                   :tries 3 :delay 0)
+               (file-error () :failed))))
+      (ok (eq :done (run 2 "fasl")))
+      (ok (= 3 calls))
+      (ok (eq :failed (run 3 "fasl")) "not for ever")
+      (ok (= 3 calls))
+      (ok (eq :failed (run 1 "lisp")) "a missing source is an error at once")
+      (ok (= 1 calls)))))
+
 (deftest issue-602-the-suite-does-not-see-hidden-variables
   "cl-repository#602: the ci action's phase test handed GITHUB_TOKEN to the
    suite and every process it started."

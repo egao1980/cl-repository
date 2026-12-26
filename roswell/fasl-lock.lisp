@@ -327,6 +327,24 @@
              (when file (funcall register file)))
            (nth-value 1 (asdf/action:compute-action-stamp nil o c))))))
 
+(defun call-retrying-rename (fasl thunk &key (tries (if (uiop:os-windows-p) 6 1)) (delay 0.1))
+  "THUNK's values. THUNK compiles into a temporary fasl and renames it to
+   FASL. Windows refuses the rename while any program has either file open (a
+   virus scanner reads each new file), and the lock holds off cl-repo's images
+   only (#532): a FILE-ERROR about a file of FASL's type runs THUNK again, up
+   to TRIES times in all, DELAY seconds later and then a bit later each time."
+  (flet ((fasl-error-p (e)
+           (let ((file (ignore-errors (file-error-pathname e))))
+             (and file (equal (pathname-type file) (pathname-type fasl))))))
+    (loop for try from 1
+          do (block failed
+               (return-from call-retrying-rename
+                 (handler-bind ((file-error (lambda (e)
+                                              (when (and (< try tries) (fasl-error-p e))
+                                                (return-from failed)))))
+                   (funcall thunk))))
+             (sleep (* try delay)))))
+
 (defmethod asdf:perform :around ((o asdf:compile-op) (c asdf:cl-source-file))
   "Compile C while no other image compiles or loads its fasl. When the fasl
    is up to date once the lock is held, another image compiled it after
@@ -340,7 +358,8 @@
                        (lambda ()
                          (if (compiled-since-planned-p o c)
                              (asdf/action:mark-operation-done o c)
-                             (call-next-method)))))
+                             (call-retrying-rename (first (asdf:output-files o c))
+                                                   (lambda () (call-next-method)))))))
 
 #+abcl
 (progn
