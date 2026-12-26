@@ -1,5 +1,6 @@
 (defpackage :cl-repository-client/own-overlay
   (:use :cl)
+  (:import-from :cl-oci/runtime #:msg)
   (:import-from :cl-oci-client/conditions #:registry-error)
   (:import-from :cl-repository-client/registry-auth #:absent-package-error-p)
   (:import-from :cl-oci/system-names #:oci-package-name)
@@ -10,10 +11,12 @@
   (:import-from :cl-repository-client/registry-entry #:registry-url #:registry-namespace #:registry-type)
   (:import-from :cl-repository-client/source-policy #:system-denied-p #:registry-allowed-p)
   (:import-from :cl-repository-client/dep-satisfy #:asd-form-version)
+  (:import-from :cl-repository-client/platform-resolver #:detect-local-platform)
   (:import-from :cl-repository-client/asd-text #:find-defsystem-span #:plist-value-span)
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:read-sexp-file)
   (:export #:own-overlay-wanted-p
            #:copy-own-overlay
+           #:drop-outdated-overlay
            #:supply-own-overlay
            #:install-own-version
            #:own-overlay-systems-root
@@ -34,7 +37,10 @@
 (defparameter +overlay-directories+ '("native/" "grovel-cache/")
   "The install subdirectories copied into the checkout; nothing else is.")
 
-(defparameter +native-needles+ '(":native-library" "grovel-file" "cffi-grovel"))
+(defparameter +native-needles+
+  '(":native-library" "grovel-file" "cffi-grovel"
+    ;; :role of a layer in :cl-repo :overlays (#596)
+    "\"native-library\""))
 
 (define-condition own-overlay-unavailable (warning)
   ((system :initarg :system :reader own-overlay-unavailable-system)
@@ -49,9 +55,9 @@
    exact version. Signalled with WARN: MUFFLE-WARNING silences it."))
 
 (defun own-overlay-wanted-p (asd-file)
-  "True when the text of ASD-FILE mentions :native-library, grovel-file or
-   cffi-grovel (any case). Reads text only: never READs or loads the file.
-   False for a missing file."
+  "True when the text of ASD-FILE mentions :native-library, grovel-file,
+   cffi-grovel or an overlay layer of role \"native-library\" (any case).
+   Reads text only: never READs or loads the file. False for a missing file."
   (let ((file (probe-file asd-file)))
     (and file
          (not (uiop:directory-pathname-p file))
@@ -90,38 +96,127 @@
         (uiop:copy-stream-to-stream in out :element-type '(unsigned-byte 8)))
       t)))
 
+(defun own-overlay-marker (checkout)
+  "CHECKOUT's marker, (:from <install dir> :files (...)), or NIL."
+  (let ((marker (read-sexp-file (merge-pathnames +own-overlay-marker+ checkout))))
+    (and (listp marker) marker)))
+
+(defun same-octets-p (a b)
+  "True when the files A and B exist and hold the same bytes."
+  (with-open-file (x a :element-type '(unsigned-byte 8) :if-does-not-exist nil)
+    (with-open-file (y b :element-type '(unsigned-byte 8) :if-does-not-exist nil)
+      (and x y
+           (= (file-length x) (file-length y))
+           (loop with p = (make-array 65536 :element-type '(unsigned-byte 8))
+                 with q = (make-array 65536 :element-type '(unsigned-byte 8))
+                 for n = (read-sequence p x)
+                 for m = (read-sequence q y)
+                 always (and (= n m) (not (mismatch p q :end1 n :end2 m)))
+                 until (< n 65536))))))
+
+(defun same-text-p (a b)
+  "True when the files A and B exist and differ in line endings at most."
+  (flet ((text (file)
+           (and (probe-file file)
+                (remove #\Return (uiop:read-file-string file :external-format :iso-8859-1)))))
+    (let ((a (text a)) (b (text b)))
+      (and a b (string= a b)))))
+
+(defun source-files-named (name root)
+  "Relative paths (strings) of the files NAME below ROOT, outside the overlay
+   directories."
+  (labels ((walk (dir prefix)
+             (append (when (probe-file (uiop:subpathname dir name))
+                       (list (concatenate 'string prefix name)))
+                     (loop for sub in (uiop:subdirectories dir)
+                           for path = (concatenate 'string prefix
+                                                   (car (last (pathname-directory sub))) "/")
+                           unless (member path +overlay-directories+ :test #'string=)
+                             append (walk sub path)))))
+    (walk (uiop:ensure-directory-pathname root) "")))
+
+(defun built-here-reason (file install checkout)
+  "Why CHECKOUT is better off without the published overlay file FILE of
+   INSTALL, a phrase, or NIL (#595). native/ gives way to libraries the
+   checkout built (lib/<os>-<arch>/), and grovel-cache/NAME.cffi.lisp to a
+   NAME.lisp that is not the published one: its grovel output is another."
+  (cond
+    ((uiop:string-prefix-p "native/" file)
+     (multiple-value-bind (os arch) (detect-local-platform)
+       (let ((built (format nil "lib/~a-~a/" os arch)))
+         (when (uiop:directory-files (uiop:subpathname checkout built))
+           (format nil "the checkout has its own ~a" built)))))
+    ((uiop:string-suffix-p file ".cffi.lisp")
+     (let* ((name (subseq file (1+ (position #\/ file :from-end t))
+                          (- (length file) (length ".cffi.lisp"))))
+            (changed (find-if-not (lambda (source)
+                                    (same-text-p (uiop:subpathname install source)
+                                                 (uiop:subpathname checkout source)))
+                                  (source-files-named (format nil "~a.lisp" name) install))))
+       (when changed
+         (format nil "~a differs from the published one" changed))))))
+
+(defun drop-outdated-overlay (checkout)
+  "Delete the overlay files an earlier COPY-OWN-OVERLAY wrote to CHECKOUT that
+   have since a BUILT-HERE-REASON. Only a file that still is the published one
+   byte for byte goes. → the relative paths deleted."
+  (let* ((checkout (uiop:ensure-directory-pathname checkout))
+         (marker (own-overlay-marker checkout))
+         (install (and marker (uiop:parse-native-namestring (getf marker :from)
+                                                            :ensure-directory t)))
+         (dropped (and install
+                       (uiop:directory-exists-p install)
+                       (loop for file in (getf marker :files)
+                             for target = (uiop:subpathname checkout file)
+                             for reason = (built-here-reason file install checkout)
+                             when (and reason
+                                       (same-octets-p target (uiop:subpathname install file)))
+                               collect file
+                               and do (delete-file target)
+                                      (msg "~&; cl-repo: ~a removed: ~a~%" file reason)))))
+    (when dropped
+      (write-own-overlay-marker checkout install
+                                (set-difference (getf marker :files) dropped :test #'string=)))
+    dropped))
+
 (defun write-own-overlay-marker (checkout install-dir files)
-  "Merge FILES into CHECKOUT's marker; :FROM names INSTALL-DIR (this call's)."
-  (let* ((marker (merge-pathnames +own-overlay-marker+ checkout))
-         (old (read-sexp-file marker))
-         (all (sort (remove-duplicates (append (and (listp old) (getf old :files)) files)
-                                       :test #'string=)
-                    #'string<)))
-    (with-atomic-output-file (out marker)
-      (with-standard-io-syntax
-          ;; plain "..." for a base-string namestring, not #A((n) base-char . ...)
-          (let ((*print-readably* nil))
-            (prin1 (list :from (uiop:native-namestring install-dir) :files all) out)
-            (terpri out))))))
+  "Make CHECKOUT's marker list FILES, from INSTALL-DIR; no FILES, no marker."
+  (let ((marker (merge-pathnames +own-overlay-marker+ checkout)))
+    (if files
+        (with-atomic-output-file (out marker)
+          (with-standard-io-syntax
+              ;; plain "..." for a base-string namestring, not #A((n) base-char . ...)
+              (let ((*print-readably* nil))
+                (prin1 (list :from (uiop:native-namestring install-dir)
+                             :files (sort (remove-duplicates files :test #'string=) #'string<))
+                       out)
+                (terpri out))))
+        (uiop:delete-file-if-exists marker))))
 
 (defun copy-own-overlay (install-dir checkout)
   "Copy every file under INSTALL-DIR's native/ and grovel-cache/ to the same
-   relative place in CHECKOUT when CHECKOUT has no file there; an existing
-   file is never overwritten. Records what was written in CHECKOUT's
-   .cl-repo-own-overlay.sexp, (:from \"<install dir>\" :files (...)), merged
-   with what an earlier call listed. → the relative paths written (strings,
-   / separators, sorted); NIL, and no marker, when nothing was copied."
+   relative place in CHECKOUT when CHECKOUT has no file there and builds none
+   of its own (BUILT-HERE-REASON); an existing file is never overwritten.
+   Records what was written in CHECKOUT's .cl-repo-own-overlay.sexp, (:from
+   \"<install dir>\" :files (...)), merged with what an earlier call listed.
+   → the relative paths written (strings, / separators, sorted); NIL, and no
+   marker, when nothing was copied."
   (let* ((install (uiop:ensure-directory-pathname install-dir))
          (checkout (uiop:ensure-directory-pathname checkout))
          (written
            (loop for rel in (overlay-files install)
                  for target = (uiop:subpathname checkout rel)
-                 unless (probe-file target)
+                 for reason = (and (not (probe-file target))
+                                   (built-here-reason rel install checkout))
+                 when reason
+                   do (msg "~&; cl-repo: published ~a not written: ~a~%" rel reason)
+                 unless (or reason (probe-file target))
                    when (progn (ensure-directories-exist target)
                           (copy-octets (uiop:subpathname install rel) target))
                      collect rel)))
     (when written
-      (write-own-overlay-marker checkout install written))
+      (write-own-overlay-marker checkout install
+                                (append (getf (own-overlay-marker checkout) :files) written)))
     written))
 
 (defun checkout-version (asd name)

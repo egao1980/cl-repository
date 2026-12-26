@@ -87,6 +87,12 @@
     (ng (%oo :own-overlay-wanted-p (%put dir "c.asd" *plain-asd*)) "no natives: not wanted")
     (ng (%oo :own-overlay-wanted-p (merge-pathnames "missing.asd" dir)) "no file: not wanted")))
 
+(deftest issue-596-custom-overlays-want-the-own-overlay
+  "cl-repository#596: cl-stack-ssl names its natives in :overlays only."
+  (with-dirs ((dir (%scratch "wanted")))
+    (ok (%oo :own-overlay-wanted-p
+             (%put dir "a.asd" "(defsystem \"a\" :properties (:cl-repo (:overlays ((:platform (:os \"linux\" :arch \"amd64\") :layers ((:role \"native-library\" :files ((\"lib/linux-amd64/libssl.so\" . \"libssl.so\")))))))))")))))
+
 (deftest issue-571-client-sources-use-portable-external-formats
   "cl-repository#571: ABCL has no :latin-1 external format, and
    OWN-OVERLAY-WANTED-P failed every ABCL `ci install`. The client and its
@@ -129,6 +135,33 @@
       (ok (equal '("grovel-cache/grovel.cffi.lisp" "native/libuv.1.dylib") written))
       (ok (equal "locally built dll" (%text checkout "native/uv.dll"))
           "the checkout's file is kept"))))
+
+(deftest issue-595-what-the-checkout-builds-wins
+  "cl-repository#595: published grovel output and libraries hid the ones of the
+   checkout's own sources."
+  (with-dirs ((install (%install-tree)) (checkout (%checkout *native-asd*)))
+    (%put install "src/grovel.lisp" "(published grovel)")
+    (%put checkout "src/grovel.lisp"
+          (format nil "(published~c grovel)" #\Return))
+    (ok (member "grovel-cache/grovel.cffi.lisp" (%oo :copy-own-overlay install checkout)
+                :test #'string=)
+        "the published grovel source, whatever its line endings: written")
+    (ok (null (%oo :drop-outdated-overlay checkout)) "nothing outdated")
+    (%put checkout "src/grovel.lisp" "(edited grovel)")
+    (ok (equal '("grovel-cache/grovel.cffi.lisp") (%oo :drop-outdated-overlay checkout))
+        "edited since: the published output goes")
+    (ok (null (%text checkout "grovel-cache/grovel.cffi.lisp")))
+    (ok (null (%oo :copy-own-overlay install checkout)) "and does not come back")
+    (multiple-value-bind (os arch) (cl-repository-client/platform-resolver:detect-local-platform)
+      (%put checkout (format nil "lib/~a-~a/libuv.1.dylib" os arch) "built here"))
+    (%put checkout "native/uv.dll" "changed by hand")
+    (ok (equal '("native/libuv.1.dylib") (%oo :drop-outdated-overlay checkout))
+        "own libraries: the published ones go, a changed file stays")
+    (ok (equal "changed by hand" (%text checkout "native/uv.dll")))
+    (ok (equal '("native/uv.dll")
+               (getf (%oo :own-overlay-marker checkout) :files))
+        "the marker lists what is left")
+    (ok (null (%oo :copy-own-overlay install checkout)))))
 
 (deftest copy-own-overlay-with-nothing-to-copy-writes-no-marker
   (with-dirs ((install (%scratch "bare-install")) (checkout (%checkout *native-asd*)))

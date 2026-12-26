@@ -41,7 +41,8 @@
                 #:abcl-jna-form)
   (:import-from :cl-repository-client/installer #:systems-root #:*requested-overlay*
                 #:system-install-path #:extract-layer)
-  (:import-from :cl-repository-client/own-overlay #:supply-own-overlay #:+own-overlay-marker+)
+  (:import-from :cl-repository-client/own-overlay #:supply-own-overlay #:drop-outdated-overlay
+                #:+own-overlay-marker+)
   (:import-from :cl-repository-client/registry-auth #:absent-package-error-p)
   (:import-from :cl-repository-client/qlot-integration
                 #:read-qlfile #:read-qlfile-lock #:locked-qlfile-entries
@@ -867,10 +868,11 @@ install tree, since the project's .asd is read in this image."
         (t (discover-project-system dir) nil)))
 
 (defun supply-own-overlays (dir system)
-  "SUPPLY-OWN-OVERLAY for each primary system a sync of DIR walks (#506).
-   An unreachable registry is no reason to stop: the run goes on without
-   the natives, as with none published. True when a file was written."
-  (let ((any nil))
+  "DROP-OUTDATED-OVERLAY, then SUPPLY-OWN-OVERLAY for each primary system a
+   sync of DIR walks (#506). An unreachable registry is no reason to stop: the
+   run goes on without the natives, as with none published. True when a file
+   was written or deleted."
+  (let ((any (and (drop-outdated-overlay dir) t)))
     (dolist (name (remove-duplicates
                    (mapcar #'asdf:primary-system-name (sync-system-names dir system))
                    :test #'string-equal)
