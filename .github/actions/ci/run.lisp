@@ -158,16 +158,27 @@
    pre-install hook pushed onto cl-repository-ci-lib:*extra-with*."
   (cl-repository-ci-lib:ci-with nil (cl-repository-ci-lib:split-ws (%env "CL_REPO_CI_WITH" ""))))
 
+(defun %hidden-variables ()
+  "The credentials the suite does not get (#602), unless the action's
+   test-token input asks for them."
+  (unless (equal (%env "CL_REPO_CI_TEST_TOKEN") "true")
+    '("GITHUB_TOKEN" "CL_REPO_REGISTRY_TOKEN")))
+
 (defun %call-with-sync-extras (thunk)
-  "Run THUNK with the client's *SYNC-WITH* bound to %SYNC-EXTRAS. Clients
-   before 0.27.3 have no *SYNC-WITH*; they get THUNK alone."
-  (let ((sym (find-symbol "*SYNC-WITH*" :cl-repo))
-        (extras (%sync-extras)))
+  "Run THUNK with the client's *SYNC-WITH* bound to %SYNC-EXTRAS and its
+   *TEST-IMAGE-HIDDEN-VARIABLES* to %HIDDEN-VARIABLES. An older client that
+   lacks one of them (0.27.3, 0.46.0) runs THUNK without it."
+  (let* ((extras (%sync-extras))
+         (bindings (loop for (name . value) in (list (cons "*SYNC-WITH*" extras)
+                                                     (cons "*TEST-IMAGE-HIDDEN-VARIABLES*"
+                                                           (%hidden-variables)))
+                         for symbol = (find-symbol name :cl-repo)
+                         when (and symbol value)
+                           collect (cons symbol value))))
     (when extras
       (format t "~&; ci: extra install roots ~{~a~^, ~}~%" extras))
-    (if (and sym extras)
-        (progv (list sym) (list extras) (funcall thunk))
-        (funcall thunk))))
+    (progv (mapcar #'car bindings) (mapcar #'cdr bindings)
+      (funcall thunk))))
 
 (defun %run-install ()
   (let ((system (%resolve-system)))

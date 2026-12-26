@@ -67,6 +67,13 @@ inputs:
       Turns coverage on. Empty → no minimum.
     required: false
     default: ""
+  test-token:
+    description: >-
+      phase test: "true" leaves GITHUB_TOKEN and CL_REPO_REGISTRY_TOKEN in the
+      environment of the suite (tests that pull private packages). Default:
+      only the sync before the suite has them (cl-repository#602).
+    required: false
+    default: "false"
   client-tree:
     description: >-
       cl-repo.lock locks a package from the client's own tree at another
@@ -106,6 +113,7 @@ runs:
         SBCL_DYNAMIC_SPACE_MB: ${{ inputs.sbcl-dynamic-space-mb }}
         CL_REPO_COVERAGE: ${{ inputs.coverage }}
         CL_REPO_COVERAGE_MIN: ${{ inputs.coverage-min }}
+        CL_REPO_CI_TEST_TOKEN: ${{ inputs.test-token }}
         CL_REPO_CI_CLIENT_TREE: ${{ inputs.client-tree }}
         CL_REPO_PUBLISH_FORCE: ${{ inputs.force }}
       run: |

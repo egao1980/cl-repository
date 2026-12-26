@@ -48,6 +48,13 @@ on:
         required: false
         type: string
         default: "26.02.116"
+      test-token:
+        description: >-
+          "true" leaves GITHUB_TOKEN and CL_REPO_REGISTRY_TOKEN in the
+          environment of the suite. Default: only the sync has them.
+        required: false
+        type: string
+        default: "false"
       client-tree:
         description: >-
           cl-repo.lock locks a package from the client's own tree at another
@@ -342,6 +349,7 @@ jobs:
       - uses: egao1980/cl-repository/.github/actions/ci@main
         with:
           phase: test
+          test-token: ${{ inputs.test-token }}
           system: ${{ inputs.system }}
           client-tree: ${{ inputs.client-tree }}
           sbcl-dynamic-space-mb: ${{ inputs.sbcl-dynamic-space-mb }}

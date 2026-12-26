@@ -371,6 +371,23 @@
          (uiop:delete-directory-tree dir :validate t))))"
           system))
 
+(deftest issue-602-the-suite-does-not-see-hidden-variables
+  "cl-repository#602: the ci action's phase test handed GITHUB_TOKEN to the
+   suite and every process it started."
+  #+sbcl
+  (let ((check "(when (uiop:getenv \"CL_REPO_602\") (error \"the suite sees it\"))"))
+    (call-with-env
+     "CL_REPO_602"
+     "secret"
+     (lambda ()
+       (ok (eql 1 (%fresh-image-test "cl-repo-fresh-seen" check)) "seen by default")
+       (let ((cl-repository-client/project:*test-image-hidden-variables*
+               '("CL_REPO_602" "CL_REPO_602_UNSET")))
+         (ok (eq :passed (%fresh-image-test "cl-repo-fresh-hidden" check)) "hidden"))
+       (ok (equal "secret" (uiop:getenv "CL_REPO_602")) "back in this image")
+       (ok (null (uiop:getenv "CL_REPO_602_UNSET"))))))
+  #-sbcl (skip "the test image needs SBCL"))
+
 (deftest issue-603-an-empty-run-of-another-system-does-not-count
   "cl-repository#603: Rove's own suite runs empty fixture systems in temporary
    directories; their no-tests warnings are not about the system under test."

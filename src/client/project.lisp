@@ -88,6 +88,7 @@
            #:fresh-image-setup-forms
            #:with-portable-print-syntax
            #:*test-in-subprocess*
+           #:*test-image-hidden-variables*
            #:tests-failed
            #:test-image-exited-early
            #:cmd-run
@@ -1442,6 +1443,12 @@ install tree, since the project's .asd is read in this image."
    the OpenSSL it opened) then never meet the code under test.
    CL_REPO_TEST_IN_PROCESS=1 sets it to NIL.")
 
+(defvar *test-image-hidden-variables* '()
+  "Names of environment variables the test image and its children do not see.
+   The sync before the suite does (it may read private packages with
+   GITHUB_TOKEN). The ci action's phase test binds it (#602). No effect on a
+   suite that runs in this image.")
+
 (define-condition tests-failed (error)
   ((system :initarg :system :reader tests-failed-system)
    (exit-code :initarg :exit-code :reader tests-failed-exit-code))
@@ -1873,6 +1880,18 @@ install tree, since the project's .asd is read in this image."
     (unwind-protect (funcall thunk)
       (setf (process-protocol:environment-variable "CL_REPO_IMAGE_SETUP") old))))
 
+(defun call-without-variables (names thunk)
+  "Call THUNK with the environment variables NAMES unset, and put them back."
+  (let ((values (mapcar #'process-protocol:environment-variable names)))
+    (unwind-protect
+         (progn
+           (dolist (name names)
+             (setf (process-protocol:environment-variable name) nil))
+           (funcall thunk))
+      (loop for name in names
+            for value in values
+            do (setf (process-protocol:environment-variable name) value)))))
+
 (defun coverage-exclude-directories (directory)
   "The registry trees other than the checkout DIRECTORY: their systems are
    never instrumented, even when one lies inside the checkout."
@@ -1942,21 +1961,23 @@ install tree, since the project's .asd is read in this image."
                                  ;; The forms TEST-IMAGE-FORMS puts first, in the same context (#527).
                                  (fresh-image-setup-forms own-directories)
                                  (lambda ()
-                                   (uiop:run-program
-                                    (append command
-                                            (loop for form in (multiple-value-bind (first last)
-                                                                  (test-image-guard-forms)
-                                                                (append first
-                                                                        (unless *quiet* (list *test-image-announce-form*))
-                                                                        (test-image-forms name extras pre-test-file
-                                                                                          own-directories
-                                                                                          marker token coverage)
-                                                                        last))
-                                                  append (list "--eval" form)))
-                                    :ignore-error-status t
-                                    :output :interactive
-                                    :error-output :interactive
-                                    :input :interactive)))))
+                                   (call-without-variables *test-image-hidden-variables*
+                                                           (lambda ()
+                                                             (uiop:run-program
+                                                              (append command
+                                                                      (loop for form in (multiple-value-bind (first last)
+                                                                                            (test-image-guard-forms)
+                                                                                          (append first
+                                                                                                  (unless *quiet* (list *test-image-announce-form*))
+                                                                                                  (test-image-forms name extras pre-test-file
+                                                                                                                    own-directories
+                                                                                                                    marker token coverage)
+                                                                                                  last))
+                                                                            append (list "--eval" form)))
+                                                              :ignore-error-status t
+                                                              :output :interactive
+                                                              :error-output :interactive
+                                                              :input :interactive)))))))
              (records (and coverage (report-coverage coverage))))
         (unless (zerop code)
           (error 'tests-failed :system name :exit-code code))
