@@ -29,6 +29,7 @@
   (:import-from :cl-repository-client/client-tree #:release-directory-name)
   (:import-from :cl-repository-client/asdf-integration #:fasl-key)
   (:import-from :cl-repository-client/project #:client-source-tree)
+  (:import-from :cl-repository-client/own-overlay #:own-overlay-systems-root)
   (:export #:keep-reason
            #:locked-versions-in
            #:client-release-versions
@@ -38,6 +39,7 @@
            #:prune-plan-fasls
            #:prune-plan-kept
            #:prune-plan-replaced
+           #:prune-plan-own-overlays
            #:pruned-version
            #:pruned-version-system
            #:pruned-version-version
@@ -136,7 +138,8 @@
   links      ; (link-name . package-name), provides links only they needed
   fasls      ; fasl directories of the deleted versions
   kept       ; alist reason -> count
-  replaced)  ; PRUNED-VERSION list: replaced and abandoned staging trees
+  replaced
+  own-overlays) ; PRUNED-VERSION list under OWN-OVERLAY-SYSTEMS-ROOT, to delete
 
 (defun %leaf (dir) (car (last (pathname-directory dir))))
 
@@ -235,6 +238,18 @@
            collect (make-pruned-version :system "staging" :version leaf :path dir
                                         :bytes (directory-bytes dir)))))
 
+(defun superseded-own-overlays ()
+  "PRUNED-VERSIONs of the trees INSTALL-OWN-VERSION left in own-overlay/systems/
+   (#594) that are not their system's newest. A checkout that still wants one
+   downloads it again."
+  (loop for (name . directory) in (package-directories (own-overlay-systems-root))
+        for versions = (version-directories directory)
+        for newest = (select-preferred-version (mapcar #'car versions))
+        append (loop for (version . path) in versions
+                     unless (equal version newest)
+                       collect (make-pruned-version :system name :version version :path path
+                                                    :bytes (directory-bytes path)))))
+
 (defun prune-plan (&key (root (systems-root)) locked (client (client-release-versions)))
   "What prune would delete in the store at ROOT, a PRUNE-PLAN. LOCKED and
    CLIENT are (system . version) lists (KEEP-REASON)."
@@ -290,7 +305,7 @@
                      :links (nreverse links)
                      :fasls (nreverse fasls)
                      :kept (sort kept #'string< :key #'car)
-                     :replaced (replaced-trees))))
+                     :replaced (replaced-trees) :own-overlays (superseded-own-overlays))))
 
 ;;; Deleting
 
@@ -310,6 +325,8 @@
     (dolist (v (prune-plan-replaced plan))
       (%delete-tree (pruned-version-path v)
                     (uiop:pathname-parent-directory-pathname root)))
+    (dolist (v (prune-plan-own-overlays plan))
+      (%delete-tree (pruned-version-path v) (own-overlay-systems-root)))
     (dolist (link (prune-plan-links plan))
       (ignore-errors (remove-directory-link (car link))))
     (dolist (f (prune-plan-fasls plan))
@@ -349,6 +366,14 @@
         (format stream "~&~:[Would remove~;Removed~] ~d replaced tree~:p (~a).~%"
                 deleting (length replaced)
                 (%size (reduce #'+ replaced :key #'pruned-version-bytes)))))
+    (let ((own (prune-plan-own-overlays plan)))
+      (dolist (v own)
+        (format stream "~&  own-overlay tree ~a ~a  (~a)~%"
+                (pruned-version-system v) (pruned-version-version v)
+                (%size (pruned-version-bytes v))))
+      (when own
+        (format stream "~&~:[Would remove~;Removed~] ~d own-overlay tree~:p (~a).~%"
+                deleting (length own) (%size (reduce #'+ own :key #'pruned-version-bytes)))))
     (format stream "~&~:[Would remove~;Removed~] ~d version~:p of ~d system~:p (~a)~
                     ~@[, ~d provides link~:p~]~@[, ~a of fasls~].~%"
             deleting (length versions) (length systems) (%size bytes)
@@ -356,7 +381,8 @@
             (and (plusp fasl-bytes) (%size fasl-bytes)))
     (format stream "~&Kept:~{ ~a ~(~a~)~^,~}.~%"
             (loop for (reason . n) in (prune-plan-kept plan) append (list n reason)))
-    (unless (or deleting (and (null versions) (null (prune-plan-replaced plan))))
+    (unless (or deleting (and (null versions) (null (prune-plan-replaced plan))
+                              (null (prune-plan-own-overlays plan))))
       (format stream "~&Run cl-repo prune --delete to remove them.~%"))))
 
 (defun %orphan-source-p (parts)

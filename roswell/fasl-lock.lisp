@@ -327,6 +327,24 @@
              (when file (funcall register file)))
            (nth-value 1 (asdf/action:compute-action-stamp nil o c))))))
 
+(defun call-retrying-rename (fasl thunk &key (tries (if (uiop:os-windows-p) 6 1)) (delay 0.1))
+  "THUNK's values. THUNK compiles into a temporary fasl and renames it to
+   FASL. Windows refuses the rename while any program has either file open (a
+   virus scanner reads each new file), and the lock holds off cl-repo's images
+   only (#532): a FILE-ERROR about a file of FASL's type runs THUNK again, up
+   to TRIES times in all, DELAY seconds later and then a bit later each time."
+  (flet ((fasl-error-p (e)
+           (let ((file (ignore-errors (file-error-pathname e))))
+             (and file (equal (pathname-type file) (pathname-type fasl))))))
+    (loop for try from 1
+          do (block failed
+               (return-from call-retrying-rename
+                 (handler-bind ((file-error (lambda (e)
+                                              (when (and (< try tries) (fasl-error-p e))
+                                                (return-from failed)))))
+                   (funcall thunk))))
+             (sleep (* try delay)))))
+
 (defmethod asdf:perform :around ((o asdf:compile-op) (c asdf:cl-source-file))
   "Compile C while no other image compiles or loads its fasl. When the fasl
    is up to date once the lock is held, another image compiled it after
@@ -340,7 +358,8 @@
                        (lambda ()
                          (if (compiled-since-planned-p o c)
                              (asdf/action:mark-operation-done o c)
-                             (call-next-method)))))
+                             (call-retrying-rename (first (asdf:output-files o c))
+                                                   (lambda () (call-next-method)))))))
 
 #+abcl
 (progn
@@ -483,26 +502,34 @@
 
 (defvar *own-directories* '()
   "Directories (namestrings) of the project this image works on, set by
-   cl-repo (FASL-LOCK-FORM). Files outside them are installed: their sources
-   do not change. Empty: no file counts as installed (SETTLED-P is off).")
+   cl-repo (FASL-LOCK-FORM). A file under one is never settled (SETTLED-P).")
 
-(defun own-file-p (file)
-  "Whether FILE is under one of *OWN-DIRECTORIES*."
+(defvar *installed-directories* '()
+  "Directories (namestrings) cl-repo installs systems into, set with
+   *OWN-DIRECTORIES*. The sources there do not change. Empty: no file counts
+   as installed (SETTLED-P is off).")
+
+(defun file-under-p (file directories)
+  "Whether FILE is under one of DIRECTORIES."
   (let ((file (uiop:ensure-absolute-pathname file)))
     (some (lambda (dir)
             (uiop:subpathp file (uiop:ensure-directory-pathname dir)))
-          *own-directories*)))
+          directories)))
 
 (defun settled-p (o c)
-  "Whether O on C is settled for this image: *OWN-DIRECTORIES* is known, C
-   is a file of an installed system (outside them) and this image has loaded
-   it. Its sources do not change, and what other images do to its fasl or to
-   its system's dependency record is not this image's business: compiling it
-   again would redefine a loaded package (cl+ssl's exports, #531)."
-  (and (consp *own-directories*)
+  "Whether O on C is settled for this image: C is a file of an installed
+   system (under *INSTALLED-DIRECTORIES*, outside *OWN-DIRECTORIES*) and this
+   image has loaded it. Its sources do not change, and what other images do
+   to its fasl or to its system's dependency record is not this image's
+   business: compiling it again would redefine a loaded package (cl+ssl's
+   exports, #531). Any other file is ASDF's: a suite may write a system in a
+   temporary directory, load it, edit it and load it again (#603)."
+  (and (consp *installed-directories*)
        (typep o '(or asdf:compile-op asdf:load-op))
        (let ((source (asdf:component-pathname c)))
-         (and source (not (own-file-p source))))
+         (and source
+              (file-under-p source *installed-directories*)
+              (not (file-under-p source *own-directories*))))
        (asdf/action:component-operation-time (asdf:make-operation 'asdf:load-op) c)
        t))
 

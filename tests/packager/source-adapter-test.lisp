@@ -93,3 +93,42 @@
                             (built-manifest-descriptor manifest))))
                  (ok (string= (gethash +ann-version+ ann) "0.1.7")))))
         (uiop:delete-directory-tree source-dir :validate t :if-does-not-exist :ignore)))))
+
+(deftest issue-581-a-clone-with-read-only-files-is-deleted
+  "cl-repository#581: git's read-only objects stopped the cleanup on Windows,
+   and the error ended a command whose work was done."
+  (let* ((root (make-temp-source-dir))
+         (object (merge-pathnames "source/.git/objects/15/09b2fc" root)))
+    (ensure-directories-exist object)
+    (with-open-file (out object :direction :output) (write-string "x" out))
+    (uiop:run-program (if (uiop:os-windows-p)
+                          (list "attrib" "+R" (uiop:native-namestring object))
+                          (list "chmod" "444" (uiop:native-namestring object))))
+    (cl-repository-packager/source-adapter::remove-source-root root)
+    (ok (not (uiop:directory-exists-p root)) "the tree is gone")
+    (ok (null (cl-repository-packager/source-adapter::remove-source-root root))
+        "nothing to delete")))
+
+(deftest issue-581-a-failed-cleanup-is-a-warning
+  (if (uiop:os-windows-p)
+      (skip "needs POSIX directory modes")
+      (let* ((root (make-temp-source-dir))
+             (locked (merge-pathnames "source/locked/" root))
+             (warned nil))
+        (flet ((mode (mode)
+                 (uiop:run-program (list "chmod" mode (uiop:native-namestring locked)))))
+          (ensure-directories-exist locked)
+          (with-open-file (out (merge-pathnames "file" locked) :direction :output)
+            (write-string "x" out))
+          (mode "555")
+          (unwind-protect
+               (if (zerop (parse-integer (uiop:run-program '("id" "-u") :output '(:string :stripped t))))
+                   (skip "root deletes from a read-only directory")
+                   (progn
+                     (handler-bind ((warning (lambda (w)
+                                               (setf warned (princ-to-string w))
+                                               (muffle-warning w))))
+                       (cl-repository-packager/source-adapter::remove-source-root root))
+                     (ok (search "could not delete the temporary clone" warned) warned)))
+            (mode "755")
+            (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))))

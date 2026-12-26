@@ -11,7 +11,7 @@
                 #:*install-recorder*)
   (:import-from :cl-repository-client/asd-rewrite #:asd-defsystem-depends-on)
   (:import-from :cl-oci-client/conditions #:registry-error #:not-found-error #:auth-error
-                #:credentials-rejected #:registry-transport-error #:condition-named-p)
+                #:credentials-rejected #:registry-transport-error)
   (:import-from :cl-oci-client/pin #:with-loaded-systems-pinned #:pinned-system-p #:unpin-system)
   (:import-from :cl-repository-client/dep-satisfy #:system-satisfied-p #:asdf-dep-spec #:note-minimum)
   (:import-from :cl-repository-client/version-utils #:version< #:select-preferred-version)
@@ -41,7 +41,8 @@
                 #:abcl-jna-form)
   (:import-from :cl-repository-client/installer #:systems-root #:*requested-overlay*
                 #:system-install-path #:extract-layer)
-  (:import-from :cl-repository-client/own-overlay #:supply-own-overlay #:+own-overlay-marker+)
+  (:import-from :cl-repository-client/own-overlay #:supply-own-overlay #:drop-outdated-overlay
+                #:+own-overlay-marker+)
   (:import-from :cl-repository-client/registry-auth #:absent-package-error-p)
   (:import-from :cl-repository-client/qlot-integration
                 #:read-qlfile #:read-qlfile-lock #:locked-qlfile-entries
@@ -88,6 +89,7 @@
            #:fresh-image-setup-forms
            #:with-portable-print-syntax
            #:*test-in-subprocess*
+           #:*test-image-hidden-variables*
            #:tests-failed
            #:test-image-exited-early
            #:cmd-run
@@ -383,6 +385,11 @@
 (defun project-with (system-name)
   (mapcar (lambda (name) (string-downcase (string name)))
           (uiop:ensure-list (getf (ci-plist system-name) :with))))
+
+(defun project-sources (system-name)
+  "The :ci :sources of SYSTEM-NAME, ((name source) ...) with downcased names."
+  (loop for (name source) in (getf (ci-plist system-name) :sources)
+        collect (list (string-downcase (string name)) source)))
 
 (defun project-load-before-test (system-name)
   (mapcar (lambda (name) (string-downcase (string name)))
@@ -861,10 +868,11 @@ install tree, since the project's .asd is read in this image."
         (t (discover-project-system dir) nil)))
 
 (defun supply-own-overlays (dir system)
-  "SUPPLY-OWN-OVERLAY for each primary system a sync of DIR walks (#506).
-   An unreachable registry is no reason to stop: the run goes on without
-   the natives, as with none published. True when a file was written."
-  (let ((any nil))
+  "DROP-OUTDATED-OVERLAY, then SUPPLY-OWN-OVERLAY for each primary system a
+   sync of DIR walks (#506). An unreachable registry is no reason to stop: the
+   run goes on without the natives, as with none published. True when a file
+   was written or deleted."
+  (let ((any (and (drop-outdated-overlay dir) t)))
     (dolist (name (remove-duplicates
                    (mapcar #'asdf:primary-system-name (sync-system-names dir system))
                    :test #'string-equal)
@@ -1156,8 +1164,9 @@ install tree, since the project's .asd is read in this image."
             (asdf:clear-system name))))
       (ensure-defsystem-depends-on dir))
     (dolist (name names)
-      (apply #'ensure-system-dependencies name :newest t :keep entries
-             (sync-walk-options name dir system)))
+      (let ((options (sync-walk-options name dir system)))
+        (apply #'ensure-system-dependencies name :newest t :keep entries
+                                                 :sources (project-sources name) options)))
     ;; installed packages, not checkouts: no test systems, no :ci extras
     (dolist (name entries)
       (when (asdf:find-system name nil)
@@ -1379,7 +1388,10 @@ install tree, since the project's .asd is read in this image."
    project: CMD-LOCK, a lock of every installed system."
   (let ((dir (uiop:ensure-directory-pathname directory)))
     (if (project-directory-p dir)
-        (progn
+        ;; One pin for both steps: writing the lock walks the closure again, and
+        ;; an .asd read there loads its :defsystem-depends-on. Unpinned, that
+        ;; replaced the client's own systems by the locked versions (#601).
+        (with-loaded-systems-pinned (:except (list dir) :keep *reload-unsafe-systems* :warn-shadowing nil)
           ;; a resolving sync writes the lock too; its entries give the digests
           (cmd-sync :directory dir)
           (unless *dry-run*
@@ -1433,6 +1445,12 @@ install tree, since the project's .asd is read in this image."
    the OpenSSL it opened) then never meet the code under test.
    CL_REPO_TEST_IN_PROCESS=1 sets it to NIL.")
 
+(defvar *test-image-hidden-variables* '()
+  "Names of environment variables the test image and its children do not see.
+   The sync before the suite does (it may read private packages with
+   GITHUB_TOKEN). The ci action's phase test binds it (#602). No effect on a
+   suite that runs in this image.")
+
 (define-condition tests-failed (error)
   ((system :initarg :system :reader tests-failed-system)
    (exit-code :initarg :exit-code :reader tests-failed-exit-code))
@@ -1462,9 +1480,10 @@ install tree, since the project's .asd is read in this image."
    midway (e.g. CCL's kernel exiting once a thread-0 hand-off removed the
    toplevel), so the rest of the suite never ran."))
 
-(defvar *no-tests-conditions* '(("ROVE" "NO-TESTS-FOUND"))
+(defvar *no-tests-conditions* '(("ROVE" "NO-TESTS-FOUND" "NO-TESTS-FOUND-SYSTEM-NAME"))
   "The conditions that say a test run found no tests, each a list (package
-   name, symbol name). One counts only while the symbol is external in its
+   name, symbol name) with, optionally, the name of the reader that gives the
+   system the run was for. One counts only while the symbol is external in its
    package and names a condition type: Rove exports ROVE:NO-TESTS-FOUND (a
    warning) from 0.15.1. `cl-repo test` fails a run whose test-op signalled
    one (NO-TESTS-RAN, #512).")
@@ -1473,18 +1492,43 @@ install tree, since the project's .asd is read in this image."
   ()
   (:report (lambda (c s)
              (format s "cl-repo: testing ~a failed: the test-op ran no tests ~
-                        (it signalled~{ ~a:~a~^ or~})"
+                        (it signalled~{ ~a~^ or~})"
                      (tests-failed-system c)
-                     (apply #'append *no-tests-conditions*))))
+                     (loop for (package name) in *no-tests-conditions*
+                           collect (format nil "~a:~a" package name)))))
   (:documentation "The test-op returned, but the test framework signalled that it
    found no tests (*NO-TESTS-CONDITIONS*): a green run that tested nothing
    (#512: every ABCL leg ran 0 tests once Rove could not map the loaded fasls
    to their sources). CONTINUE accepts the run."))
 
-(defun no-tests-condition-p (condition)
-  "True when CONDITION is one of *NO-TESTS-CONDITIONS*."
-  (loop for (package-name name) in *no-tests-conditions*
-        thereis (condition-named-p condition package-name name)))
+(defparameter *no-tests-predicate*
+  "(lambda (c entries tested directories)
+     (flet ((own-p (named)
+              (let* ((system (and named (asdf:registered-system (string-downcase (string named)))))
+                     (place (and system (asdf:system-source-directory system)))
+                     (homes (remove nil (cons (asdf:system-source-directory tested) directories))))
+                (or (null system)
+                    (null homes)
+                    (and place
+                         (some (lambda (home)
+                                 (uiop:subpathp place (uiop:ensure-directory-pathname home)))
+                               homes))))))
+       (loop for (p n r) in entries
+             thereis (let ((package (find-package p)))
+                       (multiple-value-bind (type status) (and package (find-symbol n package))
+                         (and (eq status :external)
+                              (find-class type nil)
+                              (typep c type)
+                              (let ((reader (and r (find-symbol r package))))
+                                (or (null reader)
+                                    (not (fboundp reader))
+                                    (own-p (funcall reader c))))))))))"
+  "The text of the function that says whether the condition C reports an empty
+   run of the system TESTED: C is one of ENTRIES (*NO-TESTS-CONDITIONS*), and
+   the system it names, when it names one ASDF knows, lies beside TESTED or
+   under one of DIRECTORIES. A framework's own suite runs empty fixture
+   systems from a temporary directory or from no file at all (Rove, #603).
+   Text, since the test image has no client: plain CL, ASDF and UIOP.")
 
 (defun signal-no-tests-ran (name)
   "Signal NO-TESTS-RAN for the system NAME, with a CONTINUE restart."
@@ -1493,14 +1537,18 @@ install tree, since the project's .asd is read in this image."
       :report "Accept the run although it ran no tests."
       nil)))
 
-(defun call-failing-on-no-tests (name thunk)
-  "THUNK's values (the test-op of NAME, in this image). A warning of
-   *NO-TESTS-CONDITIONS* signalled meanwhile is left to its other handlers,
-   and once THUNK has returned NO-TESTS-RAN is signalled."
-  (let ((empty nil))
+(defun call-failing-on-no-tests (name thunk &optional directories)
+  "THUNK's values (the test-op of NAME, a system of the project in
+   DIRECTORIES, in this image). A warning that says NAME ran no tests
+   (*NO-TESTS-PREDICATE*) is left to its other handlers, and once THUNK has
+   returned NO-TESTS-RAN is signalled."
+  (let ((empty nil)
+        (no-tests-p (coerce (let ((*package* (find-package :cl-user)))
+                              (read-from-string *no-tests-predicate*))
+                            'function)))
     (multiple-value-prog1
         (handler-bind ((warning (lambda (c)
-                                  (when (no-tests-condition-p c)
+                                  (when (funcall no-tests-p c *no-tests-conditions* name directories)
                                     (setf empty t)))))
           (funcall thunk))
       (when empty
@@ -1510,28 +1558,24 @@ install tree, since the project's .asd is read in this image."
   "What follows the token in the completion marker of a test image whose
    test-op ran no tests.")
 
-(defun no-tests-guard-form (test designators finish)
-  "The text of a form that runs the form TEST (a string) and then FINISH, a
-   function of the name of a variable that is true when a warning of
-   DESIGNATORS (see *NO-TESTS-CONDITIONS*) was signalled meanwhile; it
-   returns the text of the forms to run then. Plain CL: the test image has
-   no client."
+(defun no-tests-guard-form (test name directories finish)
+  "The text of a form that runs the form TEST (a string: the test-op of NAME, a
+   system of the project in DIRECTORIES) and then FINISH, a function of the
+   name of a variable that is true when a warning said meanwhile that NAME ran
+   no tests (*NO-TESTS-PREDICATE*); it returns the text of the forms to run
+   then."
   (format nil "(let ((cl-user::%cl-repo-no-tests nil)) ~
                  (handler-bind ((warning (lambda (c) ~
-                                  (loop for (p n) in '~S ~
-                                        do (let ((package (find-package p))) ~
-                                             (multiple-value-bind (type status) ~
-                                                 (and package (find-symbol n package)) ~
-                                               (when (and (eq status :external) ~
-                                                          (find-class type nil) ~
-                                                          (typep c type)) ~
-                                                 (setf cl-user::%cl-repo-no-tests t)))))))) ~
+                                  (when (funcall ~a c '~S ~S '~S) ~
+                                    (setf cl-user::%cl-repo-no-tests t))))) ~
                    ~a) ~
                  (when cl-user::%cl-repo-no-tests ~
                    (format *error-output* \"~~&; cl-repo: the test-op ran no tests~~%\") ~
                    (finish-output *error-output*)) ~
                  ~a)"
-          designators test (funcall finish "cl-user::%cl-repo-no-tests")))
+          ;; one line: ros reads the text of -e as one
+          (substitute #\Space #\Newline *no-tests-predicate*) *no-tests-conditions* name (namestrings directories)
+          test (funcall finish "cl-user::%cl-repo-no-tests")))
 
 (defun collapse-path-separators (namestring separator)
   "NAMESTRING with each run of SEPARATOR cut to one. A leading run keeps two
@@ -1778,7 +1822,7 @@ install tree, since the project's .asd is read in this image."
                                     (coverage-test-form name coverage)
                                     (format nil "(asdf:test-system ~S)" name))))
                       (no-tests-guard-form
-                       test *no-tests-conditions*
+                       test name own-directories
                        (lambda (variable)
                          (if marker
                              (completion-marker-form marker token variable)
@@ -1837,6 +1881,18 @@ install tree, since the project's .asd is read in this image."
     (setf (process-protocol:environment-variable "CL_REPO_IMAGE_SETUP") value)
     (unwind-protect (funcall thunk)
       (setf (process-protocol:environment-variable "CL_REPO_IMAGE_SETUP") old))))
+
+(defun call-without-variables (names thunk)
+  "Call THUNK with the environment variables NAMES unset, and put them back."
+  (let ((values (mapcar #'process-protocol:environment-variable names)))
+    (unwind-protect
+         (progn
+           (dolist (name names)
+             (setf (process-protocol:environment-variable name) nil))
+           (funcall thunk))
+      (loop for name in names
+            for value in values
+            do (setf (process-protocol:environment-variable name) value)))))
 
 (defun coverage-exclude-directories (directory)
   "The registry trees other than the checkout DIRECTORY: their systems are
@@ -1907,21 +1963,23 @@ install tree, since the project's .asd is read in this image."
                                  ;; The forms TEST-IMAGE-FORMS puts first, in the same context (#527).
                                  (fresh-image-setup-forms own-directories)
                                  (lambda ()
-                                   (uiop:run-program
-                                    (append command
-                                            (loop for form in (multiple-value-bind (first last)
-                                                                  (test-image-guard-forms)
-                                                                (append first
-                                                                        (unless *quiet* (list *test-image-announce-form*))
-                                                                        (test-image-forms name extras pre-test-file
-                                                                                          own-directories
-                                                                                          marker token coverage)
-                                                                        last))
-                                                  append (list "--eval" form)))
-                                    :ignore-error-status t
-                                    :output :interactive
-                                    :error-output :interactive
-                                    :input :interactive)))))
+                                   (call-without-variables *test-image-hidden-variables*
+                                                           (lambda ()
+                                                             (uiop:run-program
+                                                              (append command
+                                                                      (loop for form in (multiple-value-bind (first last)
+                                                                                            (test-image-guard-forms)
+                                                                                          (append first
+                                                                                                  (unless *quiet* (list *test-image-announce-form*))
+                                                                                                  (test-image-forms name extras pre-test-file
+                                                                                                                    own-directories
+                                                                                                                    marker token coverage)
+                                                                                                  last))
+                                                                            append (list "--eval" form)))
+                                                              :ignore-error-status t
+                                                              :output :interactive
+                                                              :error-output :interactive
+                                                              :input :interactive)))))))
              (records (and coverage (report-coverage coverage))))
         (unless (zerop code)
           (error 'tests-failed :system name :exit-code code))
@@ -2082,7 +2140,7 @@ install tree, since the project's .asd is read in this image."
                (let ((quiet (quiet-deps-form checkout)))
                  (when quiet (eval quiet)))
                (asdf:load-system name)
-               (call-failing-on-no-tests name (lambda () (asdf:test-system name))))))))))
+               (call-failing-on-no-tests name (lambda () (asdf:test-system name)) checkout))))))))
 
 (defparameter *sbcl-script-runtime-options*
   '("--noinform" "--disable-ldb" "--lose-on-corruption" "--end-runtime-options")

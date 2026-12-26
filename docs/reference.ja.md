@@ -201,7 +201,7 @@ cl-repo prune
 cl-repo completion bash
 ```
 
-`cl-repo --help` で全コマンドとオプションを表示する。上にないもの: `load <names…>`（必要ならインストールしてロード）、`update`（インストール済みの全システム）、`list`（`--remote` で registry に問い合わせ）、`search <query>`、`lock`（プロジェクト内では sync してから依存関係の閉包で `cl-repo.lock` を書く。プロジェクト外ではインストール済みの全システムの lock）、`restore`（最新かどうかに関係なく `cl-repo.lock` の全エントリを入れる）、`verify [name]`（インストール済みのシステムをファイルマニフェストと照合）、`config init` と `config show`（`cl-repo.conf`）。`--registry <url>` と `--namespace <ns>` で別の registry を選ぶ（既定は `https://ghcr.io` / `egao1980/cl-systems`）。`cl-repo --help` には `--quiet`、`--dry-run`、`load` のソースポリシー用オプション（`--with`、`--deny`、`--source` など）もある。
+`cl-repo --help` で全コマンドとオプションを表示する。上にないもの: `load <names…>`（必要ならインストールしてロード）、`update`（インストール済みの全システム）、`list`（`--remote` で registry に問い合わせ）、`search <query>`、`lock`（プロジェクト内では sync してから依存関係の閉包で `cl-repo.lock` を書く。プロジェクト外ではインストール済みの全システムの lock）、`restore`（最新かどうかに関係なく `cl-repo.lock` の全エントリを入れる）、`verify [name]`（インストール済みのシステムをファイルマニフェストと照合）、`config init` と `config show`（`cl-repo.conf`）。`--registry <url>` と `--namespace <ns>` で別の registry を選ぶ（既定は `https://ghcr.io` / `egao1980/cl-systems`）。`cl-repo --help` には `--quiet`、`--dry-run`、`load` のソースポリシー用オプション（`--with`、`--deny`、`--source` など）もある。システムをロードできないとき `load` は 0 以外で終了する。ソース `ql` には Quicklisp をロード済みの Lisp が必要で、コマンドラインにはないためエラーでそう伝える。
 
 `sync`、`test`、`grovel` はシステムを位置引数か `--system NAME` で受け取る。`.asd` が複数あるディレクトリで `cl-repo test cl-oci-client` を実行すると、そのシステムだけを sync してテストする。
 
@@ -284,7 +284,7 @@ cl-repo が起動するイメージ（クライアント、テストイメージ
 
 `cl-repo sync`（したがって `test` と `run` も）はプロジェクトの依存閉包を `cl-repo.lock` に記録する。各パッケージのバージョン、index digest、レジストリで、プロジェクトのレジストリがその後ロードするバージョンそのもの。lock が最新である間（プロジェクト直下の `.asd`、`qlfile`、`qlfile.lock`、`cl-repo.conf` の内容が lock を書いたときと同じで、依存の走査が届くものをすべて lock している）、sync は lock からインストールする。解決もタグ一覧の取得もせず、ローカルにないバージョンだけを digest を確かめてから取得する。そうでなければ解決して lock を書き直す。`--locked` は lock が最新でないとき解決せずに失敗する。`--no-lock` は lock を読まず書かずに解決する。`cl-repo restore` は lock の全エントリを入れ直す。
 
-テスト対象システム自身のネイティブ (#506): トップレベルの `<system>.asd` が `:native-library`、`grovel-file`、`cffi-grovel` のいずれかに触れていると、sync、test、run、bundle（既定で有効、`--no-own-overlay` で無効）は、ソースポリシーが許すレジストリから対象プラットフォーム向けの公開済み `<system>:<.asd の :version>` そのものをインストールし、その `native/` と `grovel-cache/` のファイルを checkout にコピーする。このインストールは `cl-repo.lock` に入らない。checkout にある既存ファイルは上書きしない。書いたものは `.cl-repo-own-overlay.sexp` に `(:from "<インストール先>" :files (...))` として記録する。そのバージョンが公開されていなければ警告 `own-overlay-unavailable` を出して続行する。到達できないレジストリは報告して飛ばす。`cl-repo grovel` はコピーしない。
+テスト対象システム自身のネイティブ (#506): トップレベルの `<system>.asd` が `:native-library`、`grovel-file`、`cffi-grovel`、ロール `"native-library"` のオーバーレイレイヤーのいずれかに触れていると、sync、test、run、bundle（既定で有効、`--no-own-overlay` で無効）は、ソースポリシーが許すレジストリから対象プラットフォーム向けの公開済み `<system>:<.asd の :version>` そのものをインストールし、その `native/` と `grovel-cache/` のファイルを checkout にコピーする。このインストールは `cl-repo.lock` に入らない。checkout にある既存ファイルは上書きしない。書いたものは `.cl-repo-own-overlay.sexp` に `(:from "<インストール先>" :files (...))` として記録する。checkout 自身がビルドしたものが優先される (#595)。`lib/<os>-<arch>/` にファイルがあれば `native/` はコピーせず、`grovel.lisp` が公開版と異なれば `grovel-cache/grovel.cffi.lisp` はコピーしない。以前に書いたコピーは、公開ファイルのままであれば削除する。そのバージョンが公開されていなければ警告 `own-overlay-unavailable` を出して続行する。到達できないレジストリは報告して飛ばす。`cl-repo grovel` はコピーしない。
 
 ファイルの更新日時は使わない（新しい checkout ではすべてのファイルの日時が変わる）。lock はこれらの各ファイルの sha256（CRLF は LF として読む）をエントリの後の 2 番目のフォーム `(:inputs (("name" "sha256:…") …))` に記録する。古いクライアントは最初のフォームだけを読むので、この lock も読める。この記録のない lock（古いクライアントが書いたもの）は他の検査が通れば最新とみなし、そこからインストールする sync がエントリを変えずに記録を加える。`--locked` はファイルを変えない。
 
@@ -324,7 +324,7 @@ cl-repo が起動するイメージ（クライアント、テストイメージ
 
 テストイメージが成功とみなされるのは、終了コード 0 で終わり、`asdf:test-system` が戻った後に完了マーカーを書いた場合だけである。テストの途中で終了コード 0 で終わったイメージは「the test image exited before the test-op finished」（コンディション `test-image-exited-early`）で失敗する。テストが `cl-repo` 自身のプロセスで動くとき（`CL_REPO_TEST_IN_PROCESS=1`、CCL、ECL、ABCL）も `cl-repo` コマンドが同じことを確かめる。`test` を含むコマンドラインでは空のマーカーファイルを作り、`CL_REPO_TEST_MARKER` でその名前を渡してクライアントを子プロセスとして起動する。一番外側の `cl-repo test` がそこに `started` を書き、テストが戻ったら `done` を書く。`started` のまま終了コード 0 で終わると失敗になる。`ci` アクションの test フェーズも同じことを確かめる。
 
-test-op のないシステムは終了コード 0 で終わる。テストを 1 つも実行しなかった test-op は失敗になる (#512)。test-op の実行中にテストフレームワークが「テストなし」の警告を通知すると、test-op が戻っても `cl-repo test` と `ci` アクションは "the test-op ran no tests" で失敗する (コンディション `no-tests-ran`、リスタート `continue`)。この警告は Rove 0.15.1 からエクスポートされる `rove:no-tests-found` で、それより古い Rove では検出されない。対象のコンディションは `*no-tests-conditions*` に並ぶ。
+test-op のないシステムは終了コード 0 で終わる。テストを 1 つも実行しなかった test-op は失敗になる (#512)。test-op の実行中にテストフレームワークが「テストなし」の警告を通知すると、test-op が戻っても `cl-repo test` と `ci` アクションは "the test-op ran no tests" で失敗する (コンディション `no-tests-ran`、リスタート `continue`)。この警告は Rove 0.15.1 からエクスポートされる `rove:no-tests-found` で、それより古い Rove では検出されない。対象のコンディションは `*no-tests-conditions*` に並ぶ。プロジェクト外のシステム (テストスイートが一時ディレクトリに書く、またはファイルなしで定義するフィクスチャ) を指す警告は数えない (#603)。
 
 ### カバレッジ
 
@@ -464,7 +464,7 @@ cl-repo publish --overlay
 
 ## 古いバージョンの削除
 
-`cl-repo install` と `sync` はストアからバージョンを削除しません。`cl-repo prune` はもう使われていないバージョンとその容量を表示し、`cl-repo prune --delete` で削除します。
+`cl-repo install` と `sync` はストアからバージョンを削除しません。`cl-repo prune` はもう使われていないバージョンとその容量を表示し、`cl-repo prune --delete` で削除します。own overlay が `own-overlay/systems/` にインストールした公開済みのコピーも対象で、システムごとに最新のものを残します。
 
 `prune` はソースディレクトリが消えたコンパイル済みファイルも一覧にし、cl-repo と通常の ASDF のキャッシュを容量とともに別々に表示します。`--delete` はこれらのファイルと空になったディレクトリを削除します。最上位のディレクトリがない場合や `/Volumes`、`/mnt`、`/media` のボリュームが見つからない場合はスキップします。`--dry-run` を指定すると削除しません。
 

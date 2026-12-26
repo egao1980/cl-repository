@@ -163,6 +163,8 @@ jobs:
 
 In your own steps, set `CL_REPO_REGISTRY_TOKEN` in `env:`. The order of credential sources is in [reference.md](reference.md#private-packages).
 
+The suite itself does not get the tokens: `cl-repo test` reads them for its sync and starts the test image without `GITHUB_TOKEN` and `CL_REPO_REGISTRY_TOKEN` (#602). Tests that pull private packages need `test-token: "true"` (`test-system.yml`, `test-system-impl.yml`, the `ci` action).
+
 ## macOS: self-hosted first
 
 macOS legs of egao1980 repositories run on a self-hosted Mac first and on

@@ -8,6 +8,7 @@
                 #:prune-plan-links #:prune-plan-fasls #:prune-plan-kept
                 #:pruned-version-system #:pruned-version-version #:pruned-version-bytes
                 #:prune-plan-replaced
+                #:prune-plan-own-overlays
                 #:apply-prune-plan #:cmd-prune #:*fasl-root*))
 (in-package :cl-repository-client/tests/prune-test)
 
@@ -195,6 +196,30 @@
         (ok (not (uiop:directory-exists-p abandoned)))
         (ok (uiop:directory-exists-p fresh) "an install may still be writing it")
         (ok (uiop:directory-exists-p (merge-pathnames "cffi/0.24.1/" root)))))))
+
+(deftest issue-598-superseded-own-overlay-trees-go
+  "cl-repository#598: own-overlay/systems/ kept every version for ever."
+  (with-store (root)
+    (let* ((own (merge-pathnames "own-overlay/systems/"
+                                 (uiop:pathname-parent-directory-pathname root)))
+           (newest (%install own "cl-stack-ssl" "3.5.10"))
+           (old (%install own "cl-stack-ssl" "3.5.9"))
+           (only (%install own "rfw" "0.1.0")))
+      (%install root "cffi" "0.24.1")
+      (let ((plan (prune-plan :locked nil :client nil)))
+        (ok (null (prune-plan-versions plan)))
+        (ok (equal '(("cl-stack-ssl" "3.5.9"))
+                   (mapcar (lambda (v) (list (pruned-version-system v) (pruned-version-version v)))
+                           (prune-plan-own-overlays plan)))))
+      (let ((text (with-output-to-string (s) (cmd-prune :directory root :stream s))))
+        (ok (search "own-overlay tree cl-stack-ssl 3.5.9" text) text)
+        (ok (search "Would remove 1 own-overlay tree (" text) text)
+        (ok (search "prune --delete" text) text)
+        (ok (uiop:directory-exists-p old) "a report deletes nothing"))
+      (cmd-prune :directory root :delete t :stream (make-broadcast-stream))
+      (ok (not (uiop:directory-exists-p old)))
+      (ok (uiop:directory-exists-p newest))
+      (ok (uiop:directory-exists-p only)))))
 
 (deftest orphan-fasl-cleanup
   (with-store (root)

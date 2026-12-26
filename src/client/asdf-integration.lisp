@@ -109,22 +109,27 @@
    roswell/fasl-lock.lisp into the image: its compiles and loads of the shared
    fasl root then hold a lock per fasl, so parallel cl-repo images do not
    delete each other's fasls mid-load (#162). With OWN-DIRECTORIES (the
-   project's), every other file the image has loaded is settled: what other
-   images do to its fasl or dependency record no longer compiles it again
-   (#531). NIL when this client has no such file."
-  (let ((file (fasl-lock-source)))
-    (when file
-      `(progn
-         (unless (find-package "CL-REPO-FASL-LOCK")
-           (load ,(namestring file) :verbose nil :print nil))
-         ,@(when own-directories
-             `((setf (symbol-value (find-symbol "*OWN-DIRECTORIES*" "CL-REPO-FASL-LOCK"))
-                     ',(mapcar (lambda (dir)
-                                 ;; absolute and resolved, as ASDF names the files it loads
-                                 (let ((dir (uiop:ensure-directory-pathname
-                                             (merge-pathnames dir (uiop:getcwd)))))
-                                   (namestring (or (probe-file dir) dir))))
-                               own-directories))))))))
+   project's), a file of an installed system (the store, the client's tree)
+   the image has loaded is settled: what other images do to its fasl or
+   dependency record no longer compiles it again (#531). NIL when this client
+   has no such file."
+  (flet ((resolved (directories)
+           ;; absolute and resolved, as ASDF names the files it loads
+           (mapcar (lambda (dir)
+                     (let ((dir (uiop:ensure-directory-pathname
+                                 (merge-pathnames dir (uiop:getcwd)))))
+                       (namestring (or (probe-file dir) dir))))
+                   directories)))
+    (let ((file (fasl-lock-source)))
+      (when file
+        `(progn
+           (unless (find-package "CL-REPO-FASL-LOCK")
+             (load ,(namestring file) :verbose nil :print nil))
+           ,@(when own-directories
+               `((setf (symbol-value (find-symbol "*OWN-DIRECTORIES*" "CL-REPO-FASL-LOCK"))
+                       ',(resolved own-directories)
+                       (symbol-value (find-symbol "*INSTALLED-DIRECTORIES*" "CL-REPO-FASL-LOCK"))
+                       ',(resolved (remove nil (list (systems-root) (default-client-tree))))))))))))
 
 (defun abcl-jna-source ()
   "roswell/abcl-jna.lisp of the cl-repository-client this image runs, or NIL."

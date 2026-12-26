@@ -75,6 +75,8 @@
            #:unsatisfied-dependencies
            #:unsatisfied-dependencies-systems
            #:unsatisfied-dependencies-reasons
+           #:quicklisp-unavailable
+           #:quicklisp-unavailable-systems
            #:load-system))
 (in-package :cl-repository-client/quickload)
 
@@ -353,6 +355,28 @@
   "T if Quicklisp is loaded in the image."
   (not (null (find-package :ql))))
 
+(define-condition quicklisp-unavailable (error)
+  ((systems :initarg :systems :reader quicklisp-unavailable-systems))
+  (:documentation
+   "The source policy takes SYSTEMS from Quicklisp only (:ql), and this image
+    has no Quicklisp. cl-repo does not load it: its libraries would mix with
+    the client's own (#600).")
+  (:report (lambda (c s)
+             (format s "cl-repo: ~{~a~^, ~}: the source is :ql, and Quicklisp is not available in ~
+                        this Lisp. Use the source :oci or :any, or call ql:quickload in a ~
+                        Lisp that has Quicklisp (cl-repo ros -Q run)"
+                     (quicklisp-unavailable-systems c)))))
+
+(defun check-quicklisp-sources (names)
+  "Signal QUICKLISP-UNAVAILABLE when some of NAMES come from Quicklisp only
+   and this image has none."
+  (unless (quicklisp-available-p)
+    (let ((ql-only (remove-if-not (lambda (name)
+                                    (and (ql-allowed-p name) (not (oci-allowed-p name))))
+                                  names)))
+      (when ql-only
+        (error 'quicklisp-unavailable :systems (reverse ql-only))))))
+
 (defun try-quicklisp-fallback (missing-deps)
   "Attempt to install MISSING-DEPS via Quicklisp. Returns list of successfully loaded names."
   (when (and missing-deps (quicklisp-available-p))
@@ -413,6 +437,8 @@
            (ensure-snapshot)
            (let ((plan (compute-install-plan system-list :version version :force force
                                                          :with with :minimum minimum)))
+             ;; before anything is installed
+             (check-quicklisp-sources *missing-deps-accumulator*)
              (flet ((entry-request (entry)
                       ;; (values name version minimum force) ENTRY is installed
                       ;; with. MINIMUM is what SYSTEMS were asked for at. The
@@ -1217,9 +1243,7 @@
                                                :default-source default-source
                                                :config-path config-path))
              (msg "~&; cl-repo: loading ~a~%" sys)
-             (handler-case (asdf:load-system sys)
-               (error (e)
-                 (msg "~&; cl-repo: failed to load ~a: ~a~%" sys e))))))
+             (asdf:load-system sys))))
     (if (= (length system-list) 1)
         (first system-list)
         system-list)))

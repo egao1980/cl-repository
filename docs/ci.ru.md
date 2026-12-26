@@ -163,6 +163,8 @@ jobs:
 
 В собственных шагах задайте `CL_REPO_REGISTRY_TOKEN` в `env:`. Порядок источников учётных данных — в [reference.ru.md](reference.ru.md#приватные-пакеты).
 
+Сами тесты токенов не получают: `cl-repo test` читает их для своего sync и запускает тестовый образ без `GITHUB_TOKEN` и `CL_REPO_REGISTRY_TOKEN` (#602). Тестам, которые скачивают приватные пакеты, нужен `test-token: "true"` (`test-system.yml`, `test-system-impl.yml`, action `ci`).
+
 ## macOS: сначала self-hosted
 
 macOS-задачи репозиториев egao1980 сначала идут на self-hosted Mac и на hosted macOS только когда его нет (#253). Небольшая Linux-задача `route` читает heartbeat Mac и отображает `macos-latest` на self-hosted метки (`[self-hosted, macOS, ARM64, cl-fallback]`) или оставляет как есть. Диспетчер на Mac, который запускает по runner'у на задачу, обновляет heartbeat каждые 60 с, пока может достучаться до GitHub; heartbeat старше 10 минут (вход `max-age-minutes`), отсутствующий или нечитаемый отправляет задачи на hosted macOS. Pull request из форка всегда получает hosted macOS. Переменная репозитория `SELF_HOSTED_MACOS=false` — только hosted; `SELF_HOSTED_MACOS=true` включает это для репозитория другого владельца. `test-system.yml` делает это сам. Workflow со своими macOS-задачами используют то же правило через [`.github/actions/macos-runner`](../.github/actions/macos-runner/action.yml):

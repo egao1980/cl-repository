@@ -162,6 +162,8 @@ jobs:
 
 独自のステップでは `env:` に `CL_REPO_REGISTRY_TOKEN` を設定してください。認証情報のソースの順番は [reference.ja.md](reference.ja.md#プライベートパッケージ) にあります。
 
+テスト自体にはトークンを渡さない。`cl-repo test` は sync のためにトークンを読み、テスト用イメージは `GITHUB_TOKEN` と `CL_REPO_REGISTRY_TOKEN` なしで起動する（#602）。プライベートパッケージを pull するテストには `test-token: "true"` が必要（`test-system.yml`、`test-system-impl.yml`、`ci` アクション）。
+
 ## macOS: self-hosted を優先
 
 egao1980 のリポジトリの macOS ジョブはまず self-hosted Mac で実行し、それが使えないときだけ hosted macOS を使います（#253）。小さな Linux ジョブ `route` が Mac の heartbeat を読み、`macos-latest` を self-hosted ラベル（`[self-hosted, macOS, ARM64, cl-fallback]`）に置き換えるか、そのままにします。Mac 上のディスパッチャ（ジョブごとに runner を起動する）は、GitHub に届く間 60 秒ごとに heartbeat を書き直します。10 分より古い heartbeat（入力 `max-age-minutes`）、または heartbeat がない・読めないときは hosted macOS に回します。フォークからの pull request は常に hosted macOS です。リポジトリ変数 `SELF_HOSTED_MACOS=false` なら hosted のみ、`SELF_HOSTED_MACOS=true` なら他のオーナーのリポジトリでも有効になります。`test-system.yml` はこれを自動で行います。独自の macOS ジョブを持つ workflow は [`.github/actions/macos-runner`](../.github/actions/macos-runner/action.yml) で同じ規則を使います:
