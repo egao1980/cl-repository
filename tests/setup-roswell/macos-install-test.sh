@@ -57,7 +57,7 @@ mac_job() (
   export RUNNER_ENVIRONMENT="$1" RUNNER_ARCH="$2" EXTRA_LISP="$3"
   export RUNNER_TEMP="${work}" GITHUB_PATH="${work}/paths"
   : > "${GITHUB_PATH}"
-  PATH="${work}/$4:/usr/bin:/bin"
+  PATH="${5:+$5:}${work}/$4:/usr/bin:/bin"
   brew() {
     case "$1" in
       shellenv) : ;;
@@ -72,7 +72,11 @@ mac_job() (
     chmod +x "$1/bin/ros"
   }
   main >/dev/null
-  tail -1 "${GITHUB_PATH}"
+  if [[ -n "${5:-}" ]]; then
+    grep -v "^brew install" "${GITHUB_PATH}" | paste -sd: -
+  else
+    tail -1 "${GITHUB_PATH}"
+  fi
 )
 check "hosted arm64 CCL selects native-capable ros ahead of the bottle" "${work}/roswell-ccl/bin" \
   "$(mac_job github-hosted ARM64 ccl-bin/1.14 d)"
@@ -83,6 +87,13 @@ check "no implicit sbcl-bin install before system SBCL setup" "no" \
 check "shared Mac keeps its Roswell" /brew/bin "$(mac_job self-hosted ARM64 ccl-bin/1.14 d)"
 check "Intel CCL keeps the bottle" /brew/bin "$(mac_job github-hosted X64 ccl-bin/1.14 d)"
 check "SBCL-only jobs keep the bottle" /brew/bin "$(mac_job github-hosted ARM64 '' d)"
+# #604: setup-uv ran first, and the job's PATH already has brew's bin behind it.
+check "brew's bin already on PATH is not added in front again (#604)" "${HOME}/.roswell/bin" \
+  "$(mac_job self-hosted ARM64 '' d /uv/bin:/brew/bin)"
+check "a path that only starts like brew's bin does not count" "${HOME}/.roswell/bin:/brew/bin" \
+  "$(mac_job self-hosted ARM64 '' d /brew/bin2)"
+check "the private Roswell still goes in front" "${HOME}/.roswell/bin:${work}/roswell-ccl/bin" \
+  "$(mac_job github-hosted ARM64 ccl-bin/1.14 d /brew/bin)"
 
 printf '%d checks, %d failed\n' "${checks}" "${failures}"
 [[ "${failures}" -eq 0 ]]

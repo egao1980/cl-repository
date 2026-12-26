@@ -2,6 +2,7 @@
 # macOS: Homebrew Roswell + SBCL, installed only when missing.
 #
 #   macos-install.sh            install what is missing, put brew on PATH
+#                               unless it is there already
 #
 # Any installed Roswell counts, a HEAD build included: the self-hosted Mac
 # shares the user's Homebrew, which has `brew install --HEAD roswell`, and
@@ -46,9 +47,17 @@ install_ccl_roswell() (
   make install
 )
 
+# on_path DIR: DIR is an entry of PATH.
+on_path() {
+  case ":${PATH}:" in *":$1:"*) return 0 ;; *) return 1 ;; esac
+}
+
 main() {
   local -a missing=()
-  local f native=""
+  local f brew_bin native="" brew_on_path=false
+  # Asked before `brew shellenv`, which puts brew's bin in front.
+  brew_bin="$(brew --prefix)/bin"
+  if on_path "${brew_bin}"; then brew_on_path=true; fi
   eval "$(brew shellenv)"
   if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_ARCH:-}" == ARM64 &&
         "${EXTRA_LISP:-}" == ccl-bin/1.14 ]]; then
@@ -74,7 +83,11 @@ main() {
   if [[ -n "${GITHUB_PATH:-}" ]]; then
     # GITHUB_PATH prepends. The private prefix wins over both caches and brew.
     printf '%s\n' "${HOME}/.roswell/bin" >> "${GITHUB_PATH}"
-    printf '%s\n' "$(brew --prefix)/bin" >> "${GITHUB_PATH}"
+    # A brew bin the job already has stays where it is: a second entry would
+    # hide tools earlier steps installed, e.g. setup-uv's uv (#604).
+    if [[ "${brew_on_path}" == false ]]; then
+      printf '%s\n' "${brew_bin}" >> "${GITHUB_PATH}"
+    fi
     if [[ -n "${native}" ]]; then printf '%s\n' "${native}/bin" >> "${GITHUB_PATH}"; fi
   fi
 }
