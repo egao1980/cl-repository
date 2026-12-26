@@ -89,6 +89,24 @@
                      :output :string
                      :error-output :output)))
 
+(defun remove-source-root (root)
+  "Delete the temporary directory ROOT of a clone. Git writes its objects
+   read-only, and Windows deletes no read-only file through ANSI DELETE-FILE;
+   rd /s /q does (#581). The clone has served its purpose, so a tree that
+   stays is a warning, not an error."
+  (handler-case
+      (when (uiop:directory-exists-p root)
+        (if (uiop:os-windows-p)
+            (uiop:run-program (list "cmd" "/c" "rd" "/s" "/q"
+                                    (string-right-trim "\\/" (uiop:native-namestring root))))
+            (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+        ;; rd exits 0 whether or not it could delete everything
+        (when (uiop:directory-exists-p root)
+          (error "it is still there")))
+    (error (e)
+      (warn "cl-repo: could not delete the temporary clone ~a: ~a"
+            (uiop:native-namestring root) e))))
+
 (defun clone-git-source (repo-url &key ref)
   "Clone REPO-URL to a temporary directory.
 Returns (values source-dir revision cleanup-fn)."
@@ -108,8 +126,7 @@ Returns (values source-dir revision cleanup-fn)."
     (let ((revision (run-git "-C" (namestring source-dir) "rev-parse" "HEAD")))
       (values source-dir revision
               (lambda ()
-                (when (probe-file root)
-                  (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))))
+                (remove-source-root root))))))
 
 (defun resolve-system-name (source-dir explicit-system-name)
   "Resolve system name in SOURCE-DIR."
