@@ -129,24 +129,32 @@ Returns (values source-dir revision cleanup-fn)."
                 (remove-source-root root))))))
 
 (defun resolve-system-name (source-dir explicit-system-name)
-  "Resolve system name in SOURCE-DIR."
-  (let ((systems (discover-provided-systems source-dir)))
-    (cond
-      ((null systems)
-       (error "No .asd systems found in source directory: ~a" source-dir))
-      (explicit-system-name
-       (unless (member explicit-system-name systems :test #'string=)
+  "Resolve system name in SOURCE-DIR. When it is not found and an .asd gave no
+name, signals that ASD-READ-ERROR."
+  (multiple-value-bind (systems problems) (discover-provided-systems source-dir)
+    (let ((missing (or (null systems)
+                       (and explicit-system-name
+                            (not (member explicit-system-name systems :test #'string=))))))
+      (cond
+        ((and missing problems) (error (first problems)))
+        ((null systems)
+         (error "No .asd systems found in source directory: ~a" source-dir))
+        (missing
          (error "Requested system ~a not found. Available systems: ~{~a~^, ~}"
                 explicit-system-name systems))
-       explicit-system-name)
-      ((= (length systems) 1)
-       (first systems))
-      (t
-       (error "Multiple systems found (~{~a~^, ~}). Please pass --system." systems)))))
+        (explicit-system-name)
+        ((= (length systems) 1)
+         (first systems))
+        (t
+         (error "Multiple systems found (~{~a~^, ~}). Please pass --system." systems))))))
 
 (defun discover-project-systems (source-dir)
-  "Return sorted system names discovered in SOURCE-DIR."
-  (sort (copy-list (or (discover-provided-systems source-dir) nil)) #'string<))
+  "Return sorted system names discovered in SOURCE-DIR. Signals the
+ASD-READ-ERROR of an .asd that gave no name when there are none."
+  (multiple-value-bind (systems problems) (discover-provided-systems source-dir)
+    (when (and problems (null systems))
+      (error (first problems)))
+    (sort (copy-list systems) #'string<)))
 
 (defun dep-name (dep)
   "Extract dependency name from DEP (string, cons or (:feature ...))."
