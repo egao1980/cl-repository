@@ -117,16 +117,64 @@
    Writing in place (same inode) rewrote the live code pages and corrupted the
    process. A replaced file must get a new inode; whoever holds the old one
    keeps reading the old bytes."
-  (let* ((dir (%scratch-dir "reextract"))
-         (old (ascii-octets "old library bytes"))
-         (new (ascii-octets "new library bytes!")))
+  (if (uiop:os-windows-p) (skip "an open stream holds the file against any rename there; a loaded DLL is tested below")
+      (let* ((dir (%scratch-dir "reextract"))
+             (old (ascii-octets "old library bytes"))
+             (new (ascii-octets "new library bytes!")))
+        (unwind-protect
+             (progn
+               (extract-layer (gzip-stored (make-tar-bytes "lib.so" old)) dir)
+               (with-open-file (held (merge-pathnames "lib.so" dir) :element-type '(unsigned-byte 8))
+                 (extract-layer (gzip-stored (make-tar-bytes "lib.so" new)) dir)
+                 (ok (equalp (read-all-octets held) old))
+                 (ok (equalp (%file-octets (merge-pathnames "lib.so" dir)) new))))
+          (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
+
+#+(and sbcl windows)
+(deftest issue-528-re-extract-replaces-a-loaded-library
+  "cl-repository#528: this image has the DLL loaded; Windows refuses the rename
+   over it."
+  (let* ((dir (%scratch-dir "loaded"))
+         (path (merge-pathnames "lib.dll" dir))
+         (new (ascii-octets "new library bytes!"))
+         (loaded nil))
     (unwind-protect
          (progn
-           (extract-layer (gzip-stored (make-tar-bytes "lib.so" old)) dir)
-           (with-open-file (held (merge-pathnames "lib.so" dir) :element-type '(unsigned-byte 8))
-             (extract-layer (gzip-stored (make-tar-bytes "lib.so" new)) dir)
-             (ok (equalp (read-all-octets held) old))
-             (ok (equalp (%file-octets (merge-pathnames "lib.so" dir)) new))))
+           (extract-layer (gzip-stored
+                           (make-tar-bytes "lib.dll" (%file-octets #p"C:/Windows/System32/version.dll")))
+                          dir)
+           (setf loaded (sb-alien:load-shared-object path))
+           (extract-layer (gzip-stored (make-tar-bytes "lib.dll" new)) dir)
+           (ok (equalp (%file-octets path) new)))
+      (when loaded (sb-alien:unload-shared-object path))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest issue-528-a-refused-overwrite-moves-the-old-file-aside
+  "cl-repository#528: Windows does not rename over an open file, but lets it be
+   renamed."
+  (let ((dir (%scratch-dir "aside")))
+    (unwind-protect
+         (let ((path (merge-pathnames "lib.so" dir))
+               (temp (merge-pathnames "new.so" dir)))
+           (flet ((put (file text)
+                    (with-open-file (s file :direction :output :if-exists :supersede)
+                      (write-string text s)))
+                  (windows (from to)
+                    (when (probe-file to) (error "Access is denied."))
+                    (rename-file from to)))
+             (put path "old")
+             (put temp "new")
+             (cl-repository-client/atomic-file::replace-file temp path :rename #'windows)
+             (ok (string= "new" (uiop:read-file-string path)))
+             (ok (= 1 (length (uiop:directory-files dir))) "the old file is gone")
+             (testing "nothing is lost when the file cannot be moved either"
+               (put temp "newer")
+               (ok (signals (cl-repository-client/atomic-file::replace-file
+                             temp path
+                             :rename (lambda (from to)
+                                       (declare (ignore from to))
+                                       (error "Access is denied.")))))
+               (ok (string= "new" (uiop:read-file-string path))))))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
 (deftest re-extract-of-identical-content-keeps-the-file

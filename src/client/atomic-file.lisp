@@ -62,6 +62,27 @@
                    (when (< n-a (length buf-a))
                      (return t))))))))))
 
+(defun replace-file (temp path &key (rename #'uiop:rename-file-overwriting-target))
+  "Rename TEMP onto PATH. Windows does not rename over a file a program has open
+   (a library this image loaded), yet lets such a file be renamed: when RENAME
+   signals and PATH is there, PATH goes aside under a temp name first and is
+   deleted if it can be, else by a later REMOVE-STALE-TEMP-FILES (#528). The
+   first error is signalled again when that does not work either, with PATH
+   back in its place."
+  (flet ((rename-to (from to)
+           (funcall rename from (rename-target to from))))
+    (handler-case (rename-to temp path)
+      (error (e)
+        (let ((aside (temp-file-name path)))
+          (unless (and (probe-file path)
+                       (ignore-errors (rename-to path aside) t))
+            (error e))
+          (handler-case (rename-to temp path)
+            (error ()
+              (ignore-errors (rename-to aside path))
+              (error e)))
+          (ignore-errors (delete-file aside)))))))
+
 (defun call-with-atomic-output-file (path thunk &key (element-type 'character) keep-identical)
   "Call THUNK with an output stream to a temp file, then rename onto PATH.
    Prevents concurrent writers from corrupting PATH and readers from seeing
@@ -79,7 +100,7 @@
                                    :element-type element-type)
              (funcall thunk s))
            (unless (and keep-identical (same-file-octets-p temp path))
-             (uiop:rename-file-overwriting-target temp (rename-target path temp))
+             (replace-file temp path)
              (setf done t)))
       (unless done
         (ignore-errors (delete-file temp))))))

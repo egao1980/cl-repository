@@ -147,6 +147,43 @@
                                             ((equal n "libsnappy.so") '("libextra.so"))))))))))
 
 #+sbcl
+(deftest issue-580-licences-travel-with-the-copied-libraries
+  (let ((bundle-licences (bundle-fn "BUNDLE-LICENCES"))
+        (copied (find-symbol "*COPIED*" "CL-REPO-BUNDLE")))
+    (with-asdf-state ()
+      (with-project (dir *asd*)
+        (let ((dir (truename dir))
+              (out (merge-pathnames "out/licenses/" dir)))
+          (flet ((put (name)
+                   (let ((file (merge-pathnames name dir)))
+                     (ensure-directories-exist file)
+                     (with-open-file (s file :direction :output :if-exists :supersede)
+                       (write-string name s))
+                     (uiop:native-namestring file))))
+            (dolist (name '("NOTICE" "LICENSE.txt" "LICENSES/deep/FREETYPE" "notes.txt"
+                            "brew/Cellar/zed/1.0/COPYING"))
+              (put name))
+            (let ((native (put "native/libdemo.dylib"))
+                  (keg (put "brew/Cellar/zed/1.0/lib/libzed.dylib"))
+                  (bare (put "brew/Cellar/bare/2/lib/libbare.dylib")))
+              (testing "a Homebrew keg, and a library without a licence file"
+                (progv (list copied) (list (list (cons bare "libbare.dylib") (cons keg "libzed.dylib")))
+                  (multiple-value-bind (owners without) (funcall bundle-licences out)
+                    (ok (equal '("zed") owners))
+                    (ok (equal '("libbare.dylib") without))
+                    (ok (probe-file (merge-pathnames "zed/COPYING" out))))))
+              (testing "the system the library belongs to"
+                (asdf:load-asd (merge-pathnames "bundle-demo.asd" dir))
+                (progv (list copied) (list (list (cons native "libdemo.dylib")))
+                  (multiple-value-bind (owners without) (funcall bundle-licences out)
+                    (ok (equal '("bundle-demo") owners))
+                    (ok (null without))))
+                (ok (probe-file (merge-pathnames "bundle-demo/NOTICE" out)))
+                (ok (probe-file (merge-pathnames "bundle-demo/LICENSE.txt" out)))
+                (ok (probe-file (merge-pathnames "bundle-demo/LICENSES/deep/FREETYPE" out)))
+                (ng (probe-file (merge-pathnames "bundle-demo/notes.txt" out)))))))))))
+
+#+sbcl
 (deftest bundle-error-exits-1
   (with-project (dir (uiop:frob-substrings *asd* '("bundle-demo:main") "bundle-demo::main-or-boom"))
     ;; main signals when its only argument is "boom".

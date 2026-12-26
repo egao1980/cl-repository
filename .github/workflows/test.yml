@@ -1211,6 +1211,48 @@ jobs:
   # images through `ros -L <lisp>`: a lock that holds off a load, and two
   # images force-compiling one system into one directory. Run by this
   # checkout's client. Hosted runners only: the Lisps are installed here.
+  # The client suite on Windows (#528): paths with a drive letter, open files,
+  # parallel images.
+  client-suite-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup-roswell
+
+      - name: Client dependencies from OCI
+        uses: ./.github/actions/setup-client
+        env:
+          CL_REPOSITORY_CHECKOUT_QLFILE: qlfile
+        with:
+          prebuilt: "false"
+
+      - name: Test cl-repository-client with this checkout's client
+        run: |
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          # The runner's TEMP is an 8.3 name (RUNNER~1), which no truename equals.
+          mkdir -p "$RUNNER_TEMP/t"
+          TEMP="$(cygpath -w "$RUNNER_TEMP/t")"
+          export TEMP TMP="$TEMP"
+          log="$RUNNER_TEMP/client-suite.log"
+          CL_REPO_CLIENT_TREE=install sh roswell/cl-repo test --system cl-repository-client > "$log" 2>&1 \
+            || { grep -aE "×|^::error" "$log" | cut -c1-500; tail -40 "$log"; exit 1; }
+          tail -5 "$log"
+
+      - name: Suite log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-suite-windows-log
+          path: ${{ runner.temp }}/client-suite.log
+
   fasl-lock:
     strategy:
       fail-fast: false

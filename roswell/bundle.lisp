@@ -316,6 +316,70 @@
                                (list name t name)))))))
   (reverse (mapcar #'cdr *copied*)))
 
+(defun licence-files (root)
+  "The licence and notice files of the package at ROOT, as (relative namestring
+   . file): LICENSE*, LICENCE*, COPYING*, COPYRIGHT*, NOTICE* and THIRD-PARTY*
+   at the root, and everything under LICENSES/."
+  (flet ((named-p (name prefixes)
+           (let ((name (substitute #\- #\_ (string-upcase name))))
+             (some (lambda (p) (uiop:string-prefix-p p name)) prefixes)))
+         (entry (file)
+           (cons (uiop:unix-namestring (uiop:enough-pathname file root)) file)))
+    (let ((files (loop for file in (uiop:directory-files root)
+                       when (named-p (file-namestring file)
+                                     '("LICENSE" "LICENCE" "COPYING" "COPYRIGHT" "NOTICE" "THIRD-PARTY"))
+                         collect (entry file))))
+      (dolist (dir (uiop:subdirectories root))
+        (when (named-p (first (last (pathname-directory dir))) '("LICENSES" "LICENCES"))
+          (uiop:collect-sub*directories
+           dir (constantly t) (constantly t)
+           (lambda (sub)
+             (dolist (file (uiop:directory-files sub))
+               (push (entry file) files))))))
+      (sort files #'string< :key #'car))))
+
+(defun library-owner (file)
+  "The package the library FILE (a truename) came with, as (name . root): the
+   innermost directory that holds FILE among those of the registered systems
+   and its Homebrew keg (Cellar/<name>/<version>/). NIL when there is none."
+  (let ((owner nil) (depth 0)
+        (keg (member "Cellar" (pathname-directory file) :test #'equal)))
+    (when (third keg)
+      (let ((directory (append (ldiff (pathname-directory file) keg) (subseq keg 0 3))))
+        (setf depth (length directory)
+              owner (cons (second keg)
+                          (make-pathname :name nil :type nil :version nil
+                                         :directory directory :defaults file)))))
+    (dolist (name (asdf:registered-systems) owner)
+      (let* ((system (asdf:registered-system name))
+             (dir (and system (asdf:system-source-directory system)))
+             (root (and dir (uiop:probe-file* dir :truename t))))
+        (when (and root (uiop:subpathp file root))
+          (let ((length (length (pathname-directory root)))
+                (primary (asdf:primary-system-name name)))
+            (when (or (> length depth)
+                      (and (= length depth) (string< primary (car owner))))
+              (setf owner (cons primary root) depth length))))))))
+
+(defun bundle-licences (directory)
+  "Copy the licence and notice files that travel with the copied libraries into
+   DIRECTORY, one subdirectory per package (#580). Returns the package names,
+   and the bundled names of the libraries that came with no such file."
+  (let ((owners '()) (without '()))
+    (loop for (true . name) in (reverse *copied*)
+          for owner = (library-owner (uiop:parse-native-namestring true))
+          for files = (and owner (licence-files (cdr owner)))
+          do (cond ((null files) (push name without))
+                   ((not (member (car owner) owners :test #'string=))
+                    (push (car owner) owners)
+                    (loop for (relative . file) in files
+                          for target = (merge-pathnames
+                                        (uiop:parse-unix-namestring relative)
+                                        (uiop:subpathname directory (car owner) :type :directory))
+                          do (ensure-directories-exist target)
+                             (uiop:copy-file file target)))))
+    (values (nreverse owners) (nreverse without))))
+
 (defun executable-directory ()
   (uiop:pathname-directory-pathname
    (or sb-ext:*runtime-pathname* (first sb-ext:*posix-argv*))))
@@ -398,6 +462,13 @@
               (length copied) copied)
       (when runtime
         (format t "~&; cl-repo: the SBCL runtime links~{ ~a~}: copied, linked from lib/~%" runtime)))
+    (multiple-value-bind (owners without)
+        (bundle-licences (merge-pathnames "licenses/" (uiop:pathname-directory-pathname output)))
+      (when owners
+        (format t "~&; cl-repo: licence and notice files of~{ ~a~^,~} in licenses/~%" owners))
+      (when without
+        (warn "cl-repo bundle: no licence or notice file found for ~{~a~^, ~}; check what its licence asks for before you ship the bundle"
+              without)))
     (when (and compression (not (member :sb-core-compression *features*)))
       (warn "cl-repo: this SBCL has no core compression (:sb-core-compression); the executable is not compressed")
       (setf compression nil))

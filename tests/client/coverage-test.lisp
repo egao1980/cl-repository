@@ -55,7 +55,7 @@ end_of_record
 (deftest summary-prints-each-file-and-the-total
   (let ((out (with-output-to-string (s)
                (print-coverage-summary (lcov-records) :directory "/p/" :stream s))))
-    (ok (search "src/a.lisp" out))
+    (ok (search (uiop:native-namestring "src/a.lisp") out))
     (ok (search "66.7%" out))
     (ok (search "total" out))
     (ok (search "75.0%" out))))

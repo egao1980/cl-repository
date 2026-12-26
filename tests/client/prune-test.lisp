@@ -230,7 +230,12 @@
       (ensure-directories-exist source)
       (ensure-directories-exist live)
       (labels ((mirror (impl path)
-                 (merge-pathnames (make-pathname :directory (cons :relative (rest (pathname-directory path))))
+                 (merge-pathnames (make-pathname :directory
+                                                 `(:relative
+                                                   ;; ASDF mirrors C:/x/ as C/x/
+                                                   ,@(when (stringp (pathname-device path))
+                                                       (list (pathname-device path)))
+                                                   ,@(rest (pathname-directory path))))
                                   (merge-pathnames impl cache)))
                (seed (dir)
                  (ensure-directories-exist dir)

@@ -1171,7 +1171,8 @@
   (let ((entries (cl-repository-client/project:explicit-source-registry-entries
                   "(:source-registry (:tree \"/w/a\") (:directory \"/w/b/\") (:tree \"rel/\") (:include \"/u/x.conf\") :inherit-configuration)")))
     (ok (equal entries '((:tree "/w/a/") (:directory "/w/b/")))))
-  (ok (equal (cl-repository-client/project:explicit-source-registry-entries "/w/a//:/w/b/:")
+  (ok (equal (cl-repository-client/project:explicit-source-registry-entries
+              (substitute (uiop:inter-directory-separator) #\: "/w/a//:/w/b/:"))
              '((:tree "/w/a/") (:directory "/w/b/"))))
   (ok (null (cl-repository-client/project:explicit-source-registry-entries "")))
   (ok (null (cl-repository-client/project:explicit-source-registry-entries nil)))
@@ -1420,12 +1421,12 @@
    On 0.27.33 a run of this has a few failed loads (it is a race: a lucky
    run can pass)."
   (let ((command (cl-repository-client/project::test-image-command)))
-    (if (or (null command) (uiop:os-windows-p))
-        (skip "needs an SBCL whose core is a separate file; not on Windows: the images never exit there (#528)")
+    (if (null command)
+        (skip "needs an SBCL whose core is a separate file")
         (let* ((dir (uiop:ensure-directory-pathname
                      (format nil "~a/cl-repo-162-~36r/" (uiop:temporary-directory)
                              (random (expt 36 6) (make-random-state t)))))
-               (asd (uiop:native-namestring (merge-pathnames "cl-repo-race-162.asd" dir)))
+               (asd (merge-pathnames "cl-repo-race-162.asd" dir))
                (work (with-standard-io-syntax
                          (format nil "(progn (setf *compile-verbose* nil *compile-print* nil) (asdf:load-asd ~s) (let ((fails 0)) (dotimes (i 20) (handler-case (asdf:load-system \"cl-repo-race-162\" :force t) (error (e) (incf fails) (format t \"~~&RACE-FAIL ~~a~~%\" e)))) (format t \"~~&RACE-DONE ~~d~~%\" fails)))"
                                  asd)))
@@ -1549,10 +1550,12 @@
       (write-line "x" o))
     (unwind-protect
          (flet ((f (name) (find-symbol name "CL-REPO-ABCL-JNA")))
-           (ok (equal (funcall (f "CLASSPATH-ENTRIES")
-                               (format nil "/no/such.jar:~a::" (namestring jar)) nil)
-                      (list (namestring (truename jar))))
-               "existing entries only, colon-separated")
+           (if (uiop:os-windows-p)
+               (skip "a Windows path has a colon of its own")
+               (ok (equal (funcall (f "CLASSPATH-ENTRIES")
+                                   (format nil "/no/such.jar:~a::" (namestring jar)) nil)
+                          (list (namestring (truename jar))))
+                   "existing entries only, colon-separated"))
            (ok (equal (funcall (f "CLASSPATH-ENTRIES")
                                (format nil "C:/no/such.jar;~a" (namestring jar)) t)
                       (list (namestring (truename jar))))
@@ -2469,8 +2472,8 @@
    lines; its real warnings still print (the load goes on past them here),
    and so does everything the project's own files signal."
   (let ((command (cl-repository-client/project::test-image-command)))
-    (if (or (null command) (uiop:os-windows-p))
-        (skip "needs an SBCL whose core is a separate file; on Windows 4 of 7 checks fail (#528)")
+    (if (null command)
+        (skip "needs an SBCL whose core is a separate file")
         (let* ((root (uiop:ensure-directory-pathname
                       (format nil "~a/cl-repo-248-~36r/" (uiop:temporary-directory)
                               (random (expt 36 6) (make-random-state t)))))
@@ -2480,8 +2483,8 @@
                (own-asd (merge-pathnames "cl-repo-own-248.asd" own))
                (work (with-standard-io-syntax
                          (format nil "(progn (asdf:load-asd ~s) (asdf:load-asd ~s) (let ((uiop:*compile-file-failure-behaviour* :warn)) (asdf:load-system \"cl-repo-own-248\" :force t)) (format t \"~~&~~a~~%\" (concatenate 'string \"LOAD\" \"ED-248\")))"
-                                 (uiop:native-namestring dep-asd)
-                                 (uiop:native-namestring own-asd)))))
+                                 dep-asd
+                                 own-asd))))
           (%write-file dep-asd "(defsystem \"cl-repo-dep-248\" :components ((:file \"dep\")))")
           (%write-file (merge-pathnames "dep.lisp" dep)
                        "(defun dep-unused-248 (dep-arg-248) 1)
@@ -2501,7 +2504,8 @@
                                     (list "--eval" work "--eval" "(uiop:quit 0)")))
                       (out (or (%program-output argv 600 :error-output :output) ""))
                       (up (string-upcase out)))
-                 (ok (search "LOADED-248" up) "the project loaded")
+                 (ok (search "LOADED-248" up) (format nil "the project loaded~@[; the output was: ~a~]"
+                                                      (and (not (search "LOADED-248" up)) out)))
                  (ok (search "OWN-ARG-248" up) "the project's own style-warning prints")
                  (ok (not (search "DEP-ARG-248" up)) "a dependency's style-warning does not")
                  (ok (not (search "NOTE:" up)) "nor its compiler notes")
