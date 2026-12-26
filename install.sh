@@ -181,7 +181,14 @@ esac
 # two calls, as in the one-time move of a plain-directory client below. A
 # failed rename puts the old link back.
 replace_path() {
-  "$PY" - "$1" "$2" <<'PY'
+  local src="$1" dst="$2"
+  # Git Bash does not translate every path it hands to python (one with a
+  # quote in it stays /tmp/...).
+  if command -v cygpath >/dev/null 2>&1; then
+    src="$(cygpath -w "$src")"
+    dst="$(cygpath -w "$dst")"
+  fi
+  "$PY" - "$src" "$dst" <<'PY'
 import os, sys
 src, dst = sys.argv[1], sys.argv[2]
 try:
