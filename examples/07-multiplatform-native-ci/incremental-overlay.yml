@@ -178,26 +178,3 @@ jobs:
           OVERLAY_ARCH="${{ matrix.arch }}" \
           OVERLAY_LIB="libcalc/${{ matrix.lib }}" \
             qlot exec ros -l /tmp/add-overlay.lisp
-
-  # ── Optional: ABI-sensitive overlay with --os-version ───────────────
-  # Uncomment to add a glibc-specific overlay for Ubuntu 22.04:
-  #
-  # add-overlay-ubuntu2204:
-  #   needs: publish-source
-  #   runs-on: ubuntu-22.04
-  #   permissions:
-  #     packages: write
-  #   steps:
-  #     - uses: actions/checkout@v5
-  #     - name: Build libcalc
-  #       run: make -C libcalc/
-  #     - name: Add ABI-specific overlay
-  #       env:
-  #         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-  #       run: |
-  #         VERSION="${GITHUB_REF_NAME#v}"
-  #         cl-repo add-overlay cl-calc \
-  #           --os linux --arch amd64 --os-version ubuntu-22.04 \
-  #           --native-paths libcalc/libcalc.so \
-  #           --tag "$VERSION" \
-  #           --registry ghcr.io --namespace "${{ env.NAMESPACE }}"

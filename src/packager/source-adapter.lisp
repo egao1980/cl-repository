@@ -26,7 +26,8 @@
            #:discover-project-systems
            #:build-packages-from-source
            #:build-package-from-source
-           #:build-package-from-github))
+           #:build-package-from-github
+           #:resolve-system-name))
 (in-package :cl-repository-packager/source-adapter)
 
 (defun github-repo-reference-p (value)

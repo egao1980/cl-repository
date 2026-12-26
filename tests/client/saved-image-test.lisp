@@ -495,6 +495,13 @@
                      (%real '("--version") :image-dir image-dir :extra-env '("CL_REPO_IMAGE=0"))
                    (ok (eql code3 0) err3)
                    (ok (equal out out3) "the script prints the same version line"))
+                 (loop for (args named) in '((("test" "--system" "x" "--lisp ccl-bin") "--lisp")
+                                             (("sync" "--lockd") "--locked")
+                                             (("lock" "extra") "extra"))
+                                        do (multiple-value-bind (code out err) (%real args :image-dir image-dir
+                                                                                           :directory project)
+                                             (ok (eql code 2) (format nil "#618: ~s exits 2: ~a ~a" args code out))
+                                             (ok (search named err) err)))
                  (multiple-value-bind (code4 out4 err4)
                      (%real '("lint") :image-dir image-dir :directory project)
                    (multiple-value-bind (code5 out5 err5)
