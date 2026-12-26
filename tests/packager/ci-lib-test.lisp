@@ -213,6 +213,20 @@
              (ok (null (cdr (assoc "computed" pairs :test #'string=))))))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
+(deftest issue-617-ci-discovery-with-read-time-forms
+  (let ((dir (make-temp-dir)))
+    (unwind-protect
+         (progn
+           (write-asd dir "foo.asd" :systems '("foo") :extra ":author #.(error \"ran\") :version \"1.2\"")
+           (ok (equal "foo" (cl-repository-ci-lib:discover-primary-system dir)))
+           (ok (equal '(("foo" . "1.2")) (cl-repository-ci-lib:discover-asd-system-versions dir)))
+           (ok (= 1 (length (cl-repository-ci-lib:primary-asd-files dir))))
+           (with-open-file (s (merge-pathnames "foo.asd" dir) :direction :output :if-exists :supersede)
+             (write-string "(defsystem \"foo\"" s))
+           (let ((e (handler-case (cl-repository-ci-lib:discover-primary-system dir) (error (e) e))))
+             (ok (search "foo.asd" (princ-to-string e)) "names the file")))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
 (deftest publish-provides-system-first-drops-other-versions
   "json-protocol#19: every job of a multi-.asd checkout pushed to the first
    sibling's repo and mounted itself onto the others at its own tag."

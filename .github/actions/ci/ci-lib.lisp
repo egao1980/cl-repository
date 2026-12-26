@@ -105,31 +105,29 @@
   (or (test-system-name-p name)
       (find #\/ name)))
 
-(defun defsystem-name (form)
-  (when (and (listp form)
-             (symbolp (first form))
-             (string-equal "DEFSYSTEM" (symbol-name (first form)))
-             (second form))
-    (etypecase (second form)
-      (string (second form))
-      (symbol (string-downcase (symbol-name (second form)))))))
+(defvar *asd-reader-file*
+  (let ((dir (and *load-truename* (uiop:pathname-directory-pathname *load-truename*))))
+    (when dir
+      (dotimes (i 3) (setf dir (uiop:pathname-parent-directory-pathname dir)))
+      (merge-pathnames "src/oci/asd-reader.lisp" dir)))
+  "src/oci/asd-reader.lisp three directories above this file (.github/actions/ci/).")
+
+(defun asd-reader (name &rest args)
+  "Call the function NAME of cl-oci/asd-reader: the loaded client's, or this
+   checkout's when the client is not loaded yet or is too old to have it."
+  (unless (find-package "CL-OCI/ASD-READER")
+    (load *asd-reader-file* :verbose nil :print nil))
+  (apply #'uiop:symbol-call "CL-OCI/ASD-READER" name args))
 
 (defun discover-asd-system-names (source-dir)
-  "All defsystem names from top-level *.asd under SOURCE-DIR."
-  (let ((names nil)
-        (*read-eval* nil)
-        (*package* (find-package :cl-user))
-        (dir (uiop:ensure-directory-pathname source-dir)))
-    (dolist (asd-path (directory (merge-pathnames "*.asd" dir)))
-      (handler-case
-          (with-open-file (s asd-path :direction :input :if-does-not-exist nil)
-            (when s
-              (loop for form = (read s nil :eof)
-                    until (eq form :eof)
-                    for name = (defsystem-name form)
-                    when name do (pushnew name names :test #'string=))))
-        (error () nil)))
-    (nreverse names)))
+  "All defsystem names from top-level *.asd under SOURCE-DIR. The second value is
+   a list of conditions for the files and defsystems that gave no name."
+  (multiple-value-bind (files problems) (asd-reader "DIRECTORY-DEFSYSTEM-FORMS" source-dir)
+    (values (remove-duplicates
+             (loop for (nil . forms) in files
+                   append (loop for form in forms collect (asd-reader "DEFSYSTEM-FORM-NAME" form)))
+             :test #'string= :from-end t)
+            problems)))
 
 (defun defsystem-version (form)
   "The literal :version string of a defsystem FORM, or NIL (absent or computed)."
@@ -140,21 +138,11 @@
 (defun discover-asd-system-versions (source-dir)
   "Alist (name . version) for every defsystem in the top-level *.asd under
    SOURCE-DIR. VERSION is the literal :version string, or NIL."
-  (let ((pairs nil)
-        (*read-eval* nil)
-        (*package* (find-package :cl-user))
-        (dir (uiop:ensure-directory-pathname source-dir)))
-    (dolist (asd-path (directory (merge-pathnames "*.asd" dir)))
-      (handler-case
-          (with-open-file (s asd-path :direction :input :if-does-not-exist nil)
-            (when s
-              (loop for form = (read s nil :eof)
-                    until (eq form :eof)
-                    for name = (defsystem-name form)
-                    when (and name (not (assoc name pairs :test #'string-equal)))
-                      do (push (cons name (defsystem-version form)) pairs))))
-        (error () nil)))
-    (nreverse pairs)))
+  (remove-duplicates
+   (loop for (nil . forms) in (asd-reader "DIRECTORY-DEFSYSTEM-FORMS" source-dir)
+         append (loop for form in forms
+                      collect (cons (asd-reader "DEFSYSTEM-FORM-NAME" form) (defsystem-version form))))
+   :key #'car :test #'string-equal :from-end t))
 
 (defun publish-provides (system version provides declared-versions)
   "Provides for publishing SYSTEM at VERSION. SYSTEM comes first: the publisher
@@ -178,19 +166,10 @@
 (defun primary-asd-files (source-dir)
   "Top-level *.asd files under SOURCE-DIR that define a primary system (not a
    test or slash secondary)."
-  (let ((*read-eval* nil)
-        (*package* (find-package :cl-user))
-        (dir (uiop:ensure-directory-pathname source-dir)))
-    (loop for asd-path in (directory (merge-pathnames "*.asd" dir))
-          when (handler-case
-                   (with-open-file (s asd-path :direction :input :if-does-not-exist nil)
-                     (and s
-                          (loop for form = (read s nil :eof)
-                                until (eq form :eof)
-                                thereis (let ((name (defsystem-name form)))
-                                          (and name (not (secondary-system-name-p name)))))))
-                 (error () nil))
-            collect asd-path)))
+  (loop for (file . forms) in (asd-reader "DIRECTORY-DEFSYSTEM-FORMS" source-dir)
+        unless (every #'secondary-system-name-p
+                      (loop for form in forms collect (asd-reader "DEFSYSTEM-FORM-NAME" form)))
+          collect file))
 
 (defun own-provides (system provides &key explicit-system declared-provides source-dir)
   "Provides for publishing SYSTEM from a checkout. When the job names
@@ -264,25 +243,28 @@
     (asdf:clear-system name)))
 
 (defun discover-primary-systems (source-dir)
-  "Primary system names from top-level *.asd under SOURCE-DIR (tests/secondaries omitted)."
-  (remove-if #'secondary-system-name-p (discover-asd-system-names source-dir)))
+  "Primary system names from top-level *.asd under SOURCE-DIR (tests/secondaries
+   omitted), and the second value of DISCOVER-ASD-SYSTEM-NAMES."
+  (multiple-value-bind (names problems) (discover-asd-system-names source-dir)
+    (values (remove-if #'secondary-system-name-p names) problems)))
 
 (defun discover-primary-system (&optional (source-dir (uiop:getcwd)))
   "Pick the unique primary system, or the one matching the directory name."
   (let* ((dir (uiop:ensure-directory-pathname source-dir))
-         (names (discover-primary-systems dir))
          (dir-name (car (last (pathname-directory dir)))))
-    (cond
-      ((null names)
-       (error "No primary ASDF system in ~a (*.asd). Set input system / CL_REPO_SYSTEM."
-              dir))
-      ((= (length names) 1)
-       (first names))
-      ((and dir-name (find dir-name names :test #'string-equal))
-       (find dir-name names :test #'string-equal))
-      (t
-       (error "Ambiguous checkout systems ~s in ~a. Set input system / CL_REPO_SYSTEM."
-              names dir)))))
+    (multiple-value-bind (names problems) (discover-primary-systems dir)
+      (cond
+        ((and (null names) problems) (error (first problems)))
+        ((null names)
+         (error "No primary ASDF system in ~a (*.asd). Set input system / CL_REPO_SYSTEM."
+                dir))
+        ((= (length names) 1)
+         (first names))
+        ((and dir-name (find dir-name names :test #'string-equal))
+         (find dir-name names :test #'string-equal))
+        (t
+         (error "Ambiguous checkout systems ~s in ~a. Set input system / CL_REPO_SYSTEM."
+                names dir))))))
 
 (defun system-cl-repo-properties (system)
   "Extract :cl-repo from SYSTEM's :properties (plist or alist). The same as

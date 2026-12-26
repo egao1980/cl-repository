@@ -2,6 +2,7 @@
   (:use :cl)
   (:import-from :cl-oci/runtime #:msg)
   (:import-from :cl-oci/system-names #:system-cl-repo-properties)
+  (:import-from :cl-oci/asd-reader #:directory-defsystem-forms #:defsystem-form-name)
   (:import-from :cl-repository-packager/build-matrix
                 #:package-spec #:parse-overlay-spec #:build-package #:build-result)
   (:export #:package-op
@@ -94,27 +95,15 @@
 
 (defun discover-provided-systems (source-dir)
   "Scan SOURCE-DIR for top-level *.asd files and extract system names from defsystem forms.
-   Returns a deduplicated list of system name strings (test systems omitted)."
-  (let ((names nil)
-        (*read-eval* nil)
-        (*package* (find-package :cl-user)))
-    (dolist (asd-path (directory (merge-pathnames "*.asd" source-dir)))
-      (handler-case
-          (with-open-file (s asd-path :direction :input :if-does-not-exist nil)
-            (when s
-              (loop for form = (read s nil :eof)
-                    until (eq form :eof)
-                    when (and (listp form)
-                              (symbolp (first form))
-                              (string-equal "DEFSYSTEM" (symbol-name (first form)))
-                              (second form))
-                      do (let ((name (etypecase (second form)
-                                       (string (second form))
-                                       (symbol (string-downcase (symbol-name (second form)))))))
-                           (unless (test-system-name-p name)
-                             (pushnew name names :test #'string=))))))
-        (error () nil)))
-    (nreverse names)))
+   Returns a deduplicated list of system name strings (test systems omitted) and,
+   as second value, an ASD-READ-ERROR for each file or defsystem that gave no name.
+   Nothing in the files is evaluated."
+  (multiple-value-bind (files problems) (directory-defsystem-forms source-dir)
+    (values (remove-duplicates
+             (loop for (nil . forms) in files
+                   append (remove-if #'test-system-name-p (mapcar #'defsystem-form-name forms)))
+             :test #'string= :from-end t)
+            problems)))
 
 (defun same-source-tree-p (system root-dir &optional root-name)
   "True when SYSTEM belongs to the package rooted at ROOT-DIR (named ROOT-NAME).
@@ -426,7 +415,10 @@ as cuda) is kept as its own overlay."
                        ;; comes first: PUBLISH-PACKAGE pushes to the first
                        ;; name's repo (json-protocol#19 pushed every sibling
                        ;; to json-backend-jzon).
-                       (let ((found (when source-dir (discover-provided-systems source-dir))))
+                       (multiple-value-bind (found problems)
+                           (when source-dir (discover-provided-systems source-dir))
+                         ;; a sibling the package may lack in its provides
+                         (dolist (problem problems) (warn "~a" problem))
                          (when found
                            (if (member name found :test #'string-equal)
                                (cons name (remove name found :test #'string-equal))

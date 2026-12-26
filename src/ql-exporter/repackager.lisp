@@ -18,10 +18,6 @@
   (:import-from :cl-repository-ql-exporter/dist-parser
                 #:ql-release #:ql-release-project #:ql-release-prefix
                 #:ql-system #:ql-system-system-name #:ql-system-dependencies)
-  (:import-from :cl-repository-ql-exporter/asd-introspector
-                #:asd-metadata #:asd-metadata-name #:asd-metadata-version
-                #:asd-metadata-description #:asd-metadata-author #:asd-metadata-license
-                #:asd-metadata-depends-on #:asd-metadata-has-cffi-p #:extract-asd-metadata)
   (:export #:repackage-result
            #:repackage-result-index-json
            #:repackage-result-index-digest

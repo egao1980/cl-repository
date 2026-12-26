@@ -1,5 +1,7 @@
 (defpackage :cl-repository-client/tests/asd-rewrite-test
   (:use :cl :rove)
+  (:import-from :rove-fixtures #:with-fixture)
+  (:import-from :cl-repository-test-support/fixtures #:scratch-directory)
   (:import-from :cl-repository-client/asd-rewrite #:cmd-add-overlay #:read-system-overlays))
 (in-package :cl-repository-client/tests/asd-rewrite-test)
 
@@ -95,6 +97,31 @@
              (ok (search ":provides (\"demo\")  ; keep" text) "sibling keys and comments kept")
              (ok (= 1 (length (read-system-overlays dir :system "demo"))))))
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(deftest add-overlay-keeps-the-other-overlays-as-written
+  ;; the whole :overlays value was printed again: comments gone, #. read as NIL
+  (with-fixture (dir scratch-directory)
+    (let ((asd (merge-pathnames "demo.asd" dir))
+          (kept "(:name \"cuda\" ; by hand
+                  :platform (:os \"linux\") :files #.(error \"ran\"))"))
+      (flet ((put (text)
+               (with-open-file (out asd :direction :output :if-exists :supersede)
+                 (write-string text out))))
+        (put (format nil "(defsystem \"demo\" :author #.(error \"ran\")
+  :properties (:cl-repo (:overlays (~a))))
+" kept))
+        (cmd-add-overlay dir :os "linux" :arch "amd64")
+        (cmd-add-overlay dir :os "linux" :arch "amd64")
+        (ok (search kept (uiop:read-file-string asd)))
+        (ok (equal '("cuda" "linux-amd64")
+                   (mapcar (lambda (o) (getf o :name)) (read-system-overlays dir :system "demo"))))
+        (dolist (properties '("#.(error \"ran\")" "((:cl-repo (:overlays ())))"
+                              "(:cl-repo #.(error \"ran\"))" "(:cl-repo (#+(or) :overlays #+(or) ()))"
+                              "(:cl-repo (:overlays ((:name #.(error \"ran\")))))"))
+          (let ((text (format nil "(defsystem \"demo\" :properties ~a)" properties)))
+            (put text)
+            (ok (signals (cmd-add-overlay dir :os "linux" :arch "amd64")) properties)
+            (ok (string= text (uiop:read-file-string asd)) "file untouched")))))))
 
 (deftest asd-defsystem-depends-on-reads-without-loading
   (let* ((dir (uiop:ensure-directory-pathname

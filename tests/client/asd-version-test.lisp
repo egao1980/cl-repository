@@ -86,3 +86,30 @@
   (with-asd (dir "(defsystem \"demo\" :version (:read-file-form \"version.sexp\"))
 ")
     (ok (signals (read-asd-version dir) 'version-error) "edit by hand")))
+
+(deftest issue-616-read-time-forms
+  (loop for (before after) in '((":author #.(concatenate 'string \"a\" \"b\") " "")
+                                ("" " :author #.(error \"ran\")")
+                                ("#.(error \"ran\") nil :pathname #p\"src/\" " " :x #(1 2)"))
+        do (flet ((text (version)
+                    (format nil "(asdf:defsystem #:demo ~a:version ~s~a) ; end" before version after)))
+             (with-asd (dir (text "2.10.0"))
+               (ok (equal "2.10.0" (read-asd-version dir)))
+               (write-asd-version dir "2.10.0.1")
+               (ok (string= (text "2.10.0.1") (asd-text dir)) "replaced in place, one :version")))))
+
+(deftest issue-616-refuses-what-it-cannot-edit
+  (dolist (text '("(defsystem \"demo\" :version #.(error \"ran\"))"
+                  "(defsystem \"demo\" #+(and) :version #+(and) \"1\")"
+                  "(defsystem \"demo\" #-(and) :version #-(and) \"1\")"
+                  "(defsystem \"demo\" :version #+(or) \"1\" #-(or) \"2\")"
+                  "#+(and) (defsystem \"demo\" :version \"1\")"
+                  "(defsystem \"demo\" :version \"2\" :version \"1\")"
+                  "(defsystem \"other\" :version \"2\")"))
+    (with-asd (dir text)
+      (let ((e (handler-case (write-asd-version dir "3.0") (version-error (e) e))))
+        (ok (typep e 'version-error) text)
+        (ok (search "demo.asd" (princ-to-string e)) "names the file"))
+      (ok (string= text (asd-text dir)) "file untouched")))
+  (with-asd (dir "(defsystem \"demo\" :version \"1\"")
+    (ok (signals (write-asd-version dir "3.0") 'cl-oci/asd-reader:asd-read-error))))

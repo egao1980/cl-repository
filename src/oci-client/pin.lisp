@@ -19,6 +19,7 @@
 
 (defpackage :cl-oci-client/pin
   (:use :cl)
+  (:import-from :cl-oci/asd-reader #:asd-defsystem-form)
   (:export #:with-loaded-systems-pinned
            #:loaded-system-files
            #:pinned-system-p
@@ -29,9 +30,7 @@
            #:shadowed-newer-version
            #:shadowed-newer-file
            #:pinned-system-lacks-secondary
-           #:install-search-after-pin
-           #:asd-data-readtable
-           #:asd-defsystem-form))
+           #:install-search-after-pin))
 (in-package :cl-oci-client/pin)
 
 (defvar *pinned* nil
@@ -100,45 +99,6 @@
                      (shadowed-system-name c) (shadowed-loaded-version c)
                      (shadowed-loaded-file c) (shadowed-newer-version c)
                      (shadowed-newer-file c) (shadowed-newer-version c)))))
-
-(defun %skip-read-time-form (stream subchar arg)
-  "#. reader macro of ASD-DATA-READTABLE: read the next form with
-   *READ-SUPPRESS* (no symbol is interned, no package looked up) and return NIL."
-  (declare (ignore subchar arg))
-  (let ((*read-suppress* t))
-    (read stream t nil t))
-  nil)
-
-(defun asd-data-readtable ()
-  "A standard readtable in which #. reads as NIL. An .asd is read here as data
-   (its :version, :depends-on, secondary systems), and *READ-EVAL* NIL alone
-   stops at the first #.: event-backend-libuv 0.2.4 starts with one that makes
-   a stub CFFI-GROVEL package and picks its :components with another, so no
-   DEFSYSTEM form was found in it and the client's own pinned 0.2.3 decided a
-   (:version \"event-backend-libuv\" \"0.2.4\") floor (cl-repository#220).
-   Shared by the client (dep-satisfy) and LOADED-SYSTEM-SHADOWS-NEWER (#232)."
-  (let ((readtable (copy-readtable nil)))
-    (set-dispatch-macro-character #\# #\. #'%skip-read-time-form readtable)
-    readtable))
-
-(defun asd-defsystem-form (file name)
-  "The DEFSYSTEM form for system NAME in FILE, read without evaluating
-   anything (a scratch package, ASD-DATA-READTABLE: each #. form reads as NIL),
-   or NIL when none can be read."
-  (let ((*read-eval* nil)
-        (*readtable* (asd-data-readtable))
-        (*package* (make-package (gensym "DEFSYSTEM-ASD-") :use '(:cl))))
-    (unwind-protect
-        (ignore-errors
-          (with-open-file (in file :external-format :utf-8)
-            (loop for form = (read in nil in)
-                  until (eq form in)
-                  when (and (consp form) (symbolp (first form))
-                            (string= "DEFSYSTEM" (symbol-name (first form)))
-                            (or (stringp (second form)) (symbolp (second form)))
-                            (string-equal name (string (second form))))
-                    return form)))
-      (delete-package *package*))))
 
 (defun asd-literal-version (file name)
   "The literal :VERSION string of system NAME's DEFSYSTEM in FILE, read without

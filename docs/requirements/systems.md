@@ -8,6 +8,7 @@ Pure data model library. Zero I/O dependencies.
 - Media type constants (OCI standard + CL-specific)
 - Annotation key constants (OCI standard + `dev.common-lisp.*`)
 - JSON serialization/deserialization via yason
+- `cl-oci/asd-reader`: the one reader for `.asd` files (names, versions, dependencies, text edits); evaluates nothing
 - SHA256 and SHA512 digests via crypto-protocol (built-in pure Lisp)
 - Dependencies: yason, crypto-protocol, encoding-protocol, babel, alexandria
 
@@ -49,7 +50,6 @@ Client library for installing packages from OCI registries.
 Quicklisp/Ultralisp to OCI bulk exporter.
 
 - Dist parser: parse distinfo.txt, releases.txt, systems.txt
-- ASD introspector: extract metadata from .asd without loading
 - Repackager: convert QL archive to OCI layers + manifest + index
 - Incremental sync: HEAD-check based skip logic
 - Exporter: orchestrate download -> repackage -> push pipeline

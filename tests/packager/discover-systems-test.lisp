@@ -46,3 +46,20 @@
          (let ((systems (discover-provided-systems dir)))
            (ok (null systems)))
       (uiop:delete-directory-tree dir :validate t))))
+
+(deftest issue-617-discover-with-read-time-forms
+  (let ((dir (make-temp-dir)))
+    (unwind-protect
+         (progn
+           (write-asd dir "foo" ":author #.(error \"ran\")")
+           (ok (equal '("foo") (discover-provided-systems dir)))
+           (with-open-file (s (merge-pathnames "broken.asd" dir) :direction :output)
+             (write-string "(defsystem \"broken\"" s))
+           (multiple-value-bind (names problems) (discover-provided-systems dir)
+             (ok (equal '("foo") names))
+             (ok (search "broken.asd" (princ-to-string (first problems)))))
+           (delete-file (merge-pathnames "foo.asd" dir))
+           (let ((e (handler-case (cl-repository-packager/source-adapter:build-package-from-source dir)
+                      (error (e) e))))
+             (ok (search "broken.asd" (princ-to-string e)) "names the file, not `No .asd systems found'")))
+      (uiop:delete-directory-tree dir :validate t))))
