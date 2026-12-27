@@ -308,6 +308,8 @@ The default is `error`. In CI the `ci` action and the canned workflows default t
 
 A client release below a `:version` floor of the project or of one of its dependencies is never used: `accept` then installs the version `cl-repo.lock` has. When that one is too old as well, the sync resolves again. If neither works, the error names the floor ([#620](https://github.com/egao1980/cl-repository/issues/620)).
 
+When the locked version of a package is below such a floor and the client's release meets it, the lock is old. The sync then stops before it installs anything, with `--client-tree install` too, and names every such package with its locked, client and needed version (condition `locked-releases-below-floor`). To refresh the lock, run the same command with `--client-tree accept` (it takes the client's versions and updates `cl-repo.lock`), or delete `cl-repo.lock` and run `cl-repo sync` (it resolves every package again). A sync that resolves anyway goes past the old versions ([#624](https://github.com/egao1980/cl-repository/issues/624)).
+
 A lock an older client wrote has no such entries. It stays current, and a sync without `--locked` adds them.
 
 When the project loads a package from the client's tree whose dependency it loads from the install tree while the client loads its own copy of that dependency (a newer one, or the one the lock pins), the package is installed into the install tree too, at the client's version. The project image and the client share one fasl root, and the project would otherwise recompile the client's copy against another dependency than the client's ([#182](https://github.com/egao1980/cl-repository/issues/182)).
