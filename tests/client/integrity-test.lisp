@@ -24,6 +24,20 @@
 (defun cleanup-dir (dir)
   (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))
 
+(deftest issue-630-directories-come-by-name
+  "`cl-repo list` and `verify` print packages and versions in one order on
+   every Lisp."
+  (let ((dir (make-temp-dir)))
+    (unwind-protect
+         (progn
+           (dolist (name '("b" "c" "a" "0.20.0" "0.14.0"))
+             (ensure-directories-exist (merge-pathnames (format nil "s/~a/x" name) dir)))
+           (ok (equal '("0.14.0" "0.20.0" "a" "b" "c")
+                      (mapcar (lambda (d) (car (last (pathname-directory d))))
+                              (cl-repository-client/atomic-file:sorted-subdirectories
+                               (merge-pathnames "s/" dir))))))
+      (cleanup-dir dir))))
+
 (deftest test-record-and-verify-ok
   (let ((dir (make-temp-dir)))
     (unwind-protect

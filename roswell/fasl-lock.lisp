@@ -38,7 +38,7 @@
 ;;; go and keeps the file open, CLOSE-LOCK closes the file, which lets it go
 ;;; too. The kernel drops a lock with its process.
 ;;;
-;;; - SBCL, CCL, ECL off Windows: flock(2) on the fd of an open stream.
+;;; - SBCL, CCL, ECL, Miser off Windows: flock(2) on the fd of an open stream.
 ;;; - SBCL, CCL on Windows: LockFileEx on a CreateFileW handle.
 ;;; - ABCL: java.nio FileChannel#lock (fcntl locks off Windows, LockFileEx
 ;;;   on it).
@@ -213,6 +213,43 @@
     (defun close-lock (handle)
       (ccl:external-call "CloseHandle" :address (ccl:%int-to-ptr handle) :signed-fullword))))
 
+#+(and miser (not windows))
+(require "miser-ffi")
+
+#+(and miser (not windows))
+(progn
+  (defun c-call (name return arg-types &rest args)
+    "Call the C function NAME."
+    (apply #'miser-ffi:foreign-call (miser-ffi:foreign-symbol-pointer name)
+           (miser-ffi:make-foreign-signature return arg-types) args))
+
+  (defun open-lock (file)
+    "FILE open for appending: the token is a C FILE pointer, or NIL. fopen,
+     because open(2) takes its mode as a variadic argument; \"e\" closes the
+     file in the processes this image starts, which would else keep the lock."
+    (miser-ffi:with-vector-data-pointer (path (coerce (uiop:native-namestring file) 'simple-string))
+      (miser-ffi:with-vector-data-pointer (mode (coerce "ae" 'simple-string))
+        (let ((stream (c-call "fopen" :pointer '(:pointer :pointer) path mode)))
+          (if (miser-ffi:null-pointer-p stream) nil stream)))))
+
+  (defun flock (stream operation)
+    "As for SBCL above, on the descriptor of STREAM, a FILE pointer."
+    (let ((fd (c-call "fileno" :int '(:pointer) stream)))
+      (loop
+        (when (zerop (c-call "flock" :int '(:int :int) fd operation))
+          (return t))
+        (unless (= (miser-ffi:foreign-last-error) 4)
+          (return nil)))))
+
+  (defun take-lock (stream exclusive)
+    (flock stream (if exclusive 2 1)))
+
+  (defun drop-lock (stream)
+    (flock stream 8))
+
+  (defun close-lock (stream)
+    (c-call "fclose" :int '(:pointer) stream)))
+
 #+abcl
 (progn
   (defun open-lock (file)
@@ -245,7 +282,7 @@
     (java:jcall "close" (car token))))
 
 #-(or (and sbcl (not win32)) (and ccl (not windows)) (and ecl dffi (not windows))
-      (and sbcl win32) (and ccl windows) abcl)
+      (and sbcl win32) (and ccl windows) abcl (and miser (not windows)))
 (progn
   (defun open-lock (file)
     "No lock on this Lisp."

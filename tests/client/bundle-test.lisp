@@ -5,7 +5,7 @@
   (:import-from :cl-repository-test-support #:with-asdf-state)
   (:import-from :cl-repository-client/bundle
                 #:cmd-bundle #:bundle-settings #:bundle-executable-name #:bundle-source
-                #:bundle-error #:bundle-no-entry-point))
+                #:bundle-error #:bundle-no-entry-point #:bundle-unsupported))
 (in-package :cl-repository-client/tests/bundle-test)
 
 (defmacro with-project ((dir asd-text &optional (name "bundle-demo")) &body body)
@@ -67,7 +67,8 @@
       (ok (equal "bundle-demo" (getf s :name))))
     (ok (signals (cmd-bundle :directory dir :system "bundle-demo" :sync nil
                              :stream (make-broadcast-stream))
-                 'bundle-no-entry-point))
+                 #+sbcl 'bundle-no-entry-point
+                 #-sbcl 'bundle-unsupported))
     (ok (typep (make-condition 'bundle-no-entry-point :system "x") 'bundle-error))))
 
 (deftest executable-names

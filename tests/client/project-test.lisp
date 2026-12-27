@@ -2630,7 +2630,7 @@
   (let* ((removed nil)
          (unset #'process-protocol:unset-environment-variable)
          (saved (process-protocol:environment-variable "SBCL_HOME"))
-         (fn (find-symbol "SBCL-HOMEDIR-PATHNAME" "SB-INT"))
+         (fn (uiop:find-symbol* '#:sbcl-homedir-pathname '#:sb-int nil))
          (own (if fn (funcall fn) (uiop:temporary-directory))))
     (unwind-protect
          (with-fixture (stub function-stubs)

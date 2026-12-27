@@ -44,6 +44,8 @@ Building the client prints nothing on stdout, which carries only the command's o
 
 The `cl-repo` command starts SBCL with a 4096 MB heap, the `sbcl-dynamic-space-mb` CI uses (macOS SBCL defaults to 1 GB, and a cold compile of a large suite can exhaust it). The test image gets the same size by default. `CL_REPO_DYNAMIC_SPACE_MB=<MB>` sets another size. An empty value or `0` leaves it to Roswell and SBCL.
 
+**Host Lisp (#630).** `CL_REPO_HOST_LISP=<absolute path of a miser executable>`, or that path as the only line of `~/.config/cl-repository/host-lisp` (`$XDG_CONFIG_HOME`), runs the client itself on [Miser](https://github.com/coalton-lang/miser). The variable wins; `roswell` or nothing is Roswell's default Lisp. Projects keep Roswell's default Lisp: `cl-repo.lock`, overlays and the test image do not change. `load`, `grovel`, `bundle`, `test --coverage` and `test` with `CL_REPO_TEST_IN_PROCESS` need the project's Lisp in the client, so they stay on Roswell's Lisp. When the executable is missing, is not a Miser, or on Windows, `cl-repo` says so and uses Roswell's Lisp.
+
 ## The client with oras
 
 The client is an ordinary OCI image, so `oras` can fetch it without `install.sh`: to pin a version, to keep the client in a directory of your choice, or to load it into a Lisp of your own.
@@ -576,6 +578,7 @@ Use `--force` to override all protection and force-update.
 | `CL_REPOSITORY_LISP` | `cl-repo test`: the Roswell Lisp the suite runs on (`ccl-bin/1.14`, `ecl/26.5.5`); `--lisp` overrides it ([cl-repo test](#cl-repo-test)) |
 | `CL_REPO_TEST_MARKER` | Set by the `cl-repo` command for `test`: the completion marker file |
 | `CL_REPO_DYNAMIC_SPACE_MB` | Default SBCL heap for the client and the test image (4096 MB) |
+| `CL_REPO_HOST_LISP` | Miser executable that runs the client; `roswell`: Roswell's default Lisp |
 | `CL_REPO_HTTP_BACKEND` | `async`, `dexador` or `auto` |
 | `CL_REPO_FETCH_JOBS` | Parallel registry lookups on the async backend (default 8) |
 | `CL_REPO_CONFIG_CACHE` | Directory of the package config cache, or `off` |

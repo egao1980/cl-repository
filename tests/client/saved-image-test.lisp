@@ -127,6 +127,8 @@
       (uiop:run-program
        (append (list "env" "-u" "CL_REPO_TEST_MARKER" "-u" "CL_REPOSITORY_CLIENT_DIR"
                      "-u" "CL_REPO_IMAGE" "-u" "CL_REPO_DYNAMIC_SPACE_MB"
+                     "-u" "CL_REPO_HOST_LISP" "-u" "CL_REPO_TEST_IN_PROCESS"
+                     (format nil "XDG_CONFIG_HOME=~aconfig" (uiop:native-namestring (%env-root env)))
                      (format nil "PATH=~a:~a" (%physical (%env-bin env)) (uiop:getenv "PATH"))
                      (format nil "ROSWELL_HOME=~a" (%physical (%env-roswell env)))
                      (format nil "CL_REPO_IMAGE_DIR=~a" (%physical (%env-images env))))
@@ -445,6 +447,111 @@
           (ok (equal "--dynamic-space-size 4096 --end-runtime-options list"
                      (car (last (%image-calls env))))
               (format nil "~s" (%image-calls env))))))))
+
+;;; The host Lisp (cl-repository#630): a fake Miser that writes the fake image
+;;; as the fake ros does. Log lines: "miser|<CL_REPO_SAVE_IMAGE or ->|<args>",
+;;; and "project|<Lisp>|<its version>" from the image and from script runs.
+
+(defun %lines-of (text)
+  (with-input-from-string (in text) (uiop:slurp-stream-lines in)))
+
+(defun %fake-miser (env &key (version "miser dev+abc1234"))
+  "Write a fake Miser that says VERSION; its native path."
+  (let ((path (merge-pathnames "miser/miser" (%env-root env)))
+        (project (format nil "printf 'project|%s|%s\\n' \"$CL_REPO_PROJECT_LISP\" \"$CL_REPO_PROJECT_LISP_VERSION\" >> '~a'"
+                         (%env-log env)))
+        (image (%lines-of (%fake-image-text (%env-log env) (%env-broken env)))))
+    (%write-executable
+     path
+     (apply #'%lines
+            (append (list "#!/bin/sh"
+                          (format nil "[ \"$1\" = --version ] && { echo '~a'; exit 0; }" version)
+                          (format nil "printf 'miser|%s|%s\\n' \"${CL_REPO_SAVE_IMAGE:--}\" \"$*\" >> '~a'"
+                                  (%env-log env))
+                          "if [ -n \"${CL_REPO_SAVE_IMAGE:-}\" ]; then"
+                          "  cat > \"$CL_REPO_SAVE_IMAGE\" <<'IMAGE'"
+                          (first image) project)
+                    (rest image)
+                    (list "IMAGE"
+                          "  chmod +x \"$CL_REPO_SAVE_IMAGE\""
+                          "  exit 0"
+                          "fi"
+                          project))))
+    (uiop:native-namestring path)))
+
+(defun %miser-calls (env)
+  (remove-if-not (lambda (line) (uiop:string-prefix-p "miser|" line)) (%calls env)))
+
+(deftest issue-630-a-host-lisp-runs-the-client
+  "CL_REPO_HOST_LISP: that Miser builds and is the image, under a key of its
+   own; the client hears which Lisp the projects have; ros runs nothing."
+  (%posix-only
+    (%with-env (env)
+      (let ((host (list (format nil "CL_REPO_HOST_LISP=~a" (%fake-miser env)))))
+        (multiple-value-bind (code out err) (%run env '("info" "rove") :extra-env host)
+          (declare (ignore out))
+          (ok (eql code 0) err)
+          (ok (null (%ros-calls env)) (format nil "~s" (%calls env)))
+          (ok (= 1 (length (%miser-calls env))) "one build")
+          (ok (search "miser-host.lisp" (first (%miser-calls env))) (first (%miser-calls env)))
+          (ok (probe-file (%image-path env :key "miser-dev+abc1234")))
+          (ok (equal "info rove" (car (last (%image-calls env)))) "plain arguments")
+          (ok (member "project|sbcl-bin/2.6.11|2.6.11" (%calls env) :test #'equal)
+              (format nil "~s" (%calls env))))
+        (%clear-calls env)
+        (%run env '("--dynamic-space-size" "1") :extra-env host)
+        (ok (null (%miser-calls env)) "SBCL's runtime words mean nothing to it")
+        (%clear-calls env)
+        (%run env '("info") :extra-env (list* "CL_REPO_IMAGE=0" host))
+        (ok (search "cl-repo.ros info" (first (%miser-calls env))) "no image: the script, on the host")
+        (ok (null (%image-calls env)))))))
+
+(deftest issue-630-the-host-lisp-file
+  "<config>/cl-repository/host-lisp holds the setting; the environment wins."
+  (%posix-only
+    (%with-env (env)
+      (let ((file (merge-pathnames "config/cl-repository/host-lisp" (%env-root env))))
+        (ensure-directories-exist file)
+        (with-open-file (o file :direction :output)
+          (write-line (%fake-miser env) o)))
+      (%run env '("list"))
+      (ok (%miser-calls env) "the file's Miser")
+      (ok (null (%ros-calls env)))
+      (%clear-calls env)
+      (%run env '("list") :extra-env '("CL_REPO_HOST_LISP=roswell"))
+      (ok (%ros-calls env :build) "back on Roswell's Lisp")
+      (ok (notany (lambda (line) (uiop:string-prefix-p "project|" line)) (%calls env))))))
+
+(deftest issue-630-an-unusable-host-lisp-falls-back
+  "No such file, a relative path or another program: Roswell's Lisp, a note."
+  (%posix-only
+    (%with-env (env)
+      (dolist (host (list "/nonexistent/miser" "miser" (%fake-miser env :version "SBCL 2.6.11")))
+        (%clear-calls env)
+        (multiple-value-bind (code out err)
+            (%run env '("list") :extra-env (list (format nil "CL_REPO_HOST_LISP=~a" host)))
+          (declare (ignore out))
+          (ok (eql code 0) err)
+          (ok (search "using Roswell's Lisp" err) (format nil "~a: ~a" host err))
+          (ok (null (%miser-calls env)) host)
+          (ok (%image-calls env) "the SBCL image ran"))))))
+
+(deftest issue-630-project-code-stays-on-roswells-lisp
+  "Commands that run project code in the client's own process."
+  (%posix-only
+    (%with-env (env)
+      (let ((host (list (format nil "CL_REPO_HOST_LISP=~a" (%fake-miser env)))))
+        (dolist (args '(("load" "x") ("grovel" "x") ("bundle" "x")
+                        ("test" "x" "--coverage") ("test" "x" "--coverage-min" "80")))
+          (%clear-calls env)
+          (%run env args :extra-env (cons "FAKE_MODE=done" host))
+          (ok (null (%miser-calls env)) (format nil "~{~a~^ ~}" args))
+          (ok (%image-calls env)))
+        (%clear-calls env)
+        (%run env '("test" "x") :extra-env (list* "CL_REPO_TEST_IN_PROCESS=1" "FAKE_MODE=done" host))
+        (ok (null (%miser-calls env)) "test in process")
+        (%run env '("test" "x") :extra-env (list* "FAKE_MODE=done" host))
+        (ok (%miser-calls env) "test in an image of its own")))))
 
 (defvar *elapsed* 0)
 
