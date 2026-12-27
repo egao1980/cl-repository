@@ -1250,6 +1250,22 @@ jobs:
             || { grep -aE "×|^::error" "$log" | cut -c1-500; tail -40 "$log"; exit 1; }
           tail -5 "$log"
 
+      - name: A command's whole exit code comes back (#614)
+        run: |
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          mkdir -p "$RUNNER_TEMP/exit-code" && cd "$RUNNER_TEMP/exit-code"
+          echo '(defsystem "exit-code-demo" :version "0.0.1")' > exit-code-demo.asd
+          crash() {
+            sh "$GITHUB_WORKSPACE/roswell/cl-repo" run -- pwsh -NoProfile -Command "[Environment]::Exit($1)"
+          }
+          export CL_REPO_CLIENT_TREE=install
+          status=0; CL_REPO_EXIT_CODE_FILE="$(cygpath -w "$PWD/code")" crash -1073740791 || status=$?
+          echo "status $status, file $(cat code)"
+          [ "$status" -eq 9 ] && [ "$(tr -d '\r' < code)" = -1073740791 ]
+          status=0; crash 256 2> err.log || status=$?
+          cat err.log
+          [ "$status" -eq 1 ] && grep -q "exit code was 256 (0x00000100)" err.log
+
       - name: Suite log
         if: failure()
         uses: actions/upload-artifact@v4

@@ -31,7 +31,17 @@ cat > "${work}/src/.github/actions/setup-client/setup-client.sh" <<'STUB'
 client="${CL_REPOSITORY_DEST}/cl-oci-${STUB_VERSION}"
 mkdir -p "${client}/roswell"
 : > "${client}/roswell/cl-repo.ros"
-printf '#!/bin/sh\necho "cl-repo %s $*"\n' "${STUB_VERSION}" > "${client}/roswell/cl-repo"
+# "crash CODE" ends as the real client does after a command that ended with
+# CODE: the whole code in the file, its low bits to the shell.
+cat > "${client}/roswell/cl-repo" <<CLIENT
+#!/bin/sh
+if [ "\$1" = crash ]; then
+  echo "\$2" > "\$(cygpath -u "\$CL_REPO_EXIT_CODE_FILE")"
+  exit 9
+fi
+[ "\$1" = exit ] && exit "\$2"
+echo "cl-repo ${STUB_VERSION} \$*"
+CLIENT
 STUB
 for tool in ros oras; do
   printf '#!/bin/sh\nexit 0\n' > "${work}/stubs/${tool}"
@@ -68,6 +78,15 @@ check "an upgrade there is found" \
 if [[ -f "${work}/other-bin/cl-repo.cmd" ]]; then
   check "cl-repo.cmd runs the same client" "cl-repo 2.1.0 --version" \
     "$(MSYS_NO_PATHCONV=1 cmd.exe /c "$(cygpath -w "${work}/other-bin/cl-repo.cmd")" --version 2>&1 | tr -d '\r')"
+  code_of() {  # code_of ARGS...: %ERRORLEVEL% after cl-repo.cmd ARGS
+    printf '@call "%s" %s\r\n@echo %%ERRORLEVEL%%\r\n' "$(cygpath -w "${work}/other-bin/cl-repo.cmd")" "$*" > "${work}/code.cmd"
+    MSYS_NO_PATHCONV=1 cmd.exe /c "$(cygpath -w "${work}/code.cmd")" 2>&1 | tr -d '\r'
+  }
+  check "cl-repo.cmd passes on a crash's 32 bits (#614)" "-1073740791" "$(code_of crash -1073740791)"
+  check "cl-repo.cmd passes on a small code" "3" "$(code_of exit 3)"
+  check "cl-repo.cmd passes on success" "0" "$(code_of exit 0)"
+  check "cl-repo.cmd leaves no directory behind" "" \
+    "$(ls -d "$(cygpath -u "${TEMP}")"/cl-repo-exit-* 2>/dev/null)"
 fi
 
 printf '%d checks, %d failed\n' "${checks}" "${failures}"

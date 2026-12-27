@@ -2670,6 +2670,34 @@
         (testing "the wrapper's handler is restored"
           (ok (eq before (process-protocol:get-signal :sigint)))))))
 
+(deftest issue-614-the-whole-exit-code-comes-back
+  "A Windows crash's code has 32 bits; a shell reads 8 of them."
+  (with-fixture (root cl-repository-test-support/fixtures:scratch-directory)
+    (with-fixture (setenv cl-repository-test-support/fixtures:environment)
+      (let ((file (merge-pathnames "code" root))
+            (cl-repository-client/project::*exit-code-file* nil))
+        (flet ((own (code) (cl-repository-client/project::own-exit-code code))
+               (route (value)
+                 (funcall setenv "CL_REPO_EXIT_CODE_FILE" value)
+                 (cl-repository-client/project:take-exit-code-file)))
+          (testing "no shell between: the same 32 bits, signed"
+            (ok (equal (mapcar #'own '(3221226505 -1073740791 256 4294967295 7))
+                       '(-1073740791 -1073740791 256 -1 7))))
+          (testing "cl-repo.cmd reads the code from its file"
+            (ok (route (uiop:native-namestring file)))
+            (ng (process-protocol:environment-variable "CL_REPO_EXIT_CODE_FILE")
+                "no child sees the file")
+            (ok (eql 3 (own 3)))
+            (ng (probe-file file) "a code of 8 bits needs no file")
+            (ok (eql 9 (own 3221226505)))
+            (ok (string= "-1073740791" (uiop:read-file-line file))))
+          (testing "a shell: the error output has the code, and it is not 0"
+            (route "-")
+            (let* ((code nil)
+                   (said (with-output-to-string (*error-output*) (setf code (own 256)))))
+              (ok (eql 1 code))
+              (ok (search "256 (0x00000100)" said) said))))))))
+
 (deftest a-test-image-killed-by-a-signal-says-so
   "#210: exit code 137 is signal 9, not a failed assertion."
   (let ((m (princ-to-string (make-condition 'cl-repository-client/project:tests-failed

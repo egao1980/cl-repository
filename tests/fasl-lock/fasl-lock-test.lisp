@@ -226,3 +226,44 @@
               (uiop:terminate-process (cdr image) :urgent t)
               (uiop:wait-process (cdr image))))
           (delete-scratch-directory dir))))))
+
+(deftest issue-626-abcl-leaves-no-copies-of-fasls
+  "ABCL loads a private copy of each fasl. An image deletes its copies at
+   exit; those of an image that was killed go with the next image's load."
+  (let ((lisps (remove-if-not (lambda (name) (search "abcl" name :test #'char-equal))
+                              (mapcar #'first (lisps)))))
+    (unless lisps (skip "no ABCL here"))
+    (dolist (lisp lisps)
+      (let* ((dir (fresh-directory "c"))
+             (src (merge-pathnames "src/" dir))
+             (out (merge-pathnames "out/" dir))
+             (temp (merge-pathnames "temp/" dir)))
+        (flet ((image (name exit)
+                 "The exit code of an image that loads the system, then does EXIT."
+                 (finish (launch lisp
+                                 (child-forms
+                                  (format nil "(setf uiop:*temporary-directory* ~s)" (namestring temp))
+                                  (format nil "(progn (asdf:initialize-source-registry '(:source-registry (:directory ~s) :ignore-inherited-configuration)) (asdf:initialize-output-translations '(:output-translations (~s (~s :implementation)) :ignore-inherited-configuration)) (asdf:load-system \"copy-626\"))"
+                                          (namestring src) (namestring src) (namestring out))
+                                  exit)
+                                 (merge-pathnames name dir))
+                         120))
+               (copies ()
+                 (mapcar #'file-namestring
+                         (uiop:directory* (merge-pathnames "cl-repo-*.*" temp)))))
+          (unwind-protect
+               (progn
+                 (mapc #'ensure-directories-exist (list src out temp))
+                 (with-open-file (o (merge-pathnames "copy-626.asd" src) :direction :output)
+                   (format o "(defsystem \"copy-626\" :components ((:file \"a\")))~%"))
+                 (with-open-file (o (merge-pathnames "a.lisp" src) :direction :output)
+                   (format o "(defun cl-user::copy-626 () 1)~%"))
+                 (let ((code (image "exits.out" "(uiop:quit 0)")))
+                   (ok (eql 0 code) (explain (eql 0 code) lisp (merge-pathnames "exits.err" dir))))
+                 (ok (null (copies)) (format nil "~a: an image that exits: ~s" lisp (copies)))
+                 (image "halts.out" "(java:jcall \"halt\" (java:jstatic \"getRuntime\" \"java.lang.Runtime\") 3)")
+                 (ok (= 1 (length (copies)))
+                     (format nil "~a: a killed image leaves its copy: ~s" lisp (copies)))
+                 (image "next.out" "(uiop:quit 0)")
+                 (ok (null (copies)) (format nil "~a: the next image deletes it: ~s" lisp (copies))))
+            (delete-scratch-directory dir)))))))

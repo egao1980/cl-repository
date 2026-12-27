@@ -366,21 +366,67 @@
   (defvar *loading-archive* nil
     "The component and private archive for this LOAD-OP, or NIL.")
 
+  (defvar *dead-archives-deleted* nil
+    "True once this image has run DELETE-DEAD-IMAGES-ARCHIVES.")
+
+  (defun archive-directory ()
+    "The java.nio.file.Path of the directory for the private archives."
+    (java:jcall "toPath" (java:jnew "java.io.File"
+                                    (uiop:native-namestring (uiop:temporary-directory)))))
+
+  (defun jvm-pid ()
+    "This JVM's process id, or NIL before Java 9."
+    (ignore-errors
+      (java:jcall (java:jmethod "java.lang.ProcessHandle" "pid")
+                  (java:jstatic "current" "java.lang.ProcessHandle"))))
+
+  (defun pid-running-p (pid)
+    "Whether a process has PID."
+    (java:jcall "isPresent" (java:jstatic "of" "java.lang.ProcessHandle" pid)))
+
+  (defun delete-dead-images-archives ()
+    "Delete the archives (cl-repo-<pid>-<n>.abcl) of JVMs that are gone. A JVM
+     deletes its own when it exits; one that was killed cannot (#626). Once
+     per image. Best effort: a load never fails over it."
+    (unless *dead-archives-deleted*
+      (setf *dead-archives-deleted* t)
+      (ignore-errors
+        (let ((stream (java:jstatic (java:jmethod "java.nio.file.Files" "newDirectoryStream"
+                                                  "java.nio.file.Path" "java.lang.String")
+                                    "java.nio.file.Files" (archive-directory) "cl-repo-*-*.abcl")))
+          (unwind-protect
+               (loop with files = (java:jcall (java:jmethod "java.lang.Iterable" "iterator") stream)
+                     while (java:jcall (java:jmethod "java.util.Iterator" "hasNext") files)
+                     do (let* ((file (java:jcall (java:jmethod "java.nio.file.Path" "toFile")
+                                                 (java:jcall (java:jmethod "java.util.Iterator" "next") files)))
+                               (name (java:jcall "getName" file))
+                               (end (position #\- name :start 8))
+                               (pid (ignore-errors (parse-integer name :start 8 :end end))))
+                          (when (and pid (not (pid-running-p pid)))
+                            (java:jcall "delete" file))))
+            (java:jcall (java:jmethod "java.io.Closeable" "close") stream))))))
+
   (defun snapshot-archive (fasl)
     "ABCL reads classes lazily, even after LOAD has returned (#443).
      Keep each generation it loads until JVM exit. The shared archive
-     is then free for another compiler to replace, even on Windows."
-    (let* ((temp (java:jstatic "createTempFile" "java.nio.file.Files"
-                               "cl-repo-" ".abcl"
+     is then free for another compiler to replace, even on Windows.
+     Files.copy, not UIOP:COPY-FILE: ABCL's :SUPERSEDE leaves the file it
+     replaces beside the new one, as .bak (#626)."
+    (delete-dead-images-archives)
+    (let* ((pid (jvm-pid))
+           (temp (java:jstatic "createTempFile" "java.nio.file.Files" (archive-directory)
+                               (format nil "cl-repo-~@[~d-~]" pid) ".abcl"
                                (java:jnew-array "java.nio.file.attribute.FileAttribute" 0)))
            (file (java:jcall "toFile" temp))
-           (path (uiop:parse-native-namestring (java:jcall "getAbsolutePath" file))))
+           (source (java:jnew "java.io.File" (uiop:native-namestring fasl))))
       (java:jcall "deleteOnExit" file)
-      (uiop:copy-file fasl path)
+      (java:jstatic "copy" "java.nio.file.Files" (java:jcall "toPath" source) temp
+                    (java:jnew-array-from-list
+                     "java.nio.file.CopyOption"
+                     (list (java:jfield "java.nio.file.StandardCopyOption" "REPLACE_EXISTING"))))
       ;; ASDF also consults INPUT-FILES when recording the action stamp.
-      (java:jcall "setLastModified" file
-                  (java:jcall "lastModified" (java:jnew "java.io.File" (uiop:native-namestring fasl))))
-      path))
+      (java:jcall "setLastModified" file (java:jcall "lastModified" source))
+      (uiop:parse-native-namestring (java:jcall "getAbsolutePath" file))))
 
   (defmethod asdf:input-files :around ((o asdf:load-op) (c asdf:cl-source-file))
     "Only LOAD sees the snapshot. ASDF still plans against the shared file."

@@ -394,6 +394,8 @@ Not covered yet: app bundles (`.app`, Windows GUI, AppImage, installers), CCL an
 
 **Errors exit non-zero.** When stdin is not a terminal (CI, a pipe, `</dev/null`), the Lisp that `cl-repo run` / `cl-repo ros` starts has its debugger off: an unhandled error prints, with a backtrace on SBCL, and exits 1 (#413). Before, the debugger read EOF and the Lisp exited 0, so a failed CI step passed. At a terminal the debugger stays. `CL_REPO_DEBUGGER=1` keeps it anywhere, `CL_REPO_DEBUGGER=0` turns it off anywhere.
 
+**Windows exit codes.** `cl-repo run` exits with its command's code. `cl-repo.cmd` passes on all 32 bits, so a crash (`-1073740791`, 0xC0000409) differs from a failed test (#614). Git Bash reads only 8 bits of any exit code: there `cl-repo run` prints a larger code on the error output and exits non-zero. A `cl-repo.cmd` installed before 0.52.0 needs `install.sh` once more.
+
 **A child Lisp gets the image's setup.** `cl-repo test` (the test image, or the client's own process with `CL_REPO_TEST_IN_PROCESS=1`) and `cl-repo run` set `CL_REPO_IMAGE_SETUP` to a Lisp file of the image's setup forms: ASDF, the fasl root and its lock, quiet-deps, the source registry, the own copies (#527). The `cl-repo run` file holds the run image's whole startup form, its debugger switch included (#413). A Lisp the suite or the command starts loads it and sees the same systems and fasls; it needs no client package, and loading it twice does no harm:
 
 ```lisp
@@ -476,6 +478,8 @@ A package's dependencies are those of its primary system. When a secondary syste
 `cl-repo install` and `sync` never remove a version from the store. `cl-repo prune` lists the versions nothing uses any more and how much space they take; `cl-repo prune --delete` removes them. Published copies the own overlay installed under `own-overlay/systems/` are pruned too: each system keeps its newest.
 
 `prune` also lists compiled files whose source directories have disappeared. It reports cl-repo and plain ASDF caches separately, with sizes. `--delete` removes these files and any directories they leave empty. Missing top-level directories and unavailable volumes under `/Volumes`, `/mnt` or `/media` are skipped. `--dry-run` always prevents deletion.
+
+On ABCL each image loads private copies of its fasls and deletes them when it exits; the copies of an image that was killed go when the next ABCL image loads a system. `prune` also lists the copies that clients up to 0.51.0 left in the temporary directory.
 
 ```sh
 cl-repo prune                         # list only

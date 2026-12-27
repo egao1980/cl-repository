@@ -113,7 +113,8 @@
            #:test-lisp-unavailable
            #:no-tests-ran
            #:*no-tests-conditions*
-           #:image-setup-file))
+           #:image-setup-file
+           #:take-exit-code-file))
 (in-package :cl-repository-client/project)
 
 (defvar *default-ql-dist* "https://beta.quicklisp.org/dist/quicklisp.txt"
@@ -2355,6 +2356,37 @@ install tree, since the project's .asd is read in this image."
       (when installed
         (ignore-errors (set-signal :sigint saved))))))
 
+(defvar *exit-code-file* nil
+  "Where the caller of this process reads the whole of a command's exit code
+   (TAKE-EXIT-CODE-FILE).")
+
+(defun take-exit-code-file ()
+  "Take CL_REPO_EXIT_CODE_FILE out of the environment, so no child writes to
+   it, and keep it in *EXIT-CODE-FILE*. roswell/cl-repo sets it on Windows,
+   where a shell reads 8 of the 32 bits of an exit code: the file cl-repo.cmd
+   reads the whole code from, or - when it was not started by cl-repo.cmd."
+  (let ((value (process-protocol:environment-variable "CL_REPO_EXIT_CODE_FILE")))
+    (setf *exit-code-file* (and (plusp (length value)) value))
+    (when value
+      (process-protocol:unset-environment-variable "CL_REPO_EXIT_CODE_FILE"))
+    *exit-code-file*))
+
+(defun own-exit-code (code)
+  "The code to exit with after a command ended with CODE: the same 32 bits,
+   signed. Windows gives a crash's NTSTATUS, 3221226505, and a Lisp exits with
+   a signed 32-bit integer (#614). Through a shell (*EXIT-CODE-FILE*) a code it
+   would cut goes to the file, or to the error output when there is none, and
+   the result is its low 8 bits, never 0."
+  (let ((signed (- (mod (+ code (expt 2 31)) (expt 2 32)) (expt 2 31))))
+    (cond ((or (null *exit-code-file*) (<= 0 signed 255)) signed)
+          (t (if (string= *exit-code-file* "-")
+                 (format *error-output* "~&cl-repo: the command's exit code was ~d (0x~8,'0x)~%"
+                         signed (ldb (byte 32 0) signed))
+                 (with-open-file (out (uiop:parse-native-namestring *exit-code-file*)
+                                      :direction :output :if-exists :supersede)
+                   (format out "~d~%" signed)))
+             (max 1 (ldb (byte 8 0) signed))))))
+
 (defun cmd-run (argv &key (directory (uiop:getcwd)) system overlay (own-overlay t))
   "Sync (SYSTEM, else every project system), then exec ARGV. A lisp
    implementation is started with the source registry already configured.
@@ -2382,7 +2414,7 @@ install tree, since the project's .asd is read in this image."
                   (list form)
                   (lambda () (run-foreground-command (cons (first argv) args))))))
       (unless (zerop code)
-        (uiop:quit code)))))
+        (uiop:quit (own-exit-code code))))))
 
 (defparameter *lisp-commands* '("ros" "sbcl" "ccl" "ecl" "abcl")
   "Commands that `cl-repo <lisp> …` runs as `cl-repo run -- <lisp> …`.")

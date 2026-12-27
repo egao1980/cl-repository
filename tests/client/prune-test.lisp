@@ -50,6 +50,8 @@
   `(with-fixture (,root scratch-store)
      (let ((cl-repository-client/installer::*systems-root* ,root)
            (*fasl-root* (merge-pathnames "fasl/" ,root))
+           (cl-repository-client/prune::*temporary-directories*
+             (list (merge-pathnames "tmp/" ,root)))
            (*installs* 0))
        ,@body)))
 
@@ -271,3 +273,34 @@
           (ok (notany #'uiop:directory-exists-p gone))
           (dolist (dir (list keep offline volume))
             (ok (probe-file (merge-pathnames "code.fasl" dir)))))))))
+
+(deftest issue-626-abandoned-abcl-copies-go
+  (with-store (root)
+    (let* ((dir (merge-pathnames "tmp/" root))
+           (cl-repository-client/prune::*temporary-directories* (list dir)))
+      (ensure-directories-exist dir)
+      (labels ((path (name) (uiop:parse-native-namestring
+                             (concatenate 'string (uiop:native-namestring dir) name)))
+               (seed (name text &optional old)
+                 (with-open-file (out (path name) :direction :output)
+                   (write-string text out))
+                 (when old
+                   (uiop:run-program (list "touch" "-t" "202001010000"
+                                           (uiop:native-namestring (path name))))))
+               (there (&rest names) (every (lambda (n) (probe-file (path n))) names)))
+        ;; a copy has the date of its fasl, its .bak the date it was made
+        (seed "cl-repo-11.abcl" "old" t)
+        (seed "cl-repo-11.abcl.bak" "" t)
+        (seed "cl-repo-12.abcl" "in use" t)
+        (seed "cl-repo-12.abcl.bak" "")
+        (seed "cl-repo-13.abcl.bak" "")
+        (let ((kept '("cl-repo-77-14.abcl" "cl-repo-x.abcl" "cl-repo-15.txt" "other-16.abcl")))
+          (dolist (name kept) (seed name "keep" t))
+          (let ((out (with-output-to-string (s) (cmd-prune :directory root :stream s))))
+            (ok (search "3 abandoned ABCL files" out) out)
+            (ok (search "--delete" out) out)
+            (ok (there "cl-repo-11.abcl" "cl-repo-13.abcl.bak") "only listed"))
+          (cmd-prune :delete t :directory root :stream (make-broadcast-stream))
+          (ok (notany #'there '("cl-repo-11.abcl" "cl-repo-11.abcl.bak" "cl-repo-13.abcl.bak")))
+          (ok (there "cl-repo-12.abcl" "cl-repo-12.abcl.bak") "made less than a week ago")
+          (ok (apply #'there kept)))))))
