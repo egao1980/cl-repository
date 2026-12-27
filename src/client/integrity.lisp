@@ -3,7 +3,7 @@
   (:import-from :cl-oci/runtime #:*quiet* #:msg)
   (:import-from :cl-oci/digest #:compute-file-digest #:format-digest)
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:with-data-syntax
-                #:read-sexp-file #:temp-file-name-p)
+                #:read-sexp-file #:temp-file-name-p #:sorted-subdirectories)
   (:export #:record-file-manifest
            #:load-manifest
            #:verify-installed-system
@@ -174,7 +174,7 @@
   (let ((root (uiop:truename* systems-root))
         (results nil))
     (when root
-      (dolist (dir (uiop:subdirectories root))
+      (dolist (dir (sorted-subdirectories root))
         (let ((name (car (last (pathname-directory dir)))))
           (when (or (null system-name) (string-equal system-name name))
             (let ((target (if link-target
@@ -189,7 +189,7 @@
                                     (uiop:subdirectories target)))
                    (push (make-verification-result :name name :status :stale-link) results)))
                 (t
-                 (dolist (version-dir (uiop:subdirectories dir))
+                 (dolist (version-dir (sorted-subdirectories dir))
                    (let* ((version (car (last (pathname-directory version-dir))))
                           (result (verify-installed-system version-dir :name name :version version)))
                      ;; A manifest can be internally consistent yet describe

@@ -37,7 +37,7 @@
   (:import-from :cl-repository-client/target-lisps
                 #:lisp-spec-family #:lisp-spec-version #:running-lisp-p #:running-lisp-family
                 #:*target-lisps* #:*install-target* #:run-targets #:target-families #:command-roswell-lisp
-                #:make-target #:target-family #:target-features #:target-systems)
+                #:make-target #:target-family #:target-features #:target-systems #:*project-lisp*)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:registry-search #:output-translations-form #:fasl-lock-form
                 #:quiet-deps-form
@@ -288,7 +288,9 @@
   (cl-repository-client/asdf-integration:refresh-own-copies))
 
 (defun top-level-asds (directory)
-  (directory (merge-pathnames "*.asd" (uiop:ensure-directory-pathname directory))))
+  "The .asd files of DIRECTORY by name: not every Lisp's DIRECTORY sorts."
+  (sort (directory (merge-pathnames "*.asd" (uiop:ensure-directory-pathname directory)))
+        #'string< :key #'namestring))
 
 (defun secondary-system-name-p (name)
   (find #\/ name))
@@ -1702,11 +1704,12 @@ install tree, since the project's .asd is read in this image."
 (defun test-lisp-spec (&optional lisp)
   "The Roswell Lisp name the suite should run on, or NIL for the running
    Lisp. LISP (--lisp) wins; :LOCAL (a bare --lisp) means the running Lisp;
-   else CL_REPOSITORY_LISP when it is not empty."
-  (cond ((eq lisp :local) nil)
+   else CL_REPOSITORY_LISP when it is not empty. A hosted client names the
+   project's Lisp where it would say the running one (#630)."
+  (cond ((eq lisp :local) *project-lisp*)
         ((and (stringp lisp) (plusp (length lisp))) lisp)
         (t (let ((env (uiop:getenv "CL_REPOSITORY_LISP")))
-             (and env (plusp (length env)) env)))))
+             (if (and env (plusp (length env))) env *project-lisp*)))))
 
 (defparameter *sbcl-runtime-options*
   '(("--core" . 1) ("--dynamic-space-size" . 1) ("--control-stack-size" . 1)
@@ -2279,7 +2282,8 @@ install tree, since the project's .asd is read in this image."
         (handler-case (and (funcall isatty 0) t)
           (error () t))
         t))
-  #-sbcl t)
+  #+miser (interactive-stream-p uiop:*stdin*)
+  #-(or sbcl miser) t)
 
 (defun debugger-wanted-p ()
   "Whether the Lisp `cl-repo run` / `cl-repo ros` starts keeps its debugger

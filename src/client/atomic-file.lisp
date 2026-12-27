@@ -5,8 +5,14 @@
            #:read-sexp-file
            #:read-sexp-forms
            #:temp-file-name-p
-           #:remove-stale-temp-files))
+           #:remove-stale-temp-files
+           #:sorted-subdirectories))
 (in-package :cl-repository-client/atomic-file)
+
+(defun sorted-subdirectories (directory)
+  "The subdirectories of DIRECTORY by name: DIRECTORY sorts them on SBCL, not
+   on every Lisp, and what cl-repo prints is the same on each."
+  (sort (copy-list (uiop:subdirectories directory)) #'string< :key #'namestring))
 
 (defvar *stale-temp-age* 3600
   "Seconds after which a temp file of the current naming scheme counts as left
@@ -156,6 +162,14 @@
         (walk (uiop:ensure-directory-pathname directory))))
     count))
 
+(defvar *data-pprint-dispatch*
+  (let ((table (copy-pprint-dispatch nil)))
+    (set-pprint-dispatch 'cons (lambda (stream list) (pprint-fill stream list)) 10 table)
+    table)
+  "Lists are filled, whatever they start with. The standard tables lay out a
+   list as a call in ways that differ between Lisps, and a lock file is the
+   same bytes from each (#630).")
+
 (defmacro with-data-syntax (&body body)
   "Run BODY with fixed reader and printer variables for cl-repo's data files
    (cl-repo.lock, cl-repo.conf, file manifests, caches), whatever the
@@ -169,7 +183,8 @@
              (*print-readably* nil)
              (*print-case* :downcase)
              (*print-pretty* t)
-             (*print-right-margin* 80))
+             (*print-right-margin* 80)
+             (*print-pprint-dispatch* *data-pprint-dispatch*))
          ,@body)))
 
 (defun read-sexp-file (path)

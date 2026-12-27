@@ -4,6 +4,8 @@
   (:import-from :cl-oci/platform #:platform-os #:platform-architecture)
   (:import-from :cl-oci/annotations #:+cl-implementation+ #:+cl-overlay-name+)
   (:import-from :cl-oci/image-index #:image-index-manifests)
+  (:import-from :cl-repository-client/target-lisps
+                #:*project-lisp* #:running-features #:running-lisp-family)
   (:export #:detect-local-platform
            #:features-os
            #:features-arch
@@ -45,17 +47,20 @@
           (t nil))))
 
 (defun detect-local-os ()
-  "OCI platform os of the running Lisp, from its *FEATURES*."
-  (features-os *features*))
+  "OCI platform os of the running Lisp, from its features."
+  (features-os (running-features)))
 
 (defun detect-local-arch ()
-  "OCI platform architecture of the running Lisp, from its *FEATURES*: the
+  "OCI platform architecture of the running Lisp, from its features: the
    architecture of the natives it can load, whatever the machine runs."
-  (features-arch *features*))
+  (features-arch (running-features)))
 
 (defun detect-local-implementation ()
-  "Detect current CL implementation name."
-  (string-downcase (lisp-implementation-type)))
+  "The CL implementation name overlays are chosen for: this Lisp's, or the
+   project's Lisp in a hosted client (#630)."
+  (if *project-lisp*
+      (running-lisp-family)
+      (string-downcase (lisp-implementation-type))))
 
 (defun detect-local-platform ()
   "Returns (values os architecture implementation)."

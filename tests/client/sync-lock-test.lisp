@@ -699,6 +699,10 @@
                      :direction :output :if-exists :supersede)
     (format o "(defsystem ~s :depends-on ~s)~%" *project* depends-on)))
 
+(defun write-text (path text)
+  (with-open-file (o path :direction :output :if-exists :supersede)
+    (write-string text o)))
+
 (defun preinstall (name version)
   "Install NAME VERSION as an earlier sync or `cl-repo install` would have,
    its digest recorded."
@@ -2551,11 +2555,17 @@
 
 (defun fake-lisp-features (spec)
   (incf *feature-asks*)
-  (if (string= (cl-repository-client/target-lisps:lisp-spec-family spec) "fakelisp")
-      '(:features (:cl-repo-fakelisp :common-lisp)
-        :systems ("asdf" "cl-repo-fakelisp-ffi" "uiop"))
-      (error 'cl-repository-client/target-lisps:lisp-features-unavailable
-             :lisp spec :reason "no such Lisp in the test")))
+  (let ((family (cl-repository-client/target-lisps:lisp-spec-family spec))
+        ;; UIOP asks *FEATURES* for the system at run time
+        (os (intersection '(:unix :darwin :linux :windows :os-unix :os-macosx :os-windows) *features*)))
+    (cond ((string= family "fakelisp")
+           `(:features (:cl-repo-fakelisp :common-lisp ,@os)
+             :systems ("asdf" "cl-repo-fakelisp-ffi" "uiop")
+             :packages ("COMMON-LISP" "CL" "CL-REPO-FAKELISP-GRAY")))
+          ((string= family "otherlisp")
+           `(:features (:common-lisp ,@os) :systems ("asdf" "uiop") :packages ("COMMON-LISP" "CL")))
+          (t (error 'cl-repository-client/target-lisps:lisp-features-unavailable
+                    :lisp spec :reason "no such Lisp in the test")))))
 
 (defun call-with-fake-lisp (dir thunk)
   (let ((*spec* (append *spec* '(("cl-repo-lk-s" ("1.0")) ("cl-repo-lk-e" ("1.0")))))
@@ -2716,6 +2726,116 @@
     (ok (installed-p *calls* "cl-repo-lk-e") "lk-e installed")
     (ok (equal '("fakelisp") (lock-lisps dir "cl-repo-lk-e")) "and locked for fakelisp")))
 
+;;; A client that only hosts (#630): it runs on one Lisp, projects belong to
+;;; another (*PROJECT-LISP*, here fakelisp/1.0).
+
+(defmacro with-hosted-client ((dir) &body body)
+  `(with-fake-lisp (,dir)
+     (let ((cl-repository-client/target-lisps:*project-lisp* "fakelisp/1.0"))
+       ,@body)))
+
+(deftest issue-630-a-hosted-client-locks-for-the-project-lisp-alone
+  "The sync installs and locks what the project's Lisp selects, into the
+   default store, and the lock names no Lisp: the file a client running on
+   that Lisp writes."
+  (with-hosted-client (dir)
+    (let ((calls (sync dir)))
+      (ok (installed-p calls "cl-repo-lk-e") "lk-e installed")
+      (ng (installed-p calls "cl-repo-lk-s") "lk-s, the hosting Lisp's, not")
+      (ok (equal '("cl-repo-lk-a" "cl-repo-lk-b" "cl-repo-lk-e") (mapcar #'first (lock-of dir)))
+          (format nil "lock: ~s" (lock-of dir)))
+      (ok (eq :none (recorded-lisps dir)) "no Lisps record")
+      (ok (null (lock-lisps dir "cl-repo-lk-e")) "no :lisps entries")
+      (ok (quiet-p (sync dir :locked t)) "the lock is current")
+      (ok (quiet-p (sync dir :lisp :local :locked t)) "a bare --lisp is the project's Lisp"))))
+
+(deftest issue-630-the-project-lisps-own-systems-are-present
+  "A system the project's Lisp ships is neither installed nor locked."
+  (with-hosted-client (dir)
+    (write-asd dir (append *gated-deps* '((:feature :cl-repo-fakelisp "cl-repo-fakelisp-ffi"))))
+    (let ((calls (sync dir)))
+      (ok (null (sync-error dir)) "the sync passes")
+      (ng (installed-p calls "cl-repo-fakelisp-ffi") "not installed")
+      (ng (lock-entry-of dir "cl-repo-fakelisp-ffi") "nor locked"))))
+
+(deftest issue-630-a-hosted-client-and-another-lisp
+  "--lisp otherlisp/1.0: the union of the project's Lisp and that one; the
+   hosting Lisp is in neither the lock nor its record."
+  (with-hosted-client (dir)
+    (sync dir :lisp "otherlisp/1.0")
+    (ok (equal '("fakelisp" "otherlisp") (recorded-lisps dir))
+        (format nil "~s" (recorded-lisps dir)))
+    (ok (equal '("fakelisp") (lock-lisps dir "cl-repo-lk-e")))
+    (ok (equal '("otherlisp") (lock-lisps dir "cl-repo-lk-s")))))
+
+(deftest issue-630-a-hosted-client-tests-on-the-project-lisp
+  "`cl-repo test` with no --lisp starts the project's Lisp through ros, also
+   for a spec of the hosting Lisp's own family."
+  (with-hosted-client (dir)
+    (setf *calls* (make-calls))
+    (forget-systems)
+    (let ((started '()))
+      (with-stubs ((cl-repository-client/project::run-test-image
+                    (lambda (command &rest args)
+                      (declare (ignore args))
+                      (push command started)
+                      t)))
+        (let ((cl-repository-client/project:*test-in-subprocess* t))
+          (cmd-test :directory dir)))
+      (ok (equal '("ros" "-L" "fakelisp/1.0") (subseq (first started) 0 3))
+          (format nil "~s" started)))
+    (ng (cl-repository-client/target-lisps:running-lisp-p
+         (string-downcase (symbol-name (uiop:implementation-type))))
+        "no spec names the hosting Lisp: it runs no project code")
+    (ok (equal "fakelisp" (nth-value 2 (cl-repository-client/platform-resolver:detect-local-platform)))
+        "overlays are chosen for the project's Lisp")))
+
+(deftest issue-630-a-project-lisp-that-cannot-be-asked-is-an-error
+  "No guess from the hosting Lisp's features."
+  (with-hosted-client (dir)
+    (let ((cl-repository-client/target-lisps:*project-lisp* "nolisp/1.0"))
+      (ok (signals (sync dir) 'cl-repository-client/target-lisps:lisp-features-unavailable)))))
+
+(deftest issue-630-inferred-dependencies-are-the-project-lisps
+  "ASDF reads the DEFPACKAGE of a package-inferred system's files with the
+   hosting Lisp's features (rove: dissect off SBCL). The walk takes the
+   project Lisp's reading of it."
+  (with-hosted-client (dir)
+    (write-text (merge-pathnames "cl-repo-lk-pi.asd" dir)
+                "(defsystem \"cl-repo-lk-pi\" :class :package-inferred-system :depends-on (\"cl-repo-lk-pi/main\"))")
+    (write-text (merge-pathnames "main.lisp" dir)
+                (format nil "(defpackage :cl-repo-lk-pi/main (:use :cl)~%  ~
+                             #+cl-repo-fakelisp (:import-from :cl-repo-lk-e)~%  ~
+                             #+cl-repo-fakelisp (:import-from :cl-repo-fakelisp-gray)~%  ~
+                             #-cl-repo-fakelisp (:import-from :cl-repo-lk-s))"))
+    (asdf:load-asd (merge-pathnames "cl-repo-lk-pi.asd" dir))
+    (unwind-protect
+         (let* ((asdf/session:*asdf-session* nil) ; the test-op's session keeps what FIND-SYSTEM answered
+                (closure (nth-value 2 (cl-repository-client/quickload::collect-missing-asdf-deps
+                                       '("cl-repo-lk-pi/main")))))
+           (ok (member "cl-repo-lk-e" closure :test #'string=) (format nil "~s" closure))
+           (ng (member "cl-repo-lk-s" closure :test #'string=) "nothing of the hosting Lisp")
+           (ng (member "cl-repo-fakelisp-gray" closure :test #'string=) "a package of the project's Lisp is no system"))
+      (asdf:clear-system "cl-repo-lk-pi/main")
+      (asdf:clear-system "cl-repo-lk-pi"))))
+
+(deftest issue-630-a-lock-has-one-layout
+  "The bytes of a lock do not depend on the pretty printer of the Lisp that
+   writes it."
+  (let ((digest (format nil "sha256:~64,,,'aa" "")))
+    (ok (equal (format nil "((:system \"rove\" :version \"0.16.3\" :index-digest~%  ~
+                            \"~a\"~%  :registry \"https://ghcr.io\")~% (:system \"b\" :version \"1\"))~%~
+                            (:inputs~% ((\"ip-protocol.asd\"~%   \"~a\")))"
+                       digest digest)
+               (with-output-to-string (s)
+                 (cl-repository-client/atomic-file:with-data-syntax
+                   (prin1 `((:system "rove" :version "0.16.3" :index-digest ,digest
+                             :registry "https://ghcr.io")
+                            (:system "b" :version "1"))
+                          s)
+                   (terpri s)
+                   (prin1 `(:inputs (("ip-protocol.asd" ,digest))) s)))))))
+
 (deftest issue-469-install-with-lisp-walks-that-lisps-dependencies
   "`cl-repo install lk-g --lisp fakelisp/1.0`: lk-g's gated dependencies
    for both Lisps; without --lisp, the running Lisp's only. Run in DIR:
@@ -2763,7 +2883,7 @@
     (unwind-protect
          (progn
            (cl-repository-client/target-lisps:clear-lisp-features-cache)
-           (ok (equal '(:cl-repo-fakelisp :common-lisp)
+           (ok (equal (let ((*feature-asks* 0)) (getf (fake-lisp-features "fakelisp/1.0") :features))
                       (cl-repository-client/target-lisps:lisp-features "fakelisp/1.0")))
            (cl-repository-client/target-lisps:lisp-features "fakelisp/1.0")
            (cl-repository-client/target-lisps:clear-lisp-features-cache)

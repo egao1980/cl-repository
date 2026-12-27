@@ -2,6 +2,7 @@
   (:use :cl)
   (:import-from :cl-oci/runtime #:*quiet* #:*dry-run* #:msg)
   (:import-from :cl-repository-client/target-lisps #:*target-lisps* #:*install-target* #:run-targets)
+  (:import-from :cl-repository-client/atomic-file #:sorted-subdirectories)
   (:import-from :cl-oci-client/registry #:parse-reference #:registry
                 #:registry-request)
   (:import-from :cl-repository-client/registry-auth #:pull-registry #:absent-package-error-p)
@@ -147,12 +148,12 @@
 (defun cmd-list-local ()
   (let ((root (systems-root)))
     (if (probe-file root)
-        (dolist (system-dir (uiop:subdirectories root))
+        (dolist (system-dir (sorted-subdirectories root))
           (let ((name (car (last (pathname-directory system-dir)))))
             ;; Detect symlinks
             (let ((is-link (not (equal (namestring system-dir)
                                        (namestring (truename system-dir))))))
-              (dolist (version-dir (uiop:subdirectories system-dir))
+              (dolist (version-dir (sorted-subdirectories system-dir))
                 (let ((ver (car (last (pathname-directory version-dir)))))
                   (if is-link
                       (msg "~&~a ~a (-> ~a)~%" name ver

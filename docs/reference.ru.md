@@ -44,6 +44,8 @@ Quicklisp отлично подходит для старта с библиот�
 
 Команда `cl-repo` запускает SBCL с кучей 4096 MB, как `sbcl-dynamic-space-mb` в CI (SBCL на macOS по умолчанию берёт 1 GB, и холодная компиляция большого набора тестов может её исчерпать). По умолчанию тестовый образ получает тот же размер. `CL_REPO_DYNAMIC_SPACE_MB=<MB>` задаёт другой размер. Пустое значение или `0` оставляет его Roswell и SBCL.
 
+**Lisp самого клиента (#630).** `CL_REPO_HOST_LISP=<абсолютный путь к исполняемому файлу miser>` или этот путь единственной строкой в `~/.config/cl-repository/host-lisp` (`$XDG_CONFIG_HOME`) запускает сам клиент на [Miser](https://github.com/coalton-lang/miser). Переменная важнее файла; `roswell` или пустое значение означает Lisp по умолчанию в Roswell. Проекты остаются на Lisp по умолчанию в Roswell: `cl-repo.lock`, оверлеи и тестовый образ не меняются. Для `load`, `grovel`, `bundle`, `test --coverage` и `test` с `CL_REPO_TEST_IN_PROCESS` клиенту нужен Lisp проекта, поэтому они остаются на Lisp из Roswell. Если файла нет, это не Miser или система — Windows, `cl-repo` сообщает об этом и берёт Lisp из Roswell.
+
 ## Клиент через oras
 
 Клиент — обычный OCI-образ, поэтому `oras` может скачать его без `install.sh`: чтобы закрепить версию, положить клиент в свой каталог или загрузить его в свой Lisp.
@@ -577,6 +579,7 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_IMAGE_SETUP` | Задают `cl-repo test` / `cl-repo run`: файл настройки образа, который дочерний Lisp загружает через `load` ([Запуск Lisp](#запуск-lisp)) |
 | `CL_REPO_TEST_MARKER` | Задаёт команда `cl-repo` для `test`: файл-маркер завершения |
 | `CL_REPO_DYNAMIC_SPACE_MB` | Исходный размер кучи SBCL для клиента и тестового образа (по умолчанию 4096) |
+| `CL_REPO_HOST_LISP` | Исполняемый файл Miser, на котором работает клиент; `roswell` — Lisp по умолчанию в Roswell |
 | `CL_REPO_HTTP_BACKEND` | `async`, `dexador` или `auto` |
 | `CL_REPO_FETCH_JOBS` | Параллельные запросы к реестру на асинхронном бэкенде (по умолчанию 8) |
 | `CL_REPO_CONFIG_CACHE` | Каталог кэша конфигов пакетов или `off` |

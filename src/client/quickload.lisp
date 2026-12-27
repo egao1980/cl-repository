@@ -19,7 +19,8 @@
   (:import-from :cl-oci/serialization #:from-json)
   (:import-from :cl-oci/config #:cl-system-config)
   (:import-from :cl-repository-client/target-lisps #:dependency-feature-p
-                #:*target-lisps* #:target-features #:target-family #:running-lisp-family)
+                #:*project-lisp* #:running-features #:project-package-p
+                #:*target-lisps* #:target-features #:target-family #:client-lisp-family)
   (:import-from :cl-repository-client/installer #:install-system #:install-result
                 #:install-result-path #:install-result-name #:install-result-version
                 #:install-result-index-digest #:install-result-source-digest
@@ -886,11 +887,31 @@
             (setf found t)
             (dolist (dep deps) (pushnew dep specs :test #'equal))))))))
 
+(defun inferred-system-p (name)
+  "True when NAME is a file of a package-inferred system: rove/main."
+  (let ((primary (asdf:primary-system-name name)))
+    (and (string/= name primary)
+         (typep (asdf:find-system primary nil) 'asdf:package-inferred-system))))
+
+(defun host-dep-specs (system)
+  "SYSTEM-DIRECT-DEP-SPECS. In a hosted client (#630) as the project's Lisp
+   infers them: ASDF takes the dependencies of a package-inferred system from
+   the DEFPACKAGE of its file, read with the *FEATURES* of this process, less
+   the packages of this Lisp. Finding the system again with the other features
+   infers them anew. The .asd itself is read before, by the hosting Lisp."
+  (let ((name (if (typep system 'asdf:system) (asdf:component-name system) (string-downcase system))))
+    (if (and *project-lisp* (inferred-system-p name))
+        (remove-if #'project-package-p
+                   (let ((*features* (running-features)))
+                     (system-direct-dep-specs (asdf:find-system name nil)))
+                   :key #'car)
+        (system-direct-dep-specs system))))
+
 (defun walk-dep-specs (system)
   "ASDF already read SYSTEM on this Lisp. For other targets replace only
    the literal dependencies, keeping inferred and computed dependencies."
-  (let ((deps (system-direct-dep-specs system)))
-    (unless (some (lambda (target) (string/= (target-family target) (running-lisp-family)))
+  (let ((deps (host-dep-specs system)))
+    (unless (some (lambda (target) (string/= (target-family target) (client-lisp-family)))
                   *target-lisps*)
       (return-from walk-dep-specs deps))
     (let* ((sys (if (typep system 'asdf:system) system (asdf:find-system system nil)))

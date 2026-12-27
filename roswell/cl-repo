@@ -23,8 +23,8 @@
 # rebuilds it. A failed build warns, records its key in <image>.failed and
 # runs the script, also in later runs while that key matches, for an hour,
 # or until a client source changes; delete <image>.failed to retry at once.
-# CL_REPO_IMAGE=0 runs the script. Lisps other than SBCL
-# run the script. Same stamp, probe and lock as lisp-workspace's
+# CL_REPO_IMAGE=0 runs the script. Lisps other than SBCL and Miser (Host Lisp
+# below) run the script. Same stamp, probe and lock as lisp-workspace's
 # scripts/lisp-mcp.sh. The install check (install.sh) builds the image.
 #
 # macOS: an application with an in-process crash reporter hands its Mach
@@ -47,6 +47,20 @@
 # overrides the size; empty or 0 leaves it to Roswell and SBCL, and in image
 # mode to the size the image was built with (saved runtime options, #566).
 # Lisps other than SBCL ignore it.
+#
+# Host Lisp (#630): the Lisp that runs the client, when it is not Roswell's
+# default one. CL_REPO_HOST_LISP, else the first line of
+# ${XDG_CONFIG_HOME:-$HOME/.config}/cl-repository/host-lisp, is the absolute
+# path of a Miser executable, or "roswell" (the default). Projects keep
+# Roswell's default Lisp: locks, overlays and test images are the same under
+# either host. The client gets that Lisp's name in CL_REPO_PROJECT_LISP.
+# Roswell's Lisp runs the client all the same, with a note when the setting
+# asks for something this start cannot do:
+#   - no executable there, or one that is not a Miser; Windows
+# and without one for commands that need the projects' Lisp in the client:
+#   load, grovel, bundle, test --coverage and test with CL_REPO_TEST_IN_PROCESS.
+# The Miser client has a saved image too, by the same rules, in its own
+# <lisp-key>: miser-<version>.
 here="$(cd "$(dirname "$0")" && pwd)"
 heap="${CL_REPO_DYNAMIC_SPACE_MB-4096}"
 case "$heap" in
@@ -76,16 +90,20 @@ ports='(progn #+(and sbcl darwin) (sb-alien:alien-funcall (sb-alien:extern-alien
 # the command's.
 testing=""
 runtime_word=""
+in_process=""
 for arg in "$@"; do
   case "$arg" in
     --) break ;;
-    test) testing=1 ;;
+    test) testing=1; [ -z "${CL_REPO_TEST_IN_PROCESS:-}" ] || in_process=1 ;;
+    --coverage*) in_process=1 ;;
     --dynamic-space-size|--control-stack-size|--tls-limit|--merge-core-pages|--no-merge-core-pages)
       runtime_word=1 ;;
   esac
 done
 
-ros_lisp() {  # sets impl and ver from Roswell's config (no Lisp starts)
+case "${1:-}" in load|grovel|bundle) in_process=1 ;; esac
+
+ros_lisp() {  # sets impl, ver and named_ver (ver as Roswell names it) from Roswell's config (no Lisp starts)
   impl="" ver=""
   _config="${ROSWELL_HOME:-$HOME/.roswell}/config"
   if [ -f "$_config" ]; then
@@ -101,6 +119,7 @@ ros_lisp() {  # sets impl and ver from Roswell's config (no Lisp starts)
     done <"$_config"
   fi
   impl="${impl:-sbcl-bin}"
+  named_ver="$ver"
   # "system" is whatever sbcl is on PATH; --version is answered by the runtime alone
   if [ "$ver" = system ]; then
     case "$impl" in
@@ -108,6 +127,41 @@ ros_lisp() {  # sets impl and ver from Roswell's config (no Lisp starts)
     esac
   fi
   :
+}
+
+find_host() {  # sets miser, the executable that hosts the client, or empty; miser_key
+  miser="${CL_REPO_HOST_LISP:-}"
+  _file="${XDG_CONFIG_HOME:-$HOME/.config}/cl-repository/host-lisp"
+  if [ -z "$miser" ] && [ -f "$_file" ]; then IFS= read -r miser <"$_file" || :; fi
+  [ "$miser" = roswell ] && miser=""
+  [ -n "$miser" ] || return 0
+  _why=""
+  case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) _why="not supported on Windows" ;; esac
+  case "$miser" in /*) ;; *) _why="not an absolute path" ;; esac
+  if [ -z "$_why" ]; then
+    if [ ! -f "$miser" ] || [ ! -x "$miser" ]; then _why="no such executable"
+    else
+      miser_key="$("$miser" --version 2>/dev/null </dev/null | head -n 1)" || miser_key=""
+      case "$miser_key" in
+        "miser "?*) miser_key="$(printf '%s' "$miser_key" | tr -c 'A-Za-z0-9.+_-' -)" ;;
+        *) _why="not a Miser executable" ;;
+      esac
+    fi
+  fi
+  if [ -n "$_why" ]; then
+    echo "cl-repo: host Lisp $miser: $_why; using Roswell's Lisp" >&2
+    miser=""
+  elif [ -n "$in_process" ]; then
+    miser=""
+  fi
+}
+
+run_script() {  # run_script SCRIPT ARGS...: the client's script on the host Lisp
+  if [ -n "$miser" ]; then
+    "$miser" -- "$here/miser-host.lisp" "$@"
+  else
+    ros ${heap:+"dynamic-space-size=$heap"} +Q -e "$ports" -- "$@"
+  fi
 }
 
 fail_key() { printf '%s %s %s %s\n' "$client" "$lisp_key" "$os" "$dest"; }
@@ -154,6 +208,7 @@ with_timeout() {  # with_timeout SECONDS CMD...: 124 or 142 when it ran out of t
 
 probe() {  # does $image start? --version, stdin closed, 20 s
   [ -x "$image" ] || return 1
+  if [ -n "$miser" ]; then with_timeout 20 "$image" --version </dev/null >/dev/null 2>&1; return; fi
   with_timeout 20 "$image" --end-runtime-options --version </dev/null >/dev/null 2>&1
 }
 
@@ -179,12 +234,14 @@ build() {  # build [rebuild|stale]: $image once, under the lock, into a temporar
   if [ ! -x "$image" ] || { [ "${1:-}" = rebuild ] && ! probe; } || { [ "${1:-}" = stale ] && stale_build; }; then
     _save="$tmp"
     if command -v cygpath >/dev/null 2>&1; then _save="$(cygpath -m "$tmp")"; fi
-    if CL_REPO_SAVE_IMAGE="$_save" ros ${heap:+"dynamic-space-size=$heap"} +Q -e "$ports" -- "$build_script" \
-         </dev/null >"$log" 2>&1 && [ -x "$tmp" ] && [ -s "$tmp" ]; then
+    CL_REPO_SAVE_IMAGE="$_save"
+    export CL_REPO_SAVE_IMAGE
+    if run_script "$build_script" </dev/null >"$log" 2>&1 && [ -x "$tmp" ] && [ -s "$tmp" ]; then
       if mv -f "$tmp" "$image"; then build_key >"$built" 2>/dev/null || true; else _status=$?; fi
     else
       _status=1
     fi
+    unset CL_REPO_SAVE_IMAGE
   fi
   unlock
   trap - EXIT INT TERM HUP
@@ -226,10 +283,13 @@ ensure_image() {  # 0: $image starts (or did not answer in time); 1: an earlier 
 
 image_mode() {  # sets client, lisp_key, os and the image paths; 1: run the script
   [ "${CL_REPO_IMAGE:-}" = 0 ] && return 1
-  [ -n "$runtime_word" ] && return 1
-  ros_lisp
-  case "$impl" in sbcl*) ;; *) return 1 ;; esac
-  lisp_key="$impl-${ver:-unknown}"
+  if [ -n "$miser" ]; then
+    lisp_key="$miser_key"
+  else
+    [ -n "$runtime_word" ] && return 1
+    case "$impl" in sbcl*) ;; *) return 1 ;; esac
+    lisp_key="$impl-${ver:-unknown}"
+  fi
   client="$(cd "${CL_REPOSITORY_CLIENT_DIR:-$here/..}" 2>/dev/null && pwd -P)" || return 1
   client="${client#/}"
   client="${client%/}"
@@ -263,6 +323,15 @@ if [ "${OS:-}" = Windows_NT ]; then
   export CL_REPO_EXIT_CODE_FILE
 fi
 
+find_host
+ros_lisp
+unset CL_REPO_PROJECT_LISP CL_REPO_PROJECT_LISP_VERSION
+if [ -n "$miser" ]; then
+  CL_REPO_PROJECT_LISP="$impl${named_ver:+/$named_ver}"
+  CL_REPO_PROJECT_LISP_VERSION="$ver"
+  export CL_REPO_PROJECT_LISP CL_REPO_PROJECT_LISP_VERSION
+fi
+
 use_image=""
 if image_mode; then
   _status=0
@@ -273,7 +342,9 @@ if image_mode; then
        fail_key >"$failed" 2>/dev/null || true ;;
   esac
 fi
-if [ -n "$use_image" ]; then
+if [ -n "$use_image" ] && [ -n "$miser" ]; then
+  set -- "$image" "$@"
+elif [ -n "$use_image" ]; then
   set -- "$image" ${heap:+--dynamic-space-size "$heap"} --end-runtime-options "$@"
 else
   # The choice is made here: cl-repo.ros, which starts an image of its own
@@ -281,7 +352,11 @@ else
   # the variable once the client is loaded.
   CL_REPO_SCRIPT=1
   export CL_REPO_SCRIPT
-  set -- ros ${heap:+"dynamic-space-size=$heap"} +Q -e "$ports" -- "$here/cl-repo.ros" "$@"
+  if [ -n "$miser" ]; then
+    set -- "$miser" -- "$here/miser-host.lisp" "$here/cl-repo.ros" "$@"
+  else
+    set -- ros ${heap:+"dynamic-space-size=$heap"} +Q -e "$ports" -- "$here/cl-repo.ros" "$@"
+  fi
 fi
 if [ -z "$testing" ]; then
   exec "$@"

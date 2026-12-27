@@ -18,6 +18,7 @@
 (defpackage :cl-repository-client/prune
   (:use :cl)
   (:import-from :cl-oci/runtime #:*dry-run*)
+  (:import-from :cl-repository-client/atomic-file #:sorted-subdirectories)
   (:import-from :cl-repository-client/installer
                 #:systems-root #:provides-link-target #:remove-directory-link
                 #:safe-path-component-p #:replaced-root #:staging-root)
@@ -172,14 +173,14 @@
 (defun package-directories (root)
   "(name . directory) of each package directory of ROOT: real directories,
    not provides links."
-  (loop for dir in (ignore-errors (uiop:subdirectories root))
+  (loop for dir in (ignore-errors (sorted-subdirectories root))
         for name = (%leaf dir)
         when (and (%visible-name-p name) (null (provides-link-target name)))
           collect (cons name (merge-pathnames (format nil "~a/" name) root))))
 
 (defun version-directories (package-dir)
   "(version . directory) of the version directories of PACKAGE-DIR."
-  (loop for dir in (ignore-errors (uiop:subdirectories package-dir))
+  (loop for dir in (ignore-errors (sorted-subdirectories package-dir))
         for version = (%leaf dir)
         for path = (merge-pathnames (format nil "~a/" version) package-dir)
         when (and (%visible-name-p version) (%real-directory-p dir path))

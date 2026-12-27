@@ -580,6 +580,13 @@ exec ros +Q -- $0 "$@"
                     #+sbcl (sb-sys:interactive-interrupt () 130))))
         (uiop:quit (if (integerp code) (signed-code code) 1))))))
 
+(defun take-variable (name)
+  "The value of the environment variable NAME, or NIL when empty, removed from
+   this process's environment. After the client has loaded."
+  (when (uiop:getenvp name)
+    (prog1 (uiop:getenv name)
+      (uiop:symbol-call :process-protocol :unset-environment-variable name))))
+
 (defun setup (script)
   "Configure this process for cl-repo from the environment; load the client
    unless this image holds it. SCRIPT: this file's pathname."
@@ -603,8 +610,12 @@ exec ros +Q -- $0 "$@"
       (default-dest)
       ;; The launcher's word to this process alone (START-IMAGE): the cl-repo
       ;; commands it starts choose for themselves.
-      (when (uiop:getenvp "CL_REPO_SCRIPT")
-        (uiop:symbol-call :process-protocol :unset-environment-variable "CL_REPO_SCRIPT")))))
+      (take-variable "CL_REPO_SCRIPT")
+      ;; Hosted by another Lisp than the projects' (#630)
+      (setf (symbol-value (uiop:find-symbol* '#:*project-lisp* :cl-repository-client/target-lisps))
+            (take-variable "CL_REPO_PROJECT_LISP")
+            (symbol-value (uiop:find-symbol* '#:*project-lisp-version* :cl-repository-client/target-lisps))
+            (take-variable "CL_REPO_PROJECT_LISP_VERSION")))))
 
 (in-package :cl-user)
 

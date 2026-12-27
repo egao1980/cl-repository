@@ -29,7 +29,12 @@
            #:dependency-feature-p
            #:target-dependencies
            #:target-builtin-system-p
-           #:command-roswell-lisp))
+           #:command-roswell-lisp
+           #:*project-lisp*
+           #:client-lisp-family
+           #:running-features
+           #:*project-lisp-version*
+           #:project-package-p))
 (in-package :cl-repository-client/target-lisps)
 
 ;;; Feature-gated dependencies (cl-repository#469). A (:feature EXPR DEP)
@@ -41,6 +46,10 @@
 ;;; and the systems it ships (miser-ffi on Miser, as sb-posix on SBCL),
 ;;; which no registry holds. A Lisp other than the running one is asked for
 ;;; both once (LISP-PROBE).
+;;;
+;;; A hosted client (*PROJECT-LISP*, #630) runs on a Lisp that is there to
+;;; run cl-repo only. "The running Lisp" below is then the project's Lisp:
+;;; the hosting one is no target and runs no project code.
 
 (defun lisp-spec-family (spec)
   "\"ccl-bin/1.14\" -> \"ccl\": the Roswell name without version or -bin."
@@ -57,24 +66,42 @@
 (defparameter *family-types* '(("allegro" . :acl) ("cmucl" . :cmu))
   "Families whose UIOP:IMPLEMENTATION-TYPE is not their name.")
 
+(defvar *project-lisp* nil
+  "The Roswell Lisp projects run on (\"sbcl-bin/system\") when the client is
+   hosted by another Lisp, or NIL: the client's own. roswell/cl-repo names it
+   in CL_REPO_PROJECT_LISP; cl-repo.ros sets this.")
+
+(defvar *project-lisp-version* nil
+  "The version *PROJECT-LISP* has now, when its name does not say it: Roswell's
+   \"system\" is whatever sbcl is on PATH. CL_REPO_PROJECT_LISP_VERSION.")
+
 (defun running-lisp-p (spec)
   "True when SPEC names the running Lisp: same implementation, and its
-   version (when SPEC has one) is in LISP-IMPLEMENTATION-VERSION."
+   version (when SPEC has one) is in LISP-IMPLEMENTATION-VERSION. Never in a
+   hosted client (*PROJECT-LISP*): every project Lisp starts through ros."
   (let* ((family (lisp-spec-family spec))
          (type (or (cdr (assoc family *family-types* :test #'string=))
                    (intern (string-upcase family) :keyword)))
          (version (lisp-spec-version spec)))
-    (and (eq type (uiop:implementation-type))
+    (and (null *project-lisp*)
+         (eq type (uiop:implementation-type))
          (or (null version) (search version (lisp-implementation-version)))
          t)))
 
-(defun running-lisp-family ()
-  "The family of the running Lisp, as LISP-SPEC-FAMILY names its Roswell Lisp."
+(defun client-lisp-family ()
+  "The family of the Lisp this process is, hosting or not."
   (let ((type (uiop:implementation-type)))
     (cond ((car (rassoc type *family-types*)))
           (type (string-downcase (symbol-name type)))
           (t (let ((name (lisp-implementation-type)))
                (string-downcase (subseq name 0 (or (position #\Space name) (length name)))))))))
+
+(defun running-lisp-family ()
+  "The family of the running Lisp, as LISP-SPEC-FAMILY names its Roswell Lisp;
+   the project's Lisp in a hosted client."
+  (if *project-lisp*
+      (lisp-spec-family *project-lisp*)
+      (client-lisp-family)))
 
 (defun make-target (family features &optional systems)
   (list family :features features :systems systems))
@@ -106,11 +133,23 @@
                        :test #'string=)
                       #'string<))))))
 
+(defun probed-target (spec)
+  "The Roswell Lisp SPEC as a target, as it reports itself (LISP-PROBE)."
+  (let ((probe (lisp-probe spec)))
+    (make-target (lisp-spec-family spec) (getf probe :features) (getf probe :systems))))
+
 (defun running-target (&optional systems)
   "The running Lisp as a target, its *FEATURES* live. SYSTEMS true: with
-   the systems it ships too, as a lock records it."
-  (make-target (running-lisp-family) *features*
-               (and systems (running-builtin-systems))))
+   the systems it ships too, as a lock records it. In a hosted client the
+   project's Lisp, with its systems: this process does not have them."
+  (if *project-lisp*
+      (probed-target *project-lisp*)
+      (make-target (running-lisp-family) *features*
+                   (and systems (running-builtin-systems)))))
+
+(defun running-features ()
+  "The features of the running Lisp (RUNNING-TARGET)."
+  (target-features (running-target)))
 
 ;;; Asking another Lisp
 
@@ -130,7 +169,8 @@
 (defun features-form ()
   "What the asked Lisp runs: load ASDF, keep only the source registry the
    Lisp ships (no user or environment configuration), and print its
-   features and the systems that registry and ASDF's preloaded ones name."
+   features, the systems that registry and ASDF's preloaded ones name, and
+   its packages (nicknames too)."
   (format nil "(progn (require \"asdf\") ~
                (funcall (find-symbol \"INITIALIZE-SOURCE-REGISTRY\" \"ASDF\") ~
                         (quote (:source-registry :ignore-inherited-configuration))) ~
@@ -139,16 +179,22 @@
                           (symbol-value (find-symbol \"*SOURCE-REGISTRY*\" \"ASDF\"))) ~
                  (terpri) (write-string ~s) ~
                  (prin1 (list :features (remove-if-not (function keywordp) *features*) ~
-                              :systems (sort names (function string<)))) ~
+                              :systems (sort names (function string<)) ~
+                              :packages (loop for p in (list-all-packages) ~
+                                              collect (package-name p) ~
+                                              append (package-nicknames p)))) ~
                  (terpri) (finish-output)))"
           *features-marker*))
 
 (defun probe-plist-p (form)
   (and (consp form) (evenp (length form))
        (let ((features (getf form :features :none))
-             (systems (getf form :systems)))
+             (systems (getf form :systems))
+             ;; Kept before #630: asked again
+             (packages (getf form :packages :none)))
          (and (listp features) (every #'keywordp features)
-              (listp systems) (every #'stringp systems)))))
+              (listp systems) (every #'stringp systems)
+              (listp packages) (every #'stringp packages)))))
 
 (defun parse-features-output (output)
   "The plist (:features F :systems S) after *FEATURES-MARKER* in OUTPUT, or NIL."
@@ -198,12 +244,18 @@
 
 (defun lisp-features-file (spec)
   "The file the features of the versioned SPEC are kept in, or NIL when
-   SPEC names no version: Roswell's default version of a Lisp can change."
-  (when (lisp-spec-version spec)
-    (merge-pathnames (format nil "~a.sexp"
-                             (substitute-if #\_ (lambda (c) (find c "/\\: ")) spec))
-                     (or *lisp-features-directory*
-                         (uiop:xdg-cache-home "cl-repository" "lisp-features/")))))
+   SPEC names no version: Roswell's default version of a Lisp can change, and
+   so can its \"system\" one, kept under the version it has now when that is
+   known (*PROJECT-LISP-VERSION*)."
+  (let* ((version (lisp-spec-version spec))
+         (now (and (equal spec *project-lisp*) *project-lisp-version*))
+         (key (cond ((equal version "system") (and now (format nil "~a ~a" spec now)))
+                    (version spec))))
+    (when key
+      (merge-pathnames (format nil "~a.sexp"
+                               (substitute-if #\_ (lambda (c) (find c "/\\: ")) key))
+                       (or *lisp-features-directory*
+                           (uiop:xdg-cache-home "cl-repository" "lisp-features/"))))))
 
 (defun read-kept-features (spec)
   (let ((file (lisp-features-file spec)))
@@ -242,6 +294,11 @@
   "The systems the Roswell Lisp SPEC ships (LISP-PROBE)."
   (getf (lisp-probe spec) :systems))
 
+(defun project-package-p (name)
+  "True when the project's Lisp of a hosted client has the package NAME from
+   the start (sb-gray): no system defines it, as ASDF knows there."
+  (member name (getf (lisp-probe *project-lisp*) :packages) :test #'string-equal))
+
 ;;; The Lisps a resolution is for
 
 (defvar *target-lisps* nil
@@ -261,16 +318,13 @@
     (if (or (null spec) (running-lisp-p spec)
             (string= (lisp-spec-family spec) (target-family running)))
         (list running)
-        (restart-case (let ((probe (lisp-probe spec)))
-                        (list running (make-target (lisp-spec-family spec)
-                                                   (getf probe :features)
-                                                   (getf probe :systems))))
+        (restart-case (list running (probed-target spec))
           (use-running-lisp ()
             :report "Resolve feature-gated dependencies for the running Lisp alone."
             (list running))))))
 
 (defun target-feature-sets ()
-  (if *target-lisps* (mapcar #'target-features *target-lisps*) (list *features*)))
+  (if *target-lisps* (mapcar #'target-features *target-lisps*) (list (running-features))))
 
 (defun target-families ()
   "The families of *TARGET-LISPS*."
@@ -293,12 +347,12 @@
         (pushnew dep out :test #'equal)))))
 
 (defun target-builtin-system-p (name)
-  "True when a target Lisp other than the running one ships the system NAME
+  "True when a target Lisp other than this process ships the system NAME
    (miser-ffi on Miser): present for it, never looked up in a registry."
   (let ((name (string-downcase (string name)))
-        (running (running-lisp-family)))
+        (own (client-lisp-family)))
     (some (lambda (target)
-            (and (string/= (target-family target) running)
+            (and (string/= (target-family target) own)
                  (member name (target-systems target) :test #'string=)))
           *target-lisps*)))
 

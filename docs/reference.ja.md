@@ -44,6 +44,8 @@ qlot を使っている場合、`cl-repo` も「プロジェクト単位で依�
 
 `cl-repo` コマンドは CI の `sbcl-dynamic-space-mb` と同じ 4096 MB のヒープで SBCL を起動する（macOS の SBCL の既定は 1 GB で、大きなテストスイートのコールドコンパイルで使い切ることがある）。既定ではテスト用イメージも同じサイズになる。`CL_REPO_DYNAMIC_SPACE_MB=<MB>` で別のサイズを指定し、空または `0` なら Roswell と SBCL に任せる。
 
+**クライアントを動かす Lisp（#630）。** `CL_REPO_HOST_LISP=<miser 実行ファイルの絶対パス>`、または `~/.config/cl-repository/host-lisp`（`$XDG_CONFIG_HOME`）にそのパスを 1 行で書くと、クライアント自体を [Miser](https://github.com/coalton-lang/miser) で動かす。環境変数が優先し、`roswell` または空なら Roswell の既定の Lisp を使う。プロジェクトは Roswell の既定の Lisp のままで、`cl-repo.lock`、オーバーレイ、テストイメージは変わらない。`load`、`grovel`、`bundle`、`test --coverage` と `CL_REPO_TEST_IN_PROCESS` 付きの `test` はクライアントにプロジェクトの Lisp が必要なため、Roswell の Lisp で動く。実行ファイルがない場合、Miser でない場合、Windows の場合は、その旨を表示して Roswell の Lisp を使う。
+
 ## oras でクライアントを入れる
 
 クライアントは普通の OCI イメージなので、`install.sh` を使わずに `oras` で取ってこられる。バージョンを固定したいとき、好きなディレクトリに置きたいとき、自分の Lisp に読み込みたいときに使う。
@@ -574,6 +576,7 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_IMAGE_SETUP` | `cl-repo test` / `cl-repo run` が設定する：子 Lisp が `load` するイメージの設定ファイル（[Lisp の実行](#lisp-の実行)） |
 | `CL_REPO_TEST_MARKER` | `test` のとき `cl-repo` コマンドが設定する完了マーカーファイル |
 | `CL_REPO_DYNAMIC_SPACE_MB` | クライアントとテストイメージの SBCL ヒープの既定値（4096 MB） |
+| `CL_REPO_HOST_LISP` | クライアントを動かす Miser の実行ファイル。`roswell` なら Roswell の既定の Lisp |
 | `CL_REPO_HTTP_BACKEND` | `async`、`dexador`、`auto` |
 | `CL_REPO_FETCH_JOBS` | 非同期バックエンドでの同時問い合わせ数（既定 8） |
 | `CL_REPO_CONFIG_CACHE` | パッケージ設定キャッシュのディレクトリ、または `off` |
