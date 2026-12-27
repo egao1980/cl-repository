@@ -16,7 +16,9 @@
                 #:*client-tree-accept-writes-lock*
                 #:*accepted-client-packages*
                 #:*refused-client-packages*
-                #:client-release-below-floor)
+                #:client-release-below-floor
+                #:locked-releases-below-floor
+                #:locked-releases-below-floor-releases)
   (:import-from :cl-repository-client/commands #:lockfile-digest-mismatch)
   (:import-from :cl-repository-client/lockfile
                 #:lockfile-entry #:read-lockfile #:write-lockfile #:read-lockfile-inputs
@@ -2426,6 +2428,95 @@
                     (closure-packages '("cl-repo-lk-a" "cl-repo-lk-b")))
              "lk-b 2.0 from the install tree, and the client's lk-a version beside it (#182)")))
      :project '("cl-repo-lk-own" "cl-repo-lk-a"))))
+
+;;; cl-repository#624: the lock is below a floor of the client's own system.
+
+(defun call-with-an-old-lock-below-the-clients-floors (thunk &key part)
+  "CALL-WITH-OWN-CLIENT-OVER-AN-OLD-LOCK where the client's lk-own asks for
+   lk-b 2.0 and lk-a 1.5, the client has lk-a 2.0 and lk-b 2.0, and the lock
+   has 1.0 of both. With PART the project loads lk-own/part, which has the
+   same dependencies without the floors."
+  (let ((*spec* '(("cl-repo-lk-a" ("1.0") ("2.0"))
+                  ("cl-repo-lk-b" ("1.0") ("2.0")))))
+    (call-with-own-client-over-an-old-lock
+     (lambda (dir)
+       (let* ((dest (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST"))
+              (lock (merge-pathnames "cl-repo.lock" dir))
+              (own (write-client-package dest "cl-repo-lk-own" "1.0"
+                                         '((:version "cl-repo-lk-b" "2.0")
+                                           (:version "cl-repo-lk-a" "1.5")))))
+         (write-client-package dest "cl-repo-lk-a" "2.0")
+         (when part
+           (with-open-file (o (merge-pathnames "cl-repo-lk-own.asd" own)
+                              :direction :output :if-exists :append)
+             (format o "(defsystem ~s :depends-on ~s)~%"
+                     "cl-repo-lk-own/part" '("cl-repo-lk-a" "cl-repo-lk-b")))
+           (write-asd dir '("cl-repo-lk-own/part")))
+         (write-lockfile (loop for name in '("cl-repo-lk-a" "cl-repo-lk-b")
+                               collect (lock-entry-for name "1.0" (fake-digest name "1.0")
+                                                       "https://fake.test"))
+                         lock (project-inputs dir))
+         ;; ASDF read the lk-own of the first sync
+         (asdf:clear-system "cl-repo-lk-own")
+         (funcall thunk dir))))))
+
+(deftest issue-624-a-lock-below-the-clients-floors-is-refused
+  "In the default mode and with --client-tree install, which used to install
+   the locked versions and leave a failed build."
+  (dolist (part '(nil t))
+    (dolist (mode '(:error :install))
+      (dolist (locked '(nil t))
+        (call-with-an-old-lock-below-the-clients-floors
+         (lambda (dir)
+           (let* ((*client-tree-drift* mode)
+                  (before (uiop:read-file-string (merge-pathnames "cl-repo.lock" dir)))
+                  (err (run-sync-error dir :locked locked)))
+             (ok (typep err 'locked-releases-below-floor)
+                 (format nil "part ~a, ~(~a~), locked ~a: ~a" part mode locked err))
+             (when (typep err 'locked-releases-below-floor)
+               (ok (equal '(("cl-repo-lk-a" "1.0" "2.0" "1.5") ("cl-repo-lk-b" "1.0" "2.0" "2.0"))
+                          (locked-releases-below-floor-releases err))
+                   "every package, with its locked, client's and needed version")
+               (dolist (phrase '("cl-repo-lk-a 1.0 (needed: 1.5 or newer, the client has 2.0); cl-repo-lk-b"
+                                 "run again with --client-tree accept"))
+                 (ok (search phrase (princ-to-string err)) phrase)))
+             (ok (equal before (uiop:read-file-string (merge-pathnames "cl-repo.lock" dir)))
+                 "the lock is as it was")))
+         :part part)))))
+
+(deftest issue-624-accept-takes-the-clients-releases
+  (dolist (locked '(nil t))
+    (call-with-an-old-lock-below-the-clients-floors
+     (lambda (dir)
+       (let ((*client-tree-drift* :accept))
+         (ok (null (run-sync-error dir :locked locked)) "accept: no error"))
+       (dolist (name '("cl-repo-lk-a" "cl-repo-lk-b"))
+         (ok (equal "2.0" (second (assoc name (lock-of dir) :test #'string=)))
+             (format nil "~a is locked at the client's 2.0" name)))
+       (let ((*client-tree-drift* :error))
+         (ok (null (run-sync-error dir)) "the refreshed lock passes by default"))))))
+
+(deftest issue-624-without-a-lock-the-sync-resolves
+  (call-with-an-old-lock-below-the-clients-floors
+   (lambda (dir)
+     (delete-file (merge-pathnames "cl-repo.lock" dir))
+     (dotimes (run 2)
+       (let ((err (run-sync-error dir)))
+         (ok (null err) (format nil "run ~d: no error (~a)" run err)))))))
+
+(deftest issue-624-a-resolving-sync-goes-past-the-old-versions
+  "The project's .asd changed too, so the sync resolves: the old lock's
+   versions below the floors are not installed again after it."
+  (dolist (mode '(:error :install))
+    (call-with-an-old-lock-below-the-clients-floors
+     (lambda (dir)
+       (write-asd dir '("cl-repo-lk-own" "cl-repo-lk-b"))
+       (let* ((*client-tree-drift* mode)
+              (err (run-sync-error dir)))
+         (ok (null err) (format nil "~(~a~): no error (~a)" mode err)))
+       (dolist (name '("cl-repo-lk-a" "cl-repo-lk-b"))
+         (ok (equal "2.0" (second (assoc name (lock-of dir) :test #'string=)))
+             (format nil "~(~a~): ~a resolves to 2.0: ~s" mode name (lock-of dir))))))))
 
 (deftest issue-182-a-client-package-the-registry-lacks-stays-in-the-client-tree
   "Moving a client-tree package over a replaced dependency into the install

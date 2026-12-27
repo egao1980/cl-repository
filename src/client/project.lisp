@@ -966,16 +966,17 @@ install tree, since the project's .asd is read in this image."
           (register-project-again dir closure)
           t)))))
 
-(defun settle-client-tree (dir system entries)
+(defun settle-client-tree (dir system entries &key resolved)
   "SETTLE-CLIENT-TREE-DRIFT of the closure of the project in DIR against
-   ENTRIES, and the project registered again. A client release taken can
-   bring a floor another one taken does not meet: then that one is refused
-   and ENTRIES are settled again. → (values entries accepted)"
+   ENTRIES (RESOLVED: the old lock, after a resolving sync), and the project
+   registered again. A client release taken can bring a floor another one
+   taken does not meet: then that one is refused and ENTRIES are settled
+   again. → (values entries accepted)"
   (loop
     (multiple-value-bind (closure missing minimums) (project-closure dir system)
       (declare (ignore missing))
       (multiple-value-bind (settled reregister accepted)
-          (settle-client-tree-drift closure entries minimums)
+          (settle-client-tree-drift closure entries :minimums minimums :resolved resolved)
         (when reregister
           (register-project-again dir closure))
         (unless (and accepted
@@ -1197,7 +1198,7 @@ install tree, since the project's .asd is read in this image."
   (let* ((path (lockfile-path dir))
          (previous (and (probe-file path) (ignore-errors (read-lockfile path)))))
     (when previous
-      (settle-client-tree dir system previous))))
+      (settle-client-tree dir system previous :resolved t))))
 
 (defun sync-resolving (dir system)
   "Install what the .asd files and qlfile of DIR ask for (SYSTEM only, when
