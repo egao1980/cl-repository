@@ -26,7 +26,8 @@
                    :body (if (stringp body) (babel:string-to-octets body :encoding :utf-8) body))))
 
 (defun fake-digest (octets)
-  (format nil "sha256:~(~64,'0x~)" (sxhash (babel:octets-to-string octets :encoding :utf-8))))
+  "The digest a registry answers with: the client checks it (#631)."
+  (cl-oci/digest:format-digest (cl-oci/digest:compute-digest octets)))
 
 (defun split-manifest-path (url)
   "(repo . reference) of a /v2/<repo>/manifests/<reference> URL, or NIL."
