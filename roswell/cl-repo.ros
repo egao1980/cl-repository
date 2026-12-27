@@ -612,10 +612,11 @@ exec ros +Q -- $0 "$@"
       ;; commands it starts choose for themselves.
       (take-variable "CL_REPO_SCRIPT")
       ;; Hosted by another Lisp than the projects' (#630)
-      (setf (symbol-value (uiop:find-symbol* '#:*project-lisp* :cl-repository-client/target-lisps))
-            (take-variable "CL_REPO_PROJECT_LISP")
-            (symbol-value (uiop:find-symbol* '#:*project-lisp-version* :cl-repository-client/target-lisps))
-            (take-variable "CL_REPO_PROJECT_LISP_VERSION")))))
+      (when (uiop:getenvp "CL_REPO_PROJECT_LISP")
+        (setf (symbol-value (uiop:find-symbol* '#:*project-lisp* :cl-repository-client/target-lisps))
+              (take-variable "CL_REPO_PROJECT_LISP")
+              (symbol-value (uiop:find-symbol* '#:*project-lisp-version* :cl-repository-client/target-lisps))
+              (take-variable "CL_REPO_PROJECT_LISP_VERSION"))))))
 
 (in-package :cl-user)
 
