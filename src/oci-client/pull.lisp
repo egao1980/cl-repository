@@ -1,11 +1,12 @@
 (defpackage :cl-oci-client/pull
   (:use :cl)
-  (:import-from :babel #:octets-to-string)
+  (:import-from :babel #:octets-to-string #:string-to-octets)
   (:import-from :cl-oci-client/registry #:registry #:registry-request #:registry-url
                 #:registry-request-batch #:blob-timeout)
   (:import-from :cl-oci-client/conditions #:not-found-error #:registry-error)
   (:import-from :cl-oci/media-types #:+oci-image-manifest-v1+ #:+oci-image-index-v1+
                 #:+docker-manifest-v2+ #:+docker-manifest-list-v2+)
+  (:import-from :cl-oci/digest #:parse-digest #:verify-digest)
   (:import-from :cl-oci/serialization #:from-json)
   (:import-from :cl-oci/manifest #:manifest)
   (:import-from :cl-oci/image-index #:image-index)
@@ -45,12 +46,31 @@
 (defparameter *pull-cache-max-blob* (* 1024 1024)
   "Largest blob *PULL-CACHE* keeps, in octets: configs, not layers.")
 
-(defun remember-pull (registry repository reference answer)
+(defun verify-pulled (reference answer)
+  "Check the content of ANSWER, (body status headers), against the digest it
+   was asked by: REFERENCE, when that is a digest, else (a tag) the registry's
+   Docker-Content-Digest. OCI-DIGEST-MISMATCH when they differ: the lock file
+   records an index digest, and each manifest and config below it is trusted
+   for the digests it names. → ANSWER."
+  (destructuring-bind (body &optional status headers) answer
+    (declare (ignore status))
+    (let ((digest (if (find #\: reference)
+                      reference
+                      (and (hash-table-p headers) (gethash "docker-content-digest" headers)))))
+      (when digest
+        (verify-digest (if (stringp body) (string-to-octets body :encoding :utf-8) body)
+                       (parse-digest digest))))
+    answer))
+
+(defun remember-pull (registry repository reference answer &key (verify t))
   "Keep ANSWER, (body status headers) of a pull of REFERENCE, for the rest
-   of the operation."
-  (when (and *pull-cache* (consp answer))
-    (setf (gethash (list (registry-url registry) repository reference) *pull-cache*)
-          answer)))
+   of the operation, once VERIFY-PULLED takes it. VERIFY NIL: who uses it
+   checks it, as the install does with each layer."
+  (when (consp answer)
+    (when verify (verify-pulled reference answer))
+    (when *pull-cache*
+      (setf (gethash (list (registry-url registry) repository reference) *pull-cache*)
+            answer))))
 
 (defun %cached-pull (registry repository reference thunk &optional max-size)
   (let ((key (and *pull-cache* (list (registry-url registry) repository reference))))
@@ -63,12 +83,17 @@
             (values-list answer))))))
 
 (defun pull-manifest-raw (registry repository reference)
-  "Pull a manifest as raw bytes. Returns (values body status headers)."
+  "Pull a manifest as raw bytes, checked against its digest (VERIFY-PULLED).
+   Returns (values body status headers)."
   (%cached-pull registry repository reference
                 (lambda ()
-                  (registry-request registry :get
-                                    (format nil "/v2/~a/manifests/~a" repository reference)
-                                    :accept *default-accept*))))
+                  (values-list
+                   (verify-pulled
+                    reference
+                    (multiple-value-list
+                     (registry-request registry :get
+                                       (format nil "/v2/~a/manifests/~a" repository reference)
+                                       :accept *default-accept*)))))))
 
 (defun pull-manifest (registry repository reference)
   "Pull and parse a manifest or image index. Returns the parsed OCI object."
@@ -95,7 +120,8 @@
        (from-json 'manifest json)))))
 
 (defun pull-blob (registry repository digest)
-  "Pull a blob by digest. Returns the blob as octets.
+  "Pull a blob by digest. Returns the blob as octets, not checked against
+   DIGEST: that is the caller's part (VERIFY-DIGEST).
    A layer can be gigabytes, so the GET gets BLOB-TIMEOUT, not the 30 s default."
   (%cached-pull registry repository digest
                 (lambda ()
@@ -159,7 +185,7 @@
                                                   :timeout (blob-timeout)))))
           count (and (consp answer)
                      (typep (first answer) '(vector (unsigned-byte 8)))
-                     (remember-pull registry repository digest answer)))))
+                     (remember-pull registry repository digest answer :verify nil)))))
 
 (defun take-pulled-blob (registry repository digest)
   "The octets of the blob DIGEST (a string) when *PULL-CACHE* holds them, as

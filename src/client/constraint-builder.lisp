@@ -19,7 +19,7 @@
                 #:manifest-annotations)
   (:import-from :cl-oci/annotations #:+ann-version+ #:+cl-alias-for+)
   (:import-from :cl-oci/descriptor #:descriptor-digest)
-  (:import-from :cl-oci/digest #:format-digest #:compute-digest)
+  (:import-from :cl-oci/digest #:format-digest #:compute-digest #:parse-digest #:verify-digest)
   (:import-from :cl-oci/config #:cl-system-config #:config-system-name #:config-version
                 #:config-depends-on #:config-provides)
   (:import-from :cl-repository-client/target-lisps #:target-dependencies)
@@ -559,7 +559,8 @@
     (when (typep mfst 'manifest)
       (let* ((blob (pull-blob registry repo (manifest-config-digest mfst)))
              (text (octets-to-string blob :encoding :utf-8))
-             (config (parse-config-json text)))
+             (config (progn (verify-digest blob (parse-digest (manifest-config-digest mfst)))
+                       (parse-config-json text))))
         (store-chain url repo tag digest tag-answer child-digest child-answer text)
         config))))
 

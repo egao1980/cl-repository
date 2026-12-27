@@ -40,6 +40,32 @@
           (format nil "~s with min ~d" value min)))
     (ok (eq warns warned) (format nil "~s with min ~d ~:[does not warn~;warns~]" value min warns))))
 
+(deftest-parametrize issue-631-a-manifest-is-checked-against-its-digest
+    ((reference header refused)
+     :ids ("by digest" "by another digest" "tag" "tag, another header" "tag, no header")
+     (:own nil nil) (:other nil t) ("1.0" :own nil) ("1.0" :other t) ("1.0" nil nil))
+  "The lock file's digest protects the layer only when each manifest on the
+   way is the one it was asked for."
+  (let* ((old (fdefinition 'cl-oci-client/http:http-exchange))
+         (body (babel:string-to-octets "{\"schemaVersion\":2}" :encoding :utf-8))
+         (own (cl-oci/digest:format-digest (cl-oci/digest:compute-digest body)))
+         (other (format nil "sha256:~64,,,'0a" ""))
+         (reg (make-registry "https://registry.example")))
+    (flet ((digest (key) (case key (:own own) (:other other) (t key))))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'cl-oci-client/http:http-exchange)
+                   (lambda (method url &key &allow-other-keys)
+                     (declare (ignore method url))
+                     (let ((h (make-hash-table :test 'equal)))
+                       (when header (setf (gethash "docker-content-digest" h) (digest header)))
+                       (values body 200 h))))
+             (flet ((pull () (cl-oci-client/pull:pull-manifest-raw reg "x" (digest reference))))
+               (if refused
+                   (ok (signals (pull) 'cl-oci/conditions:oci-digest-mismatch))
+                   (ok (equalp body (pull))))))
+        (setf (fdefinition 'cl-oci-client/http:http-exchange) old)))))
+
 (deftest issue-546-the-settings-table
   "One DEFINE-SETTING per CL_REPO_* setting: the table lists each with its
    docstring; a bad integer warns BAD-SETTING and gives the default; a flag
