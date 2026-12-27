@@ -12,7 +12,7 @@
   ;; http-backend-dexador: fallback when the async/libuv stack cannot load.
   ;; http-protocol 0.4.3: a truncated response is HTTP-INCOMPLETE-RESPONSE (#161);
   ;; 0.7.1: no package-variance warning when it is compiled (#433).
-  :depends-on ((:version "cl-stack-ssl" "3.5.9.28") (:version "http-protocol" "0.15.0")
+  :depends-on ((:version "cl-stack-ssl" "3.5.9.32") (:version "http-protocol" "0.15.0")
                (:version "encoding-protocol" "0.19.0")
                "cl-oci-client/all" "http-backend-dexador")
   :in-order-to ((test-op (test-op "cl-oci-client/tests"))))

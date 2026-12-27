@@ -9,7 +9,7 @@
 ("cl-stack-pathlib" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cl-stack-pathlib" :ref nil :branch nil :tag nil)
-  :version "github-5f85b39a99873bdff6102f56ff4480ec25d735b2"))
+  :version "github-bce47ef2404058c5d36be4730d933a99f090ced2"))
 ("atomic-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/atomic-protocol" :ref nil :branch nil :tag nil)
@@ -169,7 +169,7 @@
 ("cl-stack-ssl" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cl-stack-ssl" :ref nil :branch nil :tag nil)
-  :version "github-aae48f9c094caba0b5400a04e456b79cfb1ba037"))
+  :version "github-d9d11dce48b08d4d7af1da56c0c37274e34a7685"))
 ("http-backend-async" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-backend-async" :ref nil :branch nil :tag nil)
