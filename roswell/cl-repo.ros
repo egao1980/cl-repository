@@ -625,7 +625,7 @@ exec ros +Q -- $0 "$@"
                 #:*default-registry* #:*default-namespace*)
   (:import-from :cl-repository-client/project
                 #:cmd-sync #:cmd-test #:cmd-run #:cmd-grovel #:client-source-tree
-                #:cmd-client-version #:take-exit-code-file
+                #:cmd-client-version
                 #:expand-lisp-command
                 #:ensure-default-registry #:discover-project-system #:command-system
                 #:register-project #:ensure-defsystem-depends-on)
@@ -916,7 +916,6 @@ exec ros +Q -- $0 "$@"
           (ros:quit 2))))))
 
 (defun main (&rest argv)
-  (take-exit-code-file)
   (setf argv (expand-lisp-command argv))
   (let ((own (subseq argv 0 (position "--" argv :test #'string=))))
     ;; Help flags after -- (or after `cl-repo ros`) belong to the command.

@@ -386,8 +386,8 @@
 
   (defun delete-dead-images-archives ()
     "Delete the archives (cl-repo-<pid>-<n>.abcl) of JVMs that are gone. A JVM
-     deletes its own when it exits; one that was killed cannot (#626). Once
-     per image. Best effort: a load never fails over it."
+     deletes its own when it exits; one that was killed cannot, nor Windows a
+     file that is still open (#626). Once per image. Best effort: a load never fails over it."
     (unless *dead-archives-deleted*
       (setf *dead-archives-deleted* t)
       (ignore-errors

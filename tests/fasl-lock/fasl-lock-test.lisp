@@ -229,7 +229,8 @@
 
 (deftest issue-626-abcl-leaves-no-copies-of-fasls
   "ABCL loads a private copy of each fasl. An image deletes its copies at
-   exit; those of an image that was killed go with the next image's load."
+   exit (Windows keeps one that is still open); the next image deletes what
+   earlier ones left."
   (let ((lisps (remove-if-not (lambda (name) (search "abcl" name :test #'char-equal))
                               (mapcar #'first (lisps)))))
     (unless lisps (skip "no ABCL here"))
@@ -260,10 +261,13 @@
                    (format o "(defun cl-user::copy-626 () 1)~%"))
                  (let ((code (image "exits.out" "(uiop:quit 0)")))
                    (ok (eql 0 code) (explain (eql 0 code) lisp (merge-pathnames "exits.err" dir))))
-                 (ok (null (copies)) (format nil "~a: an image that exits: ~s" lisp (copies)))
+                 (unless (uiop:os-windows-p)
+                   (ok (null (copies)) (format nil "~a: an image that exits: ~s" lisp (copies))))
                  (image "halts.out" "(java:jcall \"halt\" (java:jstatic \"getRuntime\" \"java.lang.Runtime\") 3)")
-                 (ok (= 1 (length (copies)))
-                     (format nil "~a: a killed image leaves its copy: ~s" lisp (copies)))
-                 (image "next.out" "(uiop:quit 0)")
-                 (ok (null (copies)) (format nil "~a: the next image deletes it: ~s" lisp (copies))))
+                 (let ((left (copies)))
+                   (ok (= 1 (length left))
+                       (format nil "~a: a killed image leaves its copy: ~s" lisp left))
+                   (image "next.out" "(uiop:quit 0)")
+                   (ok (null (intersection left (copies) :test #'equal))
+                       (format nil "~a: the next image deletes it: ~s" lisp (copies)))))
             (delete-scratch-directory dir)))))))

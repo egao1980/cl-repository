@@ -2679,7 +2679,7 @@
         (flet ((own (code) (cl-repository-client/project::own-exit-code code))
                (route (value)
                  (funcall setenv "CL_REPO_EXIT_CODE_FILE" value)
-                 (cl-repository-client/project:take-exit-code-file)))
+                 (cl-repository-client/project::take-exit-code-file)))
           (testing "no shell between: the same 32 bits, signed"
             (ok (equal (mapcar #'own '(3221226505 -1073740791 256 4294967295 7))
                        '(-1073740791 -1073740791 256 -1 7))))

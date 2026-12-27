@@ -113,8 +113,7 @@
            #:test-lisp-unavailable
            #:no-tests-ran
            #:*no-tests-conditions*
-           #:image-setup-file
-           #:take-exit-code-file))
+           #:image-setup-file))
 (in-package :cl-repository-client/project)
 
 (defvar *default-ql-dist* "https://beta.quicklisp.org/dist/quicklisp.txt"
@@ -2124,6 +2123,7 @@ install tree, since the project's .asd is read in this image."
    the suite has returned (CALL-WITH-TEST-MARKER, #280)."
   (declare (ignore directory system overlay sync pre-test pre-test-file
                    locked lock coverage lisp own-overlay))
+  (take-exit-code-file)
   (call-with-test-marker (lambda () (apply #'%cmd-test args))))
 
 (defun %cmd-test (&key (directory (uiop:getcwd)) system overlay (sync t) pre-test pre-test-file
@@ -2398,6 +2398,7 @@ install tree, since the project's .asd is read in this image."
    OWN-OVERLAY as CMD-SYNC's: NIL keeps the checkout's natives as they are."
   (when (or (zerop (length (first argv))) (uiop:string-prefix-p "-" (first argv)))
     (error "cl-repo: run requires a command after -- (for example, cl-repo run -- sbcl --noinform)"))
+  (take-exit-code-file)
   (let* ((spec (command-roswell-lisp argv))
          (*install-target* (second (run-targets (test-lisp-spec spec)))))
     (let ((*standard-output* *error-output*))

@@ -479,7 +479,7 @@ A package's dependencies are those of its primary system. When a secondary syste
 
 `prune` also lists compiled files whose source directories have disappeared. It reports cl-repo and plain ASDF caches separately, with sizes. `--delete` removes these files and any directories they leave empty. Missing top-level directories and unavailable volumes under `/Volumes`, `/mnt` or `/media` are skipped. `--dry-run` always prevents deletion.
 
-On ABCL each image loads private copies of its fasls and deletes them when it exits; the copies of an image that was killed go when the next ABCL image loads a system. `prune` also lists the copies that clients up to 0.51.0 left in the temporary directory.
+On ABCL each image loads private copies of its fasls and deletes them when it exits; the copies of an image that was killed, and on Windows a copy still open at exit, go when the next ABCL image loads a system. `prune` also lists the copies that clients up to 0.51.0 left in the temporary directory.
 
 ```sh
 cl-repo prune                         # list only
