@@ -254,6 +254,15 @@ image_mode() {  # sets client, lisp_key, os and the image paths; 1: run the scri
   :
 }
 
+# Windows: a command's exit code has 32 bits, and a crash uses them all
+# (0xC0000409), but a shell reads the low 8 of this one's (#614). cl-repo.cmd
+# names a file here, and `cl-repo run` writes the whole code to it. "-": no
+# file, a shell reads the code. Unset: no launcher, nothing is cut.
+if [ "${OS:-}" = Windows_NT ]; then
+  CL_REPO_EXIT_CODE_FILE="${CL_REPO_EXIT_CODE_FILE:--}"
+  export CL_REPO_EXIT_CODE_FILE
+fi
+
 use_image=""
 if image_mode; then
   _status=0

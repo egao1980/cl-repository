@@ -37,7 +37,7 @@ exec ros +Q -- $0 "$@"
 ;;; string.
 (defpackage :cl-repo-launch
   (:use :cl)
-  (:export #:setup #:start-image #:*script*))
+  (:export #:setup #:start-image #:signed-code #:*script*))
 
 (in-package :cl-repo-launch)
 
@@ -564,6 +564,11 @@ exec ros +Q -- $0 "$@"
                      ,@(and heap (list "--dynamic-space-size" heap))
                      "--end-runtime-options" ,@args))))
 
+(defun signed-code (code)
+  "The exit code CODE as the signed 32 bits a Lisp exits with: Windows gives a
+   crash's NTSTATUS, 3221226505 (#614)."
+  (- (mod (+ code (expt 2 31)) (expt 2 32)) (expt 2 31)))
+
 (defun start-image (script args)
   "Run the command ARGS in the saved image and leave with its exit code, when
    this run is to use one (SAVED-IMAGE). Returns when the script is to load
@@ -573,9 +578,7 @@ exec ros +Q -- $0 "$@"
       (let ((code (handler-case (run-image plan args)
                     ;; Ctrl-C reaches the image too: leave as it does
                     #+sbcl (sb-sys:interactive-interrupt () 130))))
-        (uiop:quit (cond ((not (integerp code)) 1)
-                         ((<= 0 code 255) code)
-                         (t (max 1 (ldb (byte 8 0) code)))))))))
+        (uiop:quit (if (integerp code) (signed-code code) 1))))))
 
 (defun setup (script)
   "Configure this process for cl-repo from the environment; load the client
@@ -1202,7 +1205,7 @@ exec ros +Q -- $0 "$@"
       (pop args))
     (destructuring-bind (runtime core home) *built-from*
       (unless (and (probe-file runtime) (probe-file core))
-        (sb-ext:exit :code (run-the-script args) :abort t))
+        (sb-ext:exit :code (cl-repo-launch:signed-code (run-the-script args)) :abort t))
       ;; In a saved executable runtime and core are the image itself: the test
       ;; image, bundle's child and contrib look-ups (fresh-image-command,
       ;; lisp-home) use the Roswell SBCL it was saved from, as in a script run.

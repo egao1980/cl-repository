@@ -167,8 +167,32 @@ case "$(uname -s 2>/dev/null)" in
     bash_unix="$(command -v bash)"
     bash_exe="$(cygpath -w "$bash_unix")"
     usr_bin="$(cygpath -w "$(dirname "$bash_unix")")"
-    printf '@echo off\r\nrem cl-repo for PowerShell and cmd.exe, written by cl-repository'"'"'s install.sh:\r\nrem runs the sh command cl-repo beside this file with Git Bash.\r\nsetlocal\r\nset "PATH=%s;%%PATH%%"\r\n"%s" "%%~dp0cl-repo" %%*\r\nexit /b %%ERRORLEVEL%%\r\n' \
-      "$usr_bin" "$bash_exe" > "$BIN_DIR/.cl-repo.cmd.new.$$"
+    # A shell cuts an exit code to 8 bits; a Windows crash has 32 (0xC0000409,
+    # #614). The client writes such a code to %CL_REPO_EXIT_CODE_FILE%. The
+    # directory is new to this run: two runs in one second draw the same %RANDOM%.
+    sed 's/$/\r/' > "$BIN_DIR/.cl-repo.cmd.new.$$" <<CMD
+@echo off
+rem cl-repo for PowerShell and cmd.exe, written by cl-repository's install.sh:
+rem runs the sh command cl-repo beside this file with Git Bash.
+setlocal
+set "PATH=${usr_bin};%PATH%"
+set cl_repo_tries=0
+:newdir
+set /a cl_repo_tries+=1
+set "cl_repo_dir=%TEMP%\\cl-repo-exit-%RANDOM%-%RANDOM%"
+mkdir "%cl_repo_dir%" 2>nul && goto run
+if %cl_repo_tries% lss 20 goto newdir
+set "cl_repo_dir="
+:run
+set "CL_REPO_EXIT_CODE_FILE="
+if defined cl_repo_dir set "CL_REPO_EXIT_CODE_FILE=%cl_repo_dir%\\code"
+"${bash_exe}" "%~dp0cl-repo" %*
+set "cl_repo_code=%ERRORLEVEL%"
+if not defined cl_repo_dir exit /b %cl_repo_code%
+if exist "%cl_repo_dir%\\code" set /p cl_repo_code=<"%cl_repo_dir%\\code"
+rmdir /s /q "%cl_repo_dir%" 2>nul
+exit /b %cl_repo_code%
+CMD
     mv -f "$BIN_DIR/.cl-repo.cmd.new.$$" "$BIN_DIR/cl-repo.cmd"
     ;;
 esac

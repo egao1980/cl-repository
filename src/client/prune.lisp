@@ -457,6 +457,70 @@
     (when (and (plusp count) (not deleting))
       (format stream "~&Run cl-repo prune --delete to remove orphan fasls.~%"))))
 
+(defvar *temporary-directories* nil
+  "Where ABCL images keep their copies of fasls. NIL: UIOP's temporary
+   directory, and off Windows /tmp, Java's.")
+
+(defun %temporary-directories ()
+  (or *temporary-directories*
+      (remove-duplicates (list* (uiop:temporary-directory)
+                                (unless (uiop:os-windows-p) (list #p"/tmp/")))
+                         :test #'uiop:pathname-equal)))
+
+(defun %abcl-copy-p (name suffix)
+  "Whether NAME is cl-repo-<digits> and SUFFIX. A name with a process id,
+   cl-repo-<pid>-<digits>.abcl, is not: a later ABCL image deletes it once
+   that process is gone."
+  (let ((start (length "cl-repo-"))
+        (end (- (length name) (length suffix))))
+    (and (uiop:string-prefix-p "cl-repo-" name)
+         (uiop:string-suffix-p name suffix)
+         (< start end)
+         (every #'digit-char-p (subseq name start end)))))
+
+(defun %abandoned-abcl-copies (directory)
+  "The files ABCL images of clients up to 0.51.0 left in DIRECTORY (#626):
+   cl-repo-<digits>.abcl made more than a week ago, as its image may still
+   load classes from it, and its empty .bak; and each .bak alone. A copy has
+   its fasl's date; its .bak has the date it was made."
+  (let ((old (- (get-universal-time) (* 7 24 60 60)))
+        (names (make-hash-table :test #'equal)))
+    (dolist (file (ignore-errors (uiop:directory* (merge-pathnames "cl-repo-*.*" directory))))
+      (setf (gethash (file-namestring file) names) file))
+    (flet ((abandoned-p (name)
+             (cond ((%abcl-copy-p name ".abcl")
+                    (let ((made (uiop:safe-file-write-date
+                                 (gethash (concatenate 'string name ".bak") names
+                                          (gethash name names)))))
+                      (and made (< made old))))
+                   ((%abcl-copy-p name ".abcl.bak") :bak))))
+      (loop for name being the hash-keys of names using (hash-value file)
+            for abandoned = (abandoned-p name)
+            when (if (eq abandoned :bak)
+                     (let ((copy (subseq name 0 (- (length name) (length ".bak")))))
+                       (or (not (gethash copy names)) (abandoned-p copy)))
+                     abandoned)
+              collect file))))
+
+(defun %prune-abcl-copies (deleting stream)
+  "Report the copies %ABANDONED-ABCL-COPIES finds; delete them when DELETING."
+  (dolist (directory (%temporary-directories))
+    (let ((files (%abandoned-abcl-copies directory)))
+      (when files
+        (format stream "~&  ~d abandoned ABCL file~:p in ~a (~a)~%"
+                (length files) (uiop:native-namestring directory)
+                (%size (loop for file in files sum (%file-bytes file))))
+        (if deleting
+            (dolist (file files)
+              ;; another user's file in a shared directory stays
+              (ignore-errors (delete-file file)))
+            (format stream "~&Run cl-repo prune --delete to remove them.~%"))))))
+
+(defun %file-bytes (file)
+  (or (ignore-errors
+        (with-open-file (in file :element-type '(unsigned-byte 8)) (file-length in)))
+      0))
+
 (defun cmd-prune (&key delete locks (directory (uiop:getcwd)) (stream *standard-output*))
   "cl-repo prune: report the store's superseded versions, delete them with
    DELETE (never under --dry-run). Kept: each system's newest version, the
@@ -476,4 +540,5 @@
       (apply-prune-plan plan))
     (report-prune-plan plan deleting stream)
     (%prune-orphan-fasls deleting stream)
+    (%prune-abcl-copies deleting stream)
     plan))
