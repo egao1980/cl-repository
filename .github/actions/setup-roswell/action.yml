@@ -9,9 +9,9 @@ description: >-
 
 inputs:
   sbcl-version:
-    description: sbcl-bin version (e.g. 2.6.7). Ignored when install-sbcl is false.
+    description: sbcl-bin version (e.g. 2.6.11). Ignored when install-sbcl is false.
     required: false
-    default: "2.6.7"
+    default: "2.6.11"
   roswell-version:
     description: Roswell release (Linux tarball and Windows zip).
     required: false
@@ -156,7 +156,7 @@ runs:
         SBCL_VERSION: ${{ inputs.sbcl-version }}
       run: |
         set -euo pipefail
-        VER="${SBCL_VERSION:-2.6.7}"
+        VER="${SBCL_VERSION:-2.6.11}"
         probe() {
           ros -e '(quit)' -q
         }

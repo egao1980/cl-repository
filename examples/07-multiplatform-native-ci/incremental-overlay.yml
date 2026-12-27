@@ -18,7 +18,7 @@ on:
 env:
   REGISTRY: ghcr.io
   NAMESPACE: ${{ github.repository }}
-  SBCL_VERSION: 2.6.7
+  SBCL_VERSION: 2.6.11
 
 jobs:
   # ── Step 1: Publish source-only package ─────────────────────────────

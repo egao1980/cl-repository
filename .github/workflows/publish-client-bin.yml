@@ -48,7 +48,7 @@ on:
 env:
   BIN_IMAGE: ghcr.io/egao1980/cl-repository/cl-repo-bin
   CLIENT_IMAGE: ghcr.io/egao1980/cl-repository/cl-repository-client
-  SBCL_VERSION: "2.6.7"
+  SBCL_VERSION: "2.6.11"
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:

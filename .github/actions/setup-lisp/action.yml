@@ -12,7 +12,7 @@ description: >-
 inputs:
   sbcl-version:
     required: false
-    default: "2.6.7"
+    default: "2.6.11"
   roswell-version:
     required: false
     default: "26.02.116"
