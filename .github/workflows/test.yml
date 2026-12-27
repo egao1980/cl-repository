@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 env:
-  SBCL_VERSION: 2.6.7
+  SBCL_VERSION: 2.6.11
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:

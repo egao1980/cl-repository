@@ -3,7 +3,7 @@
 # Invoked from docker/ci-base/Dockerfile. Not used on the runner VM.
 set -Eeuo pipefail
 
-SBCL_VERSION="${SBCL_VERSION:-2.6.7}"
+SBCL_VERSION="${SBCL_VERSION:-2.6.11}"
 ROSWELL_VERSION="${ROSWELL_VERSION:-26.02.116}"
 CLIENT_VERSION="${CLIENT_VERSION:-latest}"
 ORAS_VERSION="${ORAS_VERSION:-1.2.3}"

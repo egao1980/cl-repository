@@ -114,7 +114,7 @@ on:
       sbcl-version:
         required: false
         type: string
-        default: "2.6.7"
+        default: "2.6.11"
       roswell-version:
         required: false
         type: string

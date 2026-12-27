@@ -34,7 +34,7 @@ jobs:
 ## Tags
 
 - `latest`: the newest build.
-- `sbcl-<version>`: the newest build with that SBCL (`sbcl-2.6.7`).
+- `sbcl-<version>`: the newest build with that SBCL (`sbcl-2.6.11`).
 - `client-<version>`: the image with that cl-repository-client baked in (`client-0.26.0`). Pin this when a job must not move.
 
 `/opt/cl-ci/image.env` inside the image records what was baked (`CL_REPOSITORY_CLIENT_VERSION`,
@@ -60,7 +60,7 @@ From the repository root (the Dockerfile copies `setup-client.sh` from `.github/
 ```sh
 docker build -f docker/ci-base/Dockerfile \
   --build-arg CLIENT_VERSION=0.26.0 \
-  --build-arg SBCL_VERSION=2.6.7 \
+  --build-arg SBCL_VERSION=2.6.11 \
   -t ci-base:local .
 
 docker run --rm ci-base:local bash -lc '. /opt/cl-ci/image.env; ros version; echo "client $CL_REPOSITORY_CLIENT_VERSION"'
