@@ -61,12 +61,12 @@ jobs:
       - uses: actions/checkout@v5
         with:
           sparse-checkout: .github/actions/macos-runner
-      # A pull request's dry build goes to hosted macOS: the self-hosted
-      # slots are busy with the same pull request's test run.
+      # A pull request's dry build too: it may wait for a slot behind the same
+      # pull request's test run, but hosted macOS can cancel it with no runner.
       - id: mac
         uses: ./.github/actions/macos-runner
         with:
-          mode: ${{ github.event_name == 'pull_request' && 'false' || vars.SELF_HOSTED_MACOS }}
+          mode: ${{ vars.SELF_HOSTED_MACOS }}
 
   build:
     needs: route
