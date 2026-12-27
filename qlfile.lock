@@ -117,7 +117,7 @@
 ("mime-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/mime-protocol" :ref nil :branch nil :tag nil)
-  :version "github-b0c8672657715d45d4e86efccb3eb92beb76cd18"))
+  :version "github-82f80ec93ae33ea9b6f89d795aca15508c334b83"))
 ("serdes-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/serdes-protocol" :ref nil :branch nil :tag nil)
