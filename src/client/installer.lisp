@@ -534,10 +534,22 @@
 (defvar *requested-overlay* nil
   "Named overlay installed on top of the automatic stack. NIL keeps named overlays out.")
 
+(defun repository-tree (repository reference)
+  "(values name directory) of the install directory that holds, or would hold,
+   REPOSITORY's REFERENCE. The repository of cl+ssl is named cl-plus-ssl
+   (OCI-PACKAGE-NAME), its directory cl+ssl: looked for only under the
+   repository's name, it was installed again by every sync (#638)."
+  (let* ((basename (repository-basename repository))
+         (decoded (cl-ppcre:regex-replace-all "-plus-" basename "+"))
+         (directory (system-install-path decoded reference)))
+    (if (and (string/= decoded basename) (uiop:directory-exists-p directory))
+        (values decoded directory)
+        (values basename (system-install-path basename reference)))))
+
 (defun installed-image-result (registry-url repository reference index-digest obj)
   "The INSTALL-RESULT of the tree that already is the image of REFERENCE,
-   or NIL. That tree is systems/NAME/REFERENCE/ (NAME the repository's last
-   segment), records INDEX-DIGEST, the digest the registry serves now, and
+   or NIL. That tree is systems/NAME/REFERENCE/ (REPOSITORY-TREE), records
+   INDEX-DIGEST, the digest the registry serves now, and
    passes VERIFY-INSTALLED-SYSTEM. Its layers are not pulled or extracted
    again (#515): a sync installed 63 such packages again, 24 s each. Not
    for a repair (*REPLACE-INSTALL*), a named overlay, an OCICL package or a
@@ -549,8 +561,7 @@
              (not (find #\: reference))
              (safe-path-component-p reference)
              (safe-path-component-p (repository-basename repository)))
-    (let* ((name (repository-basename repository))
-           (dir (system-install-path name reference)))
+    (multiple-value-bind (name dir) (repository-tree repository reference)
       (when (and (uiop:directory-exists-p dir)
                  (equal index-digest (installed-index-digest dir))
                  (eq :ok (verification-result-status (verify-installed-system dir))))

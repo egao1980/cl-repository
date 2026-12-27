@@ -33,7 +33,8 @@
   (:import-from :cl-repository-client/source-policy #:system-denied-p #:registry-allowed-p)
   (:import-from :cl-repository-client/quickload #:*registries* #:record-lockfile-entry)
   (:import-from :cl-repository-client/registry-entry #:registry-namespace)
-  (:import-from :cl-repository-client/constraint-builder #:list-tags/retry #:choosable-tags)
+  (:import-from :cl-repository-client/constraint-builder #:list-tags/retry #:choosable-tags
+                #:known-tag-digest #:note-tag-digest #:prefetch-versions)
   (:import-from :cl-repository-client/commands
                 #:verify-lockfile-entry-digest #:*default-namespace* #:lockfile-digest-mismatch
                 #:lockfile-digest-mismatch-actual)
@@ -641,7 +642,7 @@
          (known (loop for job in jobs
                       collect (and job (destructuring-bind (p v url repo type) job
                                          (declare (ignore p))
-                                         (let ((d (pulled-tag-digest url repo v)))
+                                         (let ((d (or (pulled-tag-digest url repo v) (known-tag-digest url repo v))))
                                            (and d (list d url repo type)))))))
          (ask (loop for job in jobs
                     for have in known
@@ -668,8 +669,8 @@
                                (let ((digest (gethash "docker-content-digest" (third answer))))
                                  (and digest
                                       (destructuring-bind (p v url repo type) job
-                                        (declare (ignore p v))
-                                        (list digest url repo type)))))))))))
+                                        (declare (ignore p))
+                                        (list (note-tag-digest url repo v digest) url repo type)))))))))))
 
 (defun refresh-stale-installs (names &key previous installs checked)
   "Pull again each installed tree of the packages the closure NAMES loads
@@ -704,9 +705,15 @@
                      ((not (mutable-tag-p version-string)) (push key asked))))
     (setf asked (nreverse asked)
           locked (nreverse locked))
+    ;; What the resolution after this asks for level by level is the version
     (let* ((release (remove-if (lambda (k) (mutable-tag-p (cdr k)))
                                (mapcar #'car locked)))
-           (served-release (and release (served-digests release))))
+           (served-release (and release (served-digests release)))
+           (served-asked (served-digests asked)))
+      ;; What the resolution after this would ask for level by level is mostly the
+      ;; versions of these packages (#638).
+      (when (or asked locked)
+        (prefetch-versions names *registries*))
       (flet ((republished (key entry)
                ;; what the registry serves for KEY's release tag, when that
                ;; is not the digest ENTRY pins
@@ -734,7 +741,7 @@
                                              :why "is locked at"))))
                  collect package)
          (loop for (package . version) in asked
-               for served in (served-digests asked)
+               for served in served-asked
                when (and served
                          (not (equal (first served) (installed-index-digest
                                                      (system-install-path package version))))

@@ -515,6 +515,24 @@
         (ok (null (funcall present "https://r" "egao1980/cl-systems/ws515" "0.8.0" "sha256:aa" nil))
             "a changed file pulls")))))
 
+(deftest issue-638-an-installed-package-with-a-plus-is-found
+  "cl+ssl's repository is cl-plus-ssl, its directory cl+ssl: every sync
+   installed it again."
+  (with-temp-systems-root (root)
+    (let ((dir (system-install-path "cl+six" "1.0")))
+      (%touch (merge-pathnames "cl+six.asd" dir) "(defsystem \"cl+six\")")
+      (cl-repository-client/integrity:record-file-manifest dir)
+      (cl-repository-client/installer::record-installed-index-digest dir "sha256:aa")
+      (let* ((*standard-output* (make-broadcast-stream))
+             (result (cl-repository-client/installer::installed-image-result
+                      "https://r" "egao1980/cl-systems/cl-plus-six" "1.0" "sha256:aa" nil)))
+        (ok result)
+        (ok (and result (equal "cl+six" (cl-repository-client/installer:install-result-name result))))
+        (ok (and result (uiop:pathname-equal dir (cl-repository-client/installer:install-result-path result))))
+        (ok (null (cl-repository-client/installer::installed-image-result
+                   "https://r" "egao1980/cl-systems/cl-plus-six" "1.0" "sha256:bb" nil))
+            "a republished tag still pulls")))))
+
 (defun %install-into (name version digest files &key fail)
   "CALL-WITH-INSTALL-DIRECTORY writing FILES (names) as the extraction
    would; FAIL signals before it returns. → the directory written to."

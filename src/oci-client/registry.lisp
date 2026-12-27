@@ -115,25 +115,70 @@
   :documentation "When true, REGISTRY-REQUEST reuses a bearer token obtained for the same
    registry and repository until it expires; CL_REPO_TOKEN_CACHE=0 turns it off.")
 
+(defun %shared-token-key (registry)
+  "Key of the token every repository of REGISTRY shares, or NIL when requests
+   carry credentials. A registry's anonymous token is issued for one
+   repository, but ghcr.io takes it for every public one: one token request
+   then serves a run, not one per package (#638). The entry's token is a
+   string; :REFUSED once the registry refused a shared token (they are asked
+   for one by one again); :OPEN when it asks for none."
+  (unless (credentials-p (registry-auth registry))
+    (list (base-url registry) :any nil)))
+
+(defun %shared-token-state (registry)
+  "The token REGISTRY's repositories share, :REFUSED, :OPEN, or NIL when none is known."
+  (let ((key (%shared-token-key registry)))
+    (when key
+      (with-lock-held (*token-cache-lock*)
+        (let ((entry (gethash key *token-cache*)))
+          (and entry (< (get-universal-time) (cdr entry)) (car entry)))))))
+
+(defun %note-shared-token-state (registry state)
+  "Keep STATE, :REFUSED or :OPEN, for an hour."
+  (let ((key (%shared-token-key registry)))
+    (when key
+      (with-lock-held (*token-cache-lock*)
+        (setf (gethash key *token-cache*) (cons state (+ (get-universal-time) 3600)))))))
+
+(defun %own-token (key)
+  "The live token remembered under KEY, or NIL."
+  (with-lock-held (*token-cache-lock*)
+    (let ((entry (gethash key *token-cache*)))
+      (cond ((null entry) nil)
+            ((< (get-universal-time) (cdr entry)) (and (stringp (car entry)) (car entry)))
+            (t (remhash key *token-cache*) nil)))))
+
+(defun %note-shared-token-refused (registry path)
+  "REGISTRY challenged a request for PATH. When it carried the shared token,
+   that token is not one for every repository."
+  (let ((key (%token-key registry path)))
+    (when (and key (null (%own-token key)) (stringp (%shared-token-state registry)))
+      (%note-shared-token-state registry :refused))))
+
 (defun cached-token (registry path)
-  "A live bearer token remembered for PATH's repository, or NIL."
+  "A live bearer token remembered for PATH's repository, else the one REGISTRY's
+   repositories share (%SHARED-TOKEN-KEY), else NIL."
   (when (token-cache-enabled-p)
     (let ((key (%token-key registry path)))
       (when key
-        (with-lock-held (*token-cache-lock*)
-          (let ((entry (gethash key *token-cache*)))
-            (cond ((null entry) nil)
-                  ((< (get-universal-time) (cdr entry)) (car entry))
-                  (t (remhash key *token-cache*) nil))))))))
+        (or (%own-token key)
+            (let ((shared (%shared-token-state registry)))
+              (and (stringp shared) shared)))))))
 
 (defun remember-token (registry path token expires-in)
+  "Keep TOKEN for PATH's repository and, without credentials, for all of
+   REGISTRY's until it refuses that."
   (let ((key (%token-key registry path)))
     (when (and key token (token-cache-enabled-p))
       ;; 90% of the lifetime: a token is not sent in its last seconds
-      (let ((ttl (floor (* 9 (or expires-in *default-token-lifetime*)) 10)))
+      (let* ((ttl (floor (* 9 (or expires-in *default-token-lifetime*)) 10))
+             (entry (cons token (+ (get-universal-time) (max 1 ttl))))
+             (shared (and (not (eq :refused (%shared-token-state registry)))
+                          (%shared-token-key registry))))
         (with-lock-held (*token-cache-lock*)
-          (setf (gethash key *token-cache*)
-                (cons token (+ (get-universal-time) (max 1 ttl)))))))))
+          (setf (gethash key *token-cache*) entry)
+          (when shared
+            (setf (gethash shared *token-cache*) entry)))))))
 
 (defun bearer-auth-headers (registry path)
   "Bearer authorization for a request to PATH: the registry's own token, else
@@ -204,7 +249,8 @@
             ((registry-basic-auth-p registry) (basic-credentials-rejected registry path))
             (t (setf (registry-basic-auth-p registry) t))))
      (t
-      (note-token-realm registry www-auth)
+      (progn (note-token-realm registry www-auth)
+        (when path (%note-shared-token-refused registry path)))
       (multiple-value-bind (token expires-in)
           (obtain-token www-auth :auth auth :insecure (registry-insecure-p registry))
         (when path (remember-token registry path token expires-in))
@@ -490,40 +536,83 @@
                (%http-request-plist registry method path accept timeout)))
            indexes)))
 
+(defun %probe-first-p (items)
+  "True when the first of ITEMS goes out alone: nothing is known of how its
+   registry gives tokens, and others in ITEMS ask the same registry. Its
+   answer brings the token the rest use; together, each would be refused
+   first."
+  (destructuring-bind (registry method path &rest keys) (aref items 0)
+    (declare (ignore keys))
+    (and (member method '(:get :head))
+         (token-cache-enabled-p)
+         (%shared-token-key registry)
+         (null (%shared-token-state registry))
+         (null (bearer-auth-headers registry path))
+         (null (predicted-challenge registry path))
+         (find-if (lambda (item)
+                    (and (string= (base-url (first item)) (base-url registry))
+                         (not (equal (path-repository (third item)) (path-repository path)))))
+                  items :start 1))))
+
+(defun %tokens-to-fetch (items indexes)
+  "((registry path challenge) ...) for those of ITEMS at INDEXES that would be
+   challenged. One for each registry whose repositories may share a token,
+   else one for each repository."
+  (let ((sharing '()))
+    (loop for i in indexes
+          for (registry method path) = (aref items i)
+          for challenge = (and (member method '(:get :head))
+                               (null (bearer-auth-headers registry path))
+                               (predicted-challenge registry path))
+          for shares = (and challenge (token-cache-enabled-p) (%shared-token-key registry)
+                            (not (eq :refused (%shared-token-state registry))))
+          when (and challenge
+                    (or (not shares)
+                        (not (member (base-url registry) sharing :test #'string=))))
+            collect (list registry path challenge)
+          when shares do (pushnew (base-url registry) sharing :test #'string=))))
+
 (defun registry-request-batch (requests)
   "Send REQUESTS, each (registry method path &key accept timeout), several at
    a time (HTTP-EXCHANGE-BATCH). Returns a list in their order: per request
    the values REGISTRY-REQUEST returns, as a list, or the error it signals.
-   Tokens: one request per repository, batched too, made before the requests
-   when the registry's token realm is known, else after their 401
-   challenges, which are then sent again. A request that got no response
-   is sent again through REGISTRY-REQUEST, which retries it. So each result
-   is what REGISTRY-REQUEST alone would have given."
+   Tokens: without credentials the first request to a registry goes alone,
+   and the others share the token it got (%SHARED-TOKEN-KEY). Else, and when
+   a registry refuses a shared token, one request per repository, batched
+   too, made before the requests when the registry's token realm is known,
+   else after their 401 challenges, which are then sent again. A request that
+   got no response is sent again through REGISTRY-REQUEST, which retries it.
+   So each result is what REGISTRY-REQUEST alone would have given."
   (ensure-http-backend)
   (if (or (not (eq (http-backend-kind) :async))
           (<= (batch-concurrency) 1)
           (null (cdr requests)))
       (mapcar (lambda (r) (apply #'%captured-request r)) requests)
       (let* ((items (coerce requests 'vector))
-             (all (loop for i below (length items) collect i)))
+             (probe (and (%probe-first-p items)
+                         (prog1 (apply #'%captured-request (aref items 0))
+                           (unless (%shared-token-state (first (aref items 0)))
+                             (%note-shared-token-state (first (aref items 0)) :open)))))
+             (all (loop for i from (if probe 1 0) below (length items) collect i)))
         ;; Tokens first, for repositories on a registry whose realm is known.
-        (let ((tokens (%fetch-tokens
-                       (loop for i in all
-                             for (registry method path) = (aref items i)
-                             for challenge = (and (member method '(:get :head))
-                                                  (null (bearer-auth-headers registry path))
-                                                  (predicted-challenge registry path))
-                             when challenge collect (list registry path challenge)))))
+        (let ((tokens (%fetch-tokens (%tokens-to-fetch items all))))
           (loop for i in all
                 for (registry nil path) = (aref items i)
                 do (%use-token registry path tokens)))
-        (let* ((results (coerce (%send-batch items all) 'vector))
-               (challenged (loop for r across results
-                                 for i from 0
+        (let* ((results (let ((results (make-array (length items) :initial-element probe)))
+                          (loop for i in all
+                                for answer in (%send-batch items all)
+                                do (setf (aref results i) answer))
+                          results))
+               (challenged (loop for i in all
+                                 for r = (aref results i)
                                  when (and (consp r) (eql 401 (second r))
                                            (response-header-value (third r) "www-authenticate"))
                                    collect i)))
           (when challenged
+            (loop for i in challenged
+                  for (registry nil path) = (aref items i)
+                  do (%note-shared-token-refused registry path))
             (let* ((tokens (%fetch-tokens
                             (loop for i in challenged
                                   for (registry nil path) = (aref items i)
@@ -541,8 +630,11 @@
                     do (setf (aref results i) answer))))
           (loop for r across results
                 for item across items
+                for i from 0
                 collect (destructuring-bind (registry method path &key accept timeout) item
                           (cond
+                            ;; REGISTRY-REQUEST's own answer already
+                            ((and probe (zerop i)) r)
                             ;; no response: through REGISTRY-REQUEST, with its retries
                             ((and (typep r 'condition)
                                   (or (transport-failure-p r) (typep r 'registry-transport-error)))

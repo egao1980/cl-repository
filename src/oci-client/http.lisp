@@ -493,9 +493,9 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
 ;;; not safe across threads (event-backend-libuv#31).
 
 (define-setting batch-concurrency "CL_REPO_FETCH_JOBS"
-  :variable *batch-concurrency* :default 8 :min 1
+  :variable *batch-concurrency* :default 50 :min 1
   :documentation "How many requests HTTP-EXCHANGE-BATCH keeps in flight; 1 sends them one
-   at a time.")
+   at a time. 769 lookups on ghcr.io took 21 s with 8 and 11 s with 50 (#638).")
 
 (defun %event (name)
   "Function NAME of event-protocol, loaded with the async backend only."

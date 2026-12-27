@@ -551,6 +551,17 @@
                   (cons (format nil "/v2/~a/blobs/~a" repo (%digest config))
                         (list (%octets config) 200 (%headers)))))))
 
+(deftest issue-638-a-tag-is-asked-for-its-digest-once-in-an-operation
+  (let ((cl-repository-client/constraint-builder:*resolution-cache* nil))
+    (cl-repository-client/constraint-builder:note-tag-digest "https://r" "ns/a" "1.0" "sha256:aa")
+    (ok (null (cl-repository-client/constraint-builder:known-tag-digest "https://r" "ns/a" "1.0"))
+        "nothing is kept outside an operation"))
+  (cl-repository-client/constraint-builder:with-resolution-cache ()
+    (ok (equal "sha256:aa" (cl-repository-client/constraint-builder:note-tag-digest "https://r" "ns/a" "1.0" "sha256:aa")))
+    (ok (equal "sha256:aa" (cl-repository-client/constraint-builder:known-tag-digest "https://r" "ns/a" "1.0")))
+    (ok (null (cl-repository-client/constraint-builder:note-tag-digest "https://r" "ns/b" "1.0" nil)))
+    (ok (null (cl-repository-client/constraint-builder:known-tag-digest "https://r" "ns/b" "1.0")))))
+
 (deftest batched-config-fetch-follows-index-manifest-blob-and-stores-it
   (let* ((routes (append (nth-value 1 (scripted-package "a" "1.0"))
                          (nth-value 1 (scripted-package "b" "2.0"))))
@@ -601,7 +612,12 @@
                (ok (equalp (first (gethash (list "https://fake.test" "ns/a" "1.0")
                                            cl-oci-client/pull:*pull-cache*))
                            (%octets (scripted-package "a" "1.0")))
-                   "byte for byte")))
+                   "byte for byte")
+               ;; #638: asked again in the same operation
+               (setf sent nil)
+               (ok (every #'identity (cl-repository-client/constraint-builder::prefetch-configs
+                                      '(("a" . "1.0") ("b" . "2.0")) *registries*)))
+               (ok (null sent) "no second HEAD")))
            ;; a moved tag: the stored config is not used
            (setf sent nil)
            (setf routes (append (nth-value 1 (scripted-package "a" "1.0"))
