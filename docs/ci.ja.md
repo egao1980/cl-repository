@@ -46,7 +46,7 @@ jobs:
 
 ## クライアントツリーの lock エントリ
 
-`cl-repo.lock` は、プロジェクトがクライアント自身のツリーからロードするパッケージを `:client-tree t` 付きで、lock を書いたクライアントのバージョンで記録する。CI のクライアントは `latest` に従うので、開発マシンの lock はランナーのクライアントと別のバージョンを指すことが多い。CI では、用意された workflow と `ci` アクションはそのときランナーのコピーを使う（`CL_REPO_CLIENT_TREE=accept`）。ジョブは失敗せず、lock のバージョンもインストールせず、checkout の `cl-repo.lock` も書き換えない。ローカルの `cl-repo sync` は、デフォルトでは今まで通り `client-tree-version-mismatch` で止まる。
+`cl-repo.lock` は、プロジェクトがクライアント自身のツリーからロードするパッケージを `:client-tree t` 付きで、lock を書いたクライアントのバージョンで記録する。CI のクライアントは `latest` に従うので、開発マシンの lock はランナーのクライアントと別のバージョンを指すことが多い。CI では、用意された workflow と `ci` アクションはそのときランナーのコピーを使う（`CL_REPO_CLIENT_TREE=accept`）。ジョブは失敗せず、lock のバージョンもインストールせず、checkout の `cl-repo.lock` も書き換えない。ローカルの `cl-repo sync` は、デフォルトでは今まで通り `client-tree-version-mismatch` で止まる。ランナーのコピーが依存の `:version` の下限に届かないときは、lock のバージョンをインストールする（[#620](https://github.com/egao1980/cl-repository/issues/620)）。
 
 変えるには `client-tree: install`（lock のバージョンをインストール）か `client-tree: error` を `test-system.yml`、`test-system-impl.yml`、`publish-source.yml` または `ci` アクションに渡す。自分のジョブでは `env:` に `CL_REPO_CLIENT_TREE` を置いてもよい。アクションの入力が優先される。詳細: [reference.ja.md](reference.ja.md#クライアント自身のツリーのパッケージ)。
 

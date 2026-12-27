@@ -90,13 +90,16 @@ if [[ -z "$here" || ! -f "$setup" ]]; then
 fi
 
 # The command, written to $work first: the check below runs this one, then
-# it replaces $BIN_DIR/cl-repo with a rename.
-cat > "$work/cl-repo" <<'WRAPPER'
-#!/bin/sh
+# it replaces $BIN_DIR/cl-repo with a rename. DEST goes in as a single-quoted
+# sh word: the command runs the client it was installed with (#621).
+{
+  printf '#!/bin/sh\n# The client directory this command was installed with.\ninstalled=%s\n' \
+    "'$(printf '%s' "$DEST" | sed "s/'/'\\\\''/g")'"
+  cat <<'WRAPPER'
 # cl-repo CLI over the client installed by cl-repository's install.sh.
 # Finds the newest installed client (cl-oci-<version>), so an upgrade needs no
-# edit here.
-dest="${CL_REPOSITORY_DEST:-$HOME/.cl-repository-client}"
+# edit here. CL_REPOSITORY_DEST names another client directory.
+dest="${CL_REPOSITORY_DEST:-$installed}"
 # install.sh makes $dest a symlink to a release directory and upgrades by
 # pointing it at a new one. Resolved once, here: the client runs from the
 # release's own path, which an upgrade does not move (cl-repository#266).
@@ -118,6 +121,7 @@ if [ -f "${client}roswell/cl-repo" ]; then
 fi
 exec ros +Q -- "${client}roswell/cl-repo.ros" "$@"
 WRAPPER
+} > "$work/cl-repo"
 chmod +x "$work/cl-repo"
 
 # `cl-repo --version` over the client in $1. Prints the version line; the
@@ -177,7 +181,14 @@ esac
 # two calls, as in the one-time move of a plain-directory client below. A
 # failed rename puts the old link back.
 replace_path() {
-  "$PY" - "$1" "$2" <<'PY'
+  local src="$1" dst="$2"
+  # Git Bash does not translate every path it hands to python (one with a
+  # quote in it stays /tmp/...).
+  if command -v cygpath >/dev/null 2>&1; then
+    src="$(cygpath -w "$src")"
+    dst="$(cygpath -w "$dst")"
+  fi
+  "$PY" - "$src" "$dst" <<'PY'
 import os, sys
 src, dst = sys.argv[1], sys.argv[2]
 try:

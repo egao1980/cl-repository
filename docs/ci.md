@@ -47,7 +47,7 @@ The test step runs `cl-repo test --coverage` (SBCL 2.6+, client 0.28.0+). Each l
 
 ## Client-tree lock entries
 
-`cl-repo.lock` locks the packages a project loads from the client's own tree with `:client-tree t`, at the version of the client that wrote it. The CI client follows `latest`, so a lock from a dev machine often names another version than the runner's client holds. In CI the canned workflows and the `ci` action then use the runner's copy (`CL_REPO_CLIENT_TREE=accept`): the job neither fails nor installs the locked version, and `cl-repo.lock` in the checkout is not written. A local `cl-repo sync` still stops with `client-tree-version-mismatch` by default.
+`cl-repo.lock` locks the packages a project loads from the client's own tree with `:client-tree t`, at the version of the client that wrote it. The CI client follows `latest`, so a lock from a dev machine often names another version than the runner's client holds. In CI the canned workflows and the `ci` action then use the runner's copy (`CL_REPO_CLIENT_TREE=accept`): the job neither fails nor installs the locked version, and `cl-repo.lock` in the checkout is not written. A local `cl-repo sync` still stops with `client-tree-version-mismatch` by default. When the runner's copy is below a `:version` floor of the closure, the locked version is installed ([#620](https://github.com/egao1980/cl-repository/issues/620)).
 
 To change it, pass `client-tree: install` (install the locked version) or `client-tree: error` to `test-system.yml`, `test-system-impl.yml`, `publish-source.yml` or the `ci` action. A job of your own can also set `CL_REPO_CLIENT_TREE` in `env:`; the action input wins over it. Details: [reference.md](reference.md#packages-from-the-clients-own-tree).
 

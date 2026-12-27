@@ -17,6 +17,7 @@
   (:import-from :cl-oci-client/url #:url-origin)
   (:import-from :http-protocol
                 #:*http-backend*
+                #:*http-telemetry*
                 #:make-http-client
                 #:make-connection-pool
                 #:*connection-pool-constructor*
@@ -459,6 +460,9 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
   (with-loaded-systems-pinned ()
     (ensure-http-backend)
     (let* ((client (%http-client verify))
+           ;; no log line per failed request: every failure is a condition the
+           ;; caller reports or handles (#613)
+           (*http-telemetry* nil)
            (timeout (request-timeout timeout))
            (res (%send-with-retry
                  method url retry
@@ -646,7 +650,7 @@ prints goes to *ERROR-OUTPUT*: the caller's stdout is its own
   (with-loaded-systems-pinned ()
     (ensure-http-backend)
     (if (and (eq *http-backend-kind* :async) (> concurrency 1) (cdr requests))
-        (%async-batch requests concurrency)
+        (let ((*http-telemetry* nil)) (%async-batch requests concurrency))
         (mapcar (lambda (r)
                   (handler-case
                       (multiple-value-list

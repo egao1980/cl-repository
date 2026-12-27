@@ -156,6 +156,19 @@
      (ok (signals (http-exchange :get "https://other.test/v2/") 'registry-unreachable))
      (ok (= 2 (length (scripted-requests backend))) "another host gets its own attempt"))))
 
+(deftest issue-613-a-failed-request-writes-no-log-line
+  "cl-repository#613: http-protocol 0.15.0 logs a failed request at warn, by
+   default to standard error, in the middle of cl-repo's own output."
+  (let ((err (make-string-output-stream)))
+    (let ((*error-output* err) (*standard-output* err))
+      (call-with-scripted-backend
+       (lambda (request) (declare (ignore request)) (refused))
+       (lambda (backend)
+         (declare (ignore backend))
+         (handler-case (http-exchange :get "https://down.test/v2/")
+           (registry-unreachable () nil)))))
+    (ok (equal "" (get-output-stream-string err)))))
+
 (deftest an-unreachable-host-is-asked-again-after-a-while
   "#179: *UNREACHABLE-SECONDS* after its failure, a host gets one attempt
    again, and once it answers it is reachable."
