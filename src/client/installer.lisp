@@ -31,6 +31,7 @@
   (:import-from :cl-repository-client/integrity #:record-file-manifest
                 #:verify-installed-system #:verification-result-status)
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file)
+  (:import-from :cl-repository-client/lookups #:looking-up #:forget-lookups)
   (:import-from :cl-repository-client/blob-store #:stored-blob #:store-blob #:stored-octets)
   (:import-from :cffi)
   (:export #:install-system
@@ -300,7 +301,9 @@
          (existing (uiop:directory-exists-p dir))
          (*written-digests* (make-hash-table :test 'equalp)))
     (when (and existing (not (replace-install-p dir index-digest)))
-      (return-from call-with-install-directory (funcall fn dir)))
+      (return-from call-with-install-directory
+        (unwind-protect (funcall fn dir)
+          (forget-lookups))))
     (let ((staging (merge-pathnames (format nil "~a-~a-~a/" name version (install-stamp))
                                     (staging-root))))
       (unwind-protect
@@ -323,6 +326,7 @@
                       (unless (and index-digest
                                    (equal index-digest (installed-index-digest dir)))
                         (error e))))))))
+        (forget-lookups)
         (when (probe-file staging)
           (uiop:delete-directory-tree staging
                                       :validate (lambda (p) (uiop:subpathp p (staging-root)))
@@ -332,12 +336,14 @@
   "(values package version) of the install directory systems/PACKAGE/VERSION/
    that FILE lies in, reached through a provides link or not. NIL for a file
    outside the install tree."
-  (let ((root (uiop:truename* (systems-root)))
-        (true (and file (install-truename file))))
-    (when (and root true (uiop:subpathp true root))
-      (let ((below (nthcdr (length (pathname-directory root)) (pathname-directory true))))
-        (when (and (stringp (first below)) (stringp (second below)))
-          (values (first below) (second below)))))))
+  (when file
+    (looking-up ('installed-package (namestring file) (namestring (systems-root)))
+                (let ((root (uiop:truename* (systems-root)))
+                      (true (install-truename file)))
+                  (when (and root true (uiop:subpathp true root))
+                    (let ((below (nthcdr (length (pathname-directory root)) (pathname-directory true))))
+                      (when (and (stringp (first below)) (stringp (second below)))
+                        (values (first below) (second below)))))))))
 
 (defun split-package-directory (name directory)
   "(values package version) of the client-tree directory NAME,
@@ -369,15 +375,18 @@
    puts the client's dependencies (~/.cl-repository-client/http-protocol-0.4.2/).
    The project registry searches it after the install tree. NIL for a file
    outside that tree, or in the install tree (INSTALLED-PACKAGE)."
-  (let* ((dest (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST"))
-         (root (and dest (uiop:truename* dest)))
-         (true (and root file (uiop:truename* file))))
-    (when (and true (uiop:subpathp true root) (not (installed-package file)))
-      (let ((top (nth (length (pathname-directory root)) (pathname-directory true))))
-        (when (stringp top)
-          (split-package-directory
-           top (make-pathname :directory (append (pathname-directory root) (list top))
-                              :name nil :type nil :version nil :defaults root)))))))
+  (let ((dest (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")))
+    (when (and dest file)
+      (looking-up ('client-tree-package (namestring file) (namestring dest)
+                   (namestring (systems-root)))
+                  (let* ((root (uiop:truename* dest))
+                         (true (and root (uiop:truename* file))))
+                    (when (and true (uiop:subpathp true root) (not (installed-package file)))
+                      (let ((top (nth (length (pathname-directory root)) (pathname-directory true))))
+                        (when (stringp top)
+                          (split-package-directory
+                           top (make-pathname :directory (append (pathname-directory root) (list top))
+                                              :name nil :type nil :version nil :defaults root))))))))))
 
 (defstruct install-result
   "Result of installing a system, carrying path and digest info for lockfile.
@@ -971,10 +980,12 @@
   "Create a directory symlink/junction LINK-PATH -> TARGET-DIR (portable)."
   (let ((link (uiop:native-namestring link-path))
         (target (uiop:native-namestring target-dir)))
-    (unless (link-call-done-p "symlink" target link)
-      (run-link-command (if (uiop:os-windows-p)
-                            (list "cmd" "/c" "mklink" "/J" link target)
-                            (list "ln" "-s" target link))))))
+    (unwind-protect
+         (unless (link-call-done-p "symlink" target link)
+           (run-link-command (if (uiop:os-windows-p)
+                                 (list "cmd" "/c" "mklink" "/J" link target)
+                                 (list "ln" "-s" target link))))
+      (forget-lookups))))
 
 (defun system-name-directory (name)
   "systems/NAME/ under *SYSTEMS-ROOT*, as named (links not followed)."
@@ -1073,10 +1084,12 @@
 (defun remove-directory-link (name)
   "Remove the link systems/NAME itself, never what it points at."
   (let ((link (concatenate 'string (uiop:native-namestring (systems-root)) name)))
-    (unless (link-call-done-p "unlink" link)
-      (run-link-command (if (uiop:os-windows-p)
-                            (list "cmd" "/c" "rmdir" link)
-                            (list "rm" link))))))
+    (unwind-protect
+         (unless (link-call-done-p "unlink" link)
+           (run-link-command (if (uiop:os-windows-p)
+                                 (list "cmd" "/c" "rmdir" link)
+                                 (list "rm" link))))
+      (forget-lookups))))
 
 (defun claim-system-directory (name)
   "Make systems/NAME a directory of package NAME's own before installing into

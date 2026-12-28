@@ -14,7 +14,8 @@
            #:verification-result-status
            #:verification-result-modified-files
            #:verification-result-added-files
-           #:verification-result-removed-files))
+           #:verification-result-removed-files
+           #:*manifest-filename*))
 (in-package :cl-repository-client/integrity)
 
 (defvar *manifest-filename* ".cl-repo-manifest.sexp"

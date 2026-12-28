@@ -44,6 +44,8 @@
                 #:abcl-jna-form)
   (:import-from :cl-repository-client/installer #:systems-root #:*requested-overlay*
                 #:system-install-path #:extract-layer)
+  (:import-from :cl-repository-client/lookups #:with-lookups #:looking-up #:forget-lookups)
+  (:import-from :cl-repository-client/store-index #:initialize-registry #:registry-setup-form)
   (:import-from :cl-repository-client/own-overlay #:supply-own-overlay #:drop-outdated-overlay
                 #:+own-overlay-marker+)
   (:import-from :cl-repository-client/registry-auth #:absent-package-error-p)
@@ -280,8 +282,9 @@
   "Register the project, the installed systems, and the client trees.
    Does not export CL_SOURCE_REGISTRY and does not inherit configuration:
    only its explicit trees (EXPLICIT-SOURCE-REGISTRY-ENTRIES) are kept."
+  (forget-lookups)
   (setf cl-repository-client/asdf-integration:*locked-versions* (locked-versions directory))
-  (asdf:initialize-source-registry
+  (initialize-registry
    (source-registry-form (project-registry-directories directory)
                          :locked cl-repository-client/asdf-integration:*locked-versions*
                          :extra (explicit-source-registry-entries)))
@@ -406,6 +409,7 @@
 (defun clear-project-systems (directory)
   "Forget checkout definitions without clearing a running client dependency.
    Reloading the latter while reading an ASD can reset native callbacks (#404)."
+  (forget-lookups)
   (dolist (asd (top-level-asds directory))
     (let ((name (pathname-name asd)))
       (unless (pinned-system-p name)
@@ -913,13 +917,8 @@ install tree, since the project's .asd is read in this image."
                           (project-secondary-systems name dir)))
           :also-tests (getf (ci-plist name) :also-tests t))))
 
-(defun project-closure (dir &optional system (qlfile t))
-  "(values closure missing minimums) of the project in DIR, or of SYSTEM
-   alone: every system name the sync's dependency walk reaches from the
-   project systems and their extras, the .asd files' :defsystem-depends-on and
-   (QLFILE) the findable qlfile entries; the names it finds unsatisfied; and
-   an alist name → the highest :version floor. Reads .asd files and installs
-   nothing."
+(defun walk-project-closure (dir system qlfile)
+  "PROJECT-CLOSURE, walked now."
   (let ((closure '()) (missing '()) (minimums (make-hash-table :test #'equal)))
     (flet ((add (names unmet floors)
              (setf closure (union closure names :test #'string=)
@@ -939,6 +938,24 @@ install tree, since the project's .asd is read in this image."
     (values closure missing
             (loop for name being the hash-keys of minimums using (hash-value minimum)
                   collect (cons name minimum)))))
+
+(defun project-closure (dir &optional system (qlfile t))
+  "(values closure missing minimums) of the project in DIR, or of SYSTEM
+   alone: every system name the sync's dependency walk reaches from the
+   project systems and their extras, the .asd files' :defsystem-depends-on and
+   (QLFILE) the findable qlfile entries; the names it finds unsatisfied; and
+   an alist name → the highest :version floor. Reads .asd files and installs
+   nothing. Walked once for the checks of one sync, and again after an
+   install or a new registry (LOOKING-UP, #638)."
+  (looking-up ('project-closure (namestring dir) system qlfile *target-lisps* *install-target*
+               *sync-with*
+               cl-repository-client/asdf-integration:*locked-versions*
+               cl-repository-client/sync-lock:*accepted-client-packages*
+               cl-repository-client/sync-lock:*refused-client-packages*)
+    ;; nothing is installed meanwhile, so ASDF need not look at each .asd
+    ;; again for every dependent
+    #+asdf3.3 (asdf/session:with-asdf-session () (walk-project-closure dir system qlfile))
+    #-asdf3.3 (walk-project-closure dir system qlfile)))
 
 (defun register-project-again (dir names)
   "REGISTER-PROJECT after a sync changed where some of the closure NAMES come
@@ -1404,51 +1421,52 @@ install tree, since the project's .asd is read in this image."
       ;; No shadowing warning: the project runs in another image, which loads
       ;; the newer copy (#169). Inside a scope that runs it here (cl-repo test
       ;; in process, grovel) this is that scope, which warns.
-      (with-loaded-systems-pinned (:except (list dir) :keep *reload-unsafe-systems* :warn-shadowing nil)
-        (cl-oci-client/http:with-batch-connections ()
-          (let ((*sync-stack* (cons (namestring dir) *sync-stack*))
-                ;; one registry cache for the whole sync (CL-REPOSITORY#136)
-                (cl-repository-client/constraint-builder:*resolution-cache*
-                  (or cl-repository-client/constraint-builder:*resolution-cache*
-                      (cl-repository-client/constraint-builder:make-resolution-cache)))
-                (cl-oci-client/pull:*pull-cache*
-                  (or cl-oci-client/pull:*pull-cache* (make-hash-table :test 'equal))))
-            (ensure-default-registry)
-            (register-project dir)
-            (clear-project-systems dir)
-            (multiple-value-prog1
-                (cond
-                  ((eq locked :restore)
-                   (cmd-restore :registry-url *default-registry* :namespace *default-namespace*))
-                  ((and outer *use-lockfile*
-                        (let ((*target-lisps* run))
-                          (sync-from-lockfile dir system :strict locked))))
-                  (t
-                   (let ((*target-lisps* (if outer (lock-targets dir run) run)))
-                     ;; stale trees of the closure first, so a system an old image
-                     ;; carried counts as missing (#295); then the trees the walk
-                     ;; reached that were not installed now
-                     (let ((checked (make-hash-table :test 'equal)))
+      (with-lookups ()
+        (with-loaded-systems-pinned (:except (list dir) :keep *reload-unsafe-systems* :warn-shadowing nil)
+          (cl-oci-client/http:with-batch-connections ()
+            (let ((*sync-stack* (cons (namestring dir) *sync-stack*))
+                  ;; one registry cache for the whole sync (CL-REPOSITORY#136)
+                  (cl-repository-client/constraint-builder:*resolution-cache*
+                    (or cl-repository-client/constraint-builder:*resolution-cache*
+                        (cl-repository-client/constraint-builder:make-resolution-cache)))
+                  (cl-oci-client/pull:*pull-cache*
+                    (or cl-oci-client/pull:*pull-cache* (make-hash-table :test 'equal))))
+              (ensure-default-registry)
+              (register-project dir)
+              (clear-project-systems dir)
+              (multiple-value-prog1
+                  (cond
+                    ((eq locked :restore)
+                     (cmd-restore :registry-url *default-registry* :namespace *default-namespace*))
+                    ((and outer *use-lockfile*
+                          (let ((*target-lisps* run))
+                            (sync-from-lockfile dir system :strict locked))))
+                    (t
+                     (let ((*target-lisps* (if outer (lock-targets dir run) run)))
+                       ;; stale trees of the closure first, so a system an old image
+                       ;; carried counts as missing (#295); then the trees the walk
+                       ;; reached that were not installed now
+                       (let ((checked (make-hash-table :test 'equal)))
+                         (unless *dry-run*
+                           (refresh-project-trees dir system :checked checked :qlfile nil))
+                         (sync-resolving-past-client dir system)
+                         (unless *dry-run*
+                           (when (refresh-project-trees dir system :installs installs :checked checked)
+                             (sync-resolving-past-client dir system))))
                        (unless *dry-run*
-                         (refresh-project-trees dir system :checked checked :qlfile nil))
-                       (sync-resolving-past-client dir system)
-                       (unless *dry-run*
-                         (when (refresh-project-trees dir system :installs installs :checked checked)
-                           (sync-resolving-past-client dir system))))
-                     (unless *dry-run*
-                       (settle-package-lines dir system)
-                       (when outer
-                         (when *use-lockfile*
-                           (settle-resolved-client-tree dir system))
-                         (isolate-client-dependents dir system)))
-                     (when (and outer *use-lockfile* (not *dry-run*))
-                       (write-project-lock dir system installs)))))
-              ;; the checkout's own published natives (#506): after the dependencies
-              ;; and the lock, which it never enters; before anything reads the .asd
-              ;; for the test (it picks grovel-cache/ at read time)
-              (when (and own-overlay outer (not *dry-run*) (project-directory-p dir)
-                         (supply-own-overlays dir system))
-                (clear-project-systems dir)))))))))
+                         (settle-package-lines dir system)
+                         (when outer
+                           (when *use-lockfile*
+                             (settle-resolved-client-tree dir system))
+                           (isolate-client-dependents dir system)))
+                       (when (and outer *use-lockfile* (not *dry-run*))
+                         (write-project-lock dir system installs)))))
+                ;; the checkout's own published natives (#506): after the dependencies
+                ;; and the lock, which it never enters; before anything reads the .asd
+                ;; for the test (it picks grovel-cache/ at read time)
+                (when (and own-overlay outer (not *dry-run*) (project-directory-p dir)
+                           (supply-own-overlays dir system))
+                  (clear-project-systems dir))))))))))
 
 (defun project-directory-p (directory)
   "True when DIRECTORY holds a project: a top-level .asd file or a qlfile."
@@ -1921,8 +1939,7 @@ install tree, since the project's .asd is read in this image."
                     (when jna (format nil "~S" jna)))
                   (let ((quiet (quiet-deps-form own-directories)))
                     (when quiet (format nil "~S" quiet)))
-                  (format nil "(asdf:initialize-source-registry '~S)"
-                          (namestrings asdf/source-registry:*source-registry-parameter*))
+                  (registry-setup-form asdf/source-registry:*source-registry-parameter*)
                   (cl-repository-client/asdf-integration:own-copies-form)))))
 
 (defun image-setup-file (forms)
@@ -2304,14 +2321,15 @@ install tree, since the project's .asd is read in this image."
    DEBUGGER NIL: first *NO-DEBUGGER-FORM*, so an unhandled error exits 1
    (#413)."
   (with-portable-print-syntax
-    (format nil "(progn ~a (require \"asdf\") ~s ~s ~s (funcall (find-symbol \"INITIALIZE-SOURCE-REGISTRY\" \"ASDF\") '~s) ~a)"
+    (format nil "(progn ~a (require \"asdf\") ~s ~s ~s ~a ~a)"
             (if debugger "" *no-debugger-form*)
             (output-translations-form)
             (fasl-lock-form (list directory))
             (abcl-jna-form)
-            (namestrings (source-registry-form (project-registry-directories directory)
-                                               :locked (locked-versions directory)
-                                               :extra (explicit-source-registry-entries)))
+            (registry-setup-form
+             (source-registry-form (project-registry-directories directory)
+                                   :locked (locked-versions directory)
+                                   :extra (explicit-source-registry-entries)))
             ;; The sync before this registered the same project (#199).
             (or (cl-repository-client/asdf-integration:own-copies-form
                  :locked (locked-versions directory))

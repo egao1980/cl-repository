@@ -1,7 +1,9 @@
 (defpackage :cl-repository-client/protected-systems
   (:use :cl)
   (:import-from :process-protocol #:lisp-home)
-  (:import-from :cl-repository-client/target-lisps #:target-builtin-system-p)
+  (:import-from :cl-repository-client/lookups #:looking-up)
+  (:import-from :cl-repository-client/target-lisps #:target-builtin-system-p #:*target-lisps*
+                #:*install-target*)
   (:export #:*protected-system-prefixes*
            #:*protect-loaded-systems*
            #:*loaded-systems-snapshot*
@@ -56,15 +58,17 @@
    A third-party name that merely starts with sb- is not included unless
    that asd is actually in the contrib directory."
   (let ((name (string-downcase (string system-name))))
-    (or (and (member name '("asdf" "uiop") :test #'string=) t)
-        (let ((home (lisp-home)))
-          (and home
-               (or (probe-file (merge-pathnames (format nil "contrib/~a.asd" name) home))
-                   (probe-file (merge-pathnames
-                                (format nil "contrib/~a/~a.asd" name name)
-                                home)))
-               t))
-        (and (target-builtin-system-p name) t))))
+    ;; every check of a sync asks it for every system (#638)
+    (looking-up ('implementation-system-p name *target-lisps* *install-target*)
+                (or (and (member name '("asdf" "uiop") :test #'string=) t)
+                    (let ((home (looking-up ('lisp-home) (lisp-home))))
+                      (and home
+                           (or (probe-file (merge-pathnames (format nil "contrib/~a.asd" name) home))
+                               (probe-file (merge-pathnames
+                                            (format nil "contrib/~a/~a.asd" name name)
+                                            home)))
+                           t))
+                    (and (target-builtin-system-p name) t)))))
 
 (defun system-protected-p (system-name)
   "Return T when SYSTEM-NAME should not be updated/reinstalled.

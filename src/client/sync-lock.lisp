@@ -24,6 +24,7 @@
   (:import-from :cl-repository-client/asdf-integration #:registry-search
                 #:running-client-directories)
   (:import-from :cl-repository-client/integrity #:load-manifest)
+  (:import-from :cl-repository-client/lookups #:looking-up)
   (:import-from :cl-repository-client/dep-satisfy #:asd-form-version #:asd-defsystem-form
                 #:asdf-dep-spec)
   (:import-from :cl-repository-client/version-utils #:version<)
@@ -942,13 +943,16 @@
    (~/.cl-repository-client/cl-oci-0.31.0/). The client is the tool that
    runs the sync, not a dependency to lock or install for the project, and
    cl-systems does not publish it."
-  (let ((true (and file (uiop:truename* file))))
-    (and true
-         (some (lambda (dir)
-                 (let ((dir-true (uiop:truename* (uiop:ensure-directory-pathname dir))))
-                   (and dir-true (uiop:subpathp true dir-true))))
-               (running-client-directories))
-         t)))
+  (when file
+    (let ((directories (running-client-directories)))
+      (looking-up ('client-own-file-p (namestring file) (mapcar #'namestring directories))
+                  (let ((true (uiop:truename* file)))
+                    (and true
+                         (some (lambda (dir)
+                                 (let ((dir-true (uiop:truename* (uiop:ensure-directory-pathname dir))))
+                                   (and dir-true (uiop:subpathp true dir-true))))
+                               directories)
+                         t))))))
 
 (defun dependency-client-package (name)
   "(values package version) of the client-tree package a fresh image under

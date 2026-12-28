@@ -4,6 +4,9 @@
                 #:install-result-path #:install-result-name #:install-result-fresh
                 #:install-result-present)
   (:import-from :cl-repository-client/integrity #:load-manifest)
+  (:import-from :cl-repository-client/lookups #:forget-lookups)
+  (:import-from :cl-repository-client/store-index #:initialize-registry #:source-registry-function
+                #:store-listing)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version)
   (:import-from :cl-oci-client/pin #:install-search-after-pin)
   (:import-from :cl-repository-client/client-tree
@@ -186,8 +189,8 @@
    version LOCKED (alist system → version) names, else the newest. ASDF takes
    the first .asd it meets in a :tree, in path order, so an installed 0.2.0
    would shadow 0.2.2 (mime-protocol then failed on serdes-protocol 0.2.0)."
-  (loop for sys-dir in (ignore-errors (uiop:subdirectories root))
-        for versions = (mapcar #'dir-leaf (uiop:subdirectories sys-dir))
+  (loop for (sys-dir . version-dirs) in (ignore-errors (store-listing root))
+        for versions = (mapcar #'dir-leaf version-dirs)
         when (cdr versions)
           collect (let* ((locked-version (cdr (assoc (dir-leaf sys-dir) locked :test #'string-equal)))
                          (want (if (member locked-version versions :test #'equal)
@@ -335,6 +338,7 @@
     (setf *own-copies-parts* (list root-true locked install-part client-part client-context)
           *own-copies* (append install-part client-part)))
   (install-search-after-pin 'own-copy-search)
+    (forget-lookups)
   *own-copies*)
 
 (defun update-own-copies (names)
@@ -485,12 +489,6 @@
 (defun incremental-registry-p ()
   (and *incremental-registry* (not (uiop:getenvp "CL_REPO_FULL_RESCAN"))))
 
-(defun %source-registry-function (name)
-  "The function NAME of ASDF/SOURCE-REGISTRY when this ASDF has it."
-  (let* ((package (find-package "ASDF/SOURCE-REGISTRY"))
-         (symbol (and package (find-symbol name package))))
-    (and symbol (fboundp symbol) (symbol-function symbol))))
-
 (defun %within-p (path directory)
   "PATH is DIRECTORY or lies below it (names only; no file system access)."
   (and (uiop:subpathp path directory) t))
@@ -507,11 +505,11 @@
    from PARAMETER, or NIL when its shape is one the incremental path does
    not follow: no :tree of ROOT, an earlier :tree around ROOT, a
    .cl-source-registry.cache in ROOT, an ASDF without the internals used."
-  (let ((flatten (%source-registry-function "FLATTEN-SOURCE-REGISTRY"))
+  (let ((flatten (source-registry-function "FLATTEN-SOURCE-REGISTRY"))
         (dir (uiop:ensure-directory-pathname root)))
     (when (and flatten
-               (%source-registry-function "COLLECT-SUB*DIRECTORIES-ASD-FILES")
-               (%source-registry-function "PREFERRED-SOURCE-PATH-P")
+               (source-registry-function "COLLECT-SUB*DIRECTORIES-ASD-FILES")
+               (source-registry-function "PREFERRED-SOURCE-PATH-P")
                (hash-table-p asdf/source-registry:*source-registry*)
                (not (probe-file (merge-pathnames ".cl-source-registry.cache" dir))))
       (let* ((entries (funcall flatten parameter))
@@ -606,8 +604,8 @@
    false), a package with several installed versions (its preference tree
    may change), a directory a :tree scan excludes."
   (let ((scan (and (incremental-registry-p) (current-registry-scan)))
-        (prefer (%source-registry-function "PREFERRED-SOURCE-PATH-P"))
-        (collect (%source-registry-function "COLLECT-SUB*DIRECTORIES-ASD-FILES"))
+        (prefer (source-registry-function "PREFERRED-SOURCE-PATH-P"))
+        (collect (source-registry-function "COLLECT-SUB*DIRECTORIES-ASD-FILES"))
         (path (install-result-path result)))
     (when (and scan prefer collect path (install-result-fresh result))
       (let* ((relative (uiop:subpathp (uiop:ensure-directory-pathname path)
@@ -659,7 +657,7 @@
    (CONFIGURE-ASDF-SOURCE-REGISTRY) when that is the only way to get the
    answer a full scan gives. → :PRESENT, :INCREMENTAL or :FULL."
   (cond ((registered-present-install-p result) :present)
-        ((register-fresh-install result) :incremental)
+        ((prog1 (register-fresh-install result) (forget-lookups)) :incremental)
         (t (configure-asdf-source-registry) :full)))
 
 (defun settle-source-registry ()
@@ -681,6 +679,7 @@
    re-initialize even when the tree is already registered (0.27.1 stopped
    doing that and lost every system a sync installed: \"rove is not in the
    registry\")."
+  (forget-lookups)
   (let ((root (systems-root)))
     (when (probe-file root)
       (let* ((root-str (namestring root))
@@ -698,7 +697,7 @@
                  (t
                   `(:source-registry ,@(preferred-install-trees root *locked-versions*)
                                      (:tree ,root-str) :inherit-configuration)))))
-        (asdf:initialize-source-registry new-config)
+        (initialize-registry new-config)
         (incf *full-scans*)
         (refresh-own-copies root)
         (record-registry-scan new-config root)))))

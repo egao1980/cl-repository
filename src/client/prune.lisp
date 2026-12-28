@@ -23,6 +23,7 @@
   (:import-from :cl-repository-client/installer
                 #:systems-root #:provides-link-target #:remove-directory-link
                 #:safe-path-component-p #:replaced-root #:staging-root)
+  (:import-from :cl-repository-client/lookups #:forget-lookups)
   (:import-from :cl-repository-client/version-utils #:select-preferred-version)
   (:import-from :cl-repository-client/lockfile
                 #:read-lockfile #:lockfile-entry-system #:lockfile-entry-version)
@@ -312,9 +313,11 @@
 ;;; Deleting
 
 (defun %delete-tree (dir under)
-  (uiop:delete-directory-tree (uiop:ensure-directory-pathname dir)
-                              :validate (lambda (p) (uiop:subpathp p under))
-                              :if-does-not-exist :ignore))
+  (unwind-protect
+       (uiop:delete-directory-tree (uiop:ensure-directory-pathname dir)
+                                   :validate (lambda (p) (uiop:subpathp p under))
+                                   :if-does-not-exist :ignore)
+    (forget-lookups)))
 
 (defun apply-prune-plan (plan &key (root (systems-root)))
   "Delete what PLAN names: its version directories (only under ROOT), its

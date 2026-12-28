@@ -10,6 +10,8 @@
                ;; closest-name (#618)
                (:version "cli-protocol" "0.8.1")
                (:version "compression-protocol" "0.15.0")
+               ;; what one sync asks more than once (#638)
+               (:version "cache-protocol" "0.5.0")
                ;; chipz 0.8.8: CCL x86-64 extracts layers without crashing when another
                ;; thread GCs (#597, cl-stack-systems#221)
                (:version "chipz" "0.8.8"))
@@ -45,6 +47,7 @@
                (:file "resolution-test")
                (:file "sync-lock-test")
                (:file "source-registry-test")
+               (:file "store-index-test")
                (:file "registry-auth-test")
                (:file "offline-test")
                (:file "client-tree-test")
@@ -69,3 +72,5 @@
 (register-system-packages "chipz" '(:chipz))
 (register-system-packages "flexi-streams" '(:flexi-streams))
 (register-system-packages "trivial-features" '(:trivial-features))
+
+(register-system-packages "cache-protocol" '(:cache-protocol :stack-cache))
