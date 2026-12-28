@@ -954,13 +954,26 @@
       (error 'directory-link-failed :command command :code code :output (or output "")))
     output))
 
+(defmacro link-call-done-p (function &rest arguments)
+  "True when the C library's FUNCTION (symlink, unlink) answers 0 for the
+   strings ARGUMENTS. Starting ln took 120 ms, 2.4 s of the links of 153
+   packages (#642). NIL on Windows, and where CFFI cannot make the call or it
+   failed: the command then does it, or says what is wrong."
+  #+windows (declare (ignore function arguments))
+  #+windows nil
+  #-windows
+  `(handler-case
+       (zerop (cffi:foreign-funcall ,function ,@(loop for a in arguments append (list :string a)) :int))
+     (error () nil)))
+
 (defun make-directory-link (link-path target-dir)
   "Create a directory symlink/junction LINK-PATH -> TARGET-DIR (portable)."
   (let ((link (uiop:native-namestring link-path))
         (target (uiop:native-namestring target-dir)))
-    (run-link-command (if (uiop:os-windows-p)
-                          (list "cmd" "/c" "mklink" "/J" link target)
-                          (list "ln" "-s" target link)))))
+    (unless (link-call-done-p "symlink" target link)
+      (run-link-command (if (uiop:os-windows-p)
+                            (list "cmd" "/c" "mklink" "/J" link target)
+                            (list "ln" "-s" target link))))))
 
 (defun system-name-directory (name)
   "systems/NAME/ under *SYSTEMS-ROOT*, as named (links not followed)."
@@ -1059,9 +1072,10 @@
 (defun remove-directory-link (name)
   "Remove the link systems/NAME itself, never what it points at."
   (let ((link (concatenate 'string (uiop:native-namestring (systems-root)) name)))
-    (run-link-command (if (uiop:os-windows-p)
-                          (list "cmd" "/c" "rmdir" link)
-                          (list "rm" link)))))
+    (unless (link-call-done-p "unlink" link)
+      (run-link-command (if (uiop:os-windows-p)
+                            (list "cmd" "/c" "rmdir" link)
+                            (list "rm" link))))))
 
 (defun claim-system-directory (name)
   "Make systems/NAME a directory of package NAME's own before installing into
