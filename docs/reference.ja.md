@@ -514,7 +514,7 @@ CI については [ci.ja.md](ci.ja.md#ci-でのプライベートパッケー�
 
 **HTTP.** レジストリ通信は `http-protocol` 上の cl-stack 非同期バックエンド（`http-backend-async` × `event-backend-libuv`、TLS は `cl-stack-ssl`）を、そのスタックがロードできる場合に使用し、できない場合は `http-backend-dexador` を使います。`CL_REPO_HTTP_BACKEND=async|dexador|auto` で選択を強制できます。`setup-client` がネイティブオーバーレイをインストールできるようになるまで、CI イメージには dexador が残ります。ブロブ 1 つの GET / PUT は本体を含めて最大 3600 秒です（`CL_REPO_BLOB_TIMEOUT=<秒>`）。
 
-**キャッシュ。** 1 回の sync または install の間、タグ一覧・設定・マニフェスト・トークンのキャッシュを共有します。非同期バックエンドでは、レジストリへの問い合わせを 1 つのイベントループ上で最大 8 件同時に送ります（`CL_REPO_FETCH_JOBS`、1 なら 1 件ずつ）。1 回の sync または install は、そのループと接続をすべての問い合わせで使い続けます。パッケージの設定は実行をまたいで `$XDG_CACHE_HOME/cl-repository/configs/` に保存されます（`CL_REPO_CONFIG_CACHE=<ディレクトリ>` で場所を変更、`off` で無効化）。保存されたエントリは、そのタグへの HEAD が保存時と同じダイジェストを返したときだけ使われます。bearer トークンは有効な間リポジトリごとに再利用します（`CL_REPO_TOKEN_CACHE=0` で無効）。`CL_REPO_TRACE_HTTP=1` を設定すると、レジストリへの各リクエストを stderr に記録します。
+**キャッシュ。** 1 回の sync または install の間、タグ一覧・設定・マニフェスト・トークンのキャッシュを共有します。非同期バックエンドでは、レジストリへの問い合わせを 1 つのイベントループ上で最大 50 件同時に送ります（`CL_REPO_FETCH_JOBS`、1 なら 1 件ずつ）。1 回の sync または install は、そのループと接続をすべての問い合わせで使い続けます。パッケージの設定は実行をまたいで `$XDG_CACHE_HOME/cl-repository/configs/` に保存されます（`CL_REPO_CONFIG_CACHE=<ディレクトリ>` で場所を変更、`off` で無効化）。保存されたエントリは、そのタグへの HEAD が保存時と同じダイジェストを返したときだけ使われます。同じ場所の `dependencies.sexp` には、各パッケージを最後に読んだときの依存先を記録します。次の解決ではそれらをまとめて問い合わせますが、答えは常にレジストリから取ります。取得したマニフェスト・設定・レイヤーは `$XDG_CACHE_HOME/cl-repository/oci/` に保存されるので、修復や別のストアへのインストールで同じものを再びダウンロードしません。ファイルは OCI image layout や oras のキャッシュと同じ `blobs/sha256/<hex>` です。`ORAS_CACHE` があればそのディレクトリを使い、oras と共有します。`CL_REPO_BLOB_CACHE=<ディレクトリ>` で別の場所を指定、`off` で保存しません。使うたびにダイジェストを確認し、壊れたファイルは取得し直します。`cl-repo prune --delete` は cl-repo 自身のディレクトリから 30 日より古いファイルを削除し、`ORAS_CACHE` や `CL_REPO_BLOB_CACHE` で指定した場所には触れません。bearer トークンは、レジストリが受け付ければ 1 つを全リポジトリで、そうでなければリポジトリごとに使い、有効な間再利用します（`CL_REPO_TOKEN_CACHE=0` で無効）。`CL_REPO_TRACE_HTTP=1` を設定すると、レジストリへの各リクエストを stderr に記録します。
 
 **オフライン。** 再試行は応答するレジストリのためのものです。応答のなかったリクエストは、そのレジストリがこの実行中にすでに応答している場合にだけ再試行します（1、2、4 秒後）。まだ応答していないレジストリへの試行は 1 回だけで、失敗すると cl-repo はそのレジストリを到達不能とみなし、以後 60 秒間はそこへのリクエストを送らずにすぐ失敗させます（コンディション `registry-unreachable`、`registry-transport-error` のサブタイプ）。ログに出るのはレジストリごとに 1 回です。接続にかける時間は最大 10 秒です（`CL_REPO_CONNECT_TIMEOUT=<秒>`、`0` ならリクエスト全体のタイムアウトに任せる）。パケットを黙って捨てるネットワークでも、この時間で失敗します。ネットワークがないとき、依存関係がすべてインストール済みの sync は 1 回の失敗したリクエストのあとインストール済みのバージョンを使います。インストールされていないパッケージが必要な sync はすぐに失敗し、そのパッケージと到達できないレジストリを示します。現在の `cl-repo.lock` のエントリがすべてインストール済みなら、sync はリクエストを 1 件も送りません。
 
@@ -578,8 +578,9 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_DYNAMIC_SPACE_MB` | クライアントとテストイメージの SBCL ヒープの既定値（4096 MB） |
 | `CL_REPO_HOST_LISP` | クライアントを動かす Miser の実行ファイル。`roswell` なら Roswell の既定の Lisp |
 | `CL_REPO_HTTP_BACKEND` | `async`、`dexador`、`auto` |
-| `CL_REPO_FETCH_JOBS` | 非同期バックエンドでの同時問い合わせ数（既定 8） |
+| `CL_REPO_FETCH_JOBS` | 非同期バックエンドでの同時問い合わせ数（既定 50） |
 | `CL_REPO_CONFIG_CACHE` | パッケージ設定キャッシュのディレクトリ、または `off` |
+| `CL_REPO_BLOB_CACHE` | レイヤーキャッシュのディレクトリ、または `off`（既定は `ORAS_CACHE`、なければ `$XDG_CACHE_HOME/cl-repository/oci/`） |
 | `CL_REPO_TOKEN_CACHE=0` | bearer トークンを再利用しない |
 | `CL_REPO_TRACE_HTTP=1` | レジストリへの各リクエストを stderr に記録 |
 | `CL_REPO_CONNECT_TIMEOUT` | 接続の秒数（既定 10） |
