@@ -99,7 +99,7 @@
            (uiop:native-namestring sb-ext:*runtime-pathname*)
            (cl-repository-client/project::run-startup-form dir :debugger nil)
            (list "--core" (uiop:native-namestring sb-ext:*core-pathname*)
-                 "--noinform" "--eval"
+                 "--noinform" "--no-sysinit" "--no-userinit" "--eval"
                  (format nil "(princ (handler-case (progn (let ((*standard-output* (make-broadcast-stream))) (asdf:load-system ~s)) (asdf:component-version (asdf:find-system ~s))) (error (e) e)))"
                          name name)
                  "--eval" "(uiop:quit 0)")))
