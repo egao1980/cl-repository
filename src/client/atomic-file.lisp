@@ -197,11 +197,11 @@
 (defun read-sexp-forms (path &key count)
   "The forms of PATH, read WITH-DATA-SYNTAX (no read-time evaluation): all
    of them, or the first COUNT. NIL if the file is missing or empty."
-  (when (probe-file path)
-    (with-open-file (s path :direction :input)
+  (with-open-file (s path :direction :input :if-does-not-exist nil)
+    (when s
       (with-data-syntax
-          (loop with eof = '#:eof
-                for n from 0
-                for form = (if (and count (>= n count)) eof (read s nil eof))
-                until (eq form eof)
-                collect form)))))
+        (loop with eof = '#:eof
+              for n from 0
+              for form = (if (and count (>= n count)) eof (read s nil eof))
+              until (eq form eof)
+              collect form)))))

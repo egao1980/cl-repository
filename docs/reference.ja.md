@@ -284,6 +284,8 @@ cl-repo が起動するイメージ（クライアント、テストイメージ
 
 `cl-repo install` と `sync` はバージョンごとに `~/.local/share/cl-repository/systems/NAME/VERSION/`（`XDG_DATA_HOME` が設定されていれば `$XDG_DATA_HOME/cl-repository/systems/`）を作ります。各インストールディレクトリは取得元の index digest を記録します。sync はクロージャ内のインストール済みツリーを、そこにあるべきイメージと比べます。古い `cl-repo.lock` がそのバージョンに固定する digest、なければレジストリがそのタグで配布する digest です。別の digest を記録したツリーや記録のないツリーは取り直します。新しいツリーは `systems/` の隣の `staging/`（ASDF のツリーの外）に展開し、2 回の rename で差し替えます。古いツリーは `replaced/NAME/VERSION-STAMP/` に移ります。古いツリーをロードした Lisp は、開いたファイルとライブラリを使い続けられます。sync はこの確認を依存の走査の前に行うので、古いイメージが含んでいたシステムは「ない」とみなされます。走査の後にももう一度行います。
 
+sync はストアを走査しない。ストア内のシステムは、インストール済みの各バージョンが持つ `.asd` ファイルの一覧（`.cl-source-registry.cache`、なければファイルマニフェスト）から読む。走査するのは、どちらも無いバージョンのディレクトリと、インストール後に手で変更されたものだけ。プロジェクトの Lisp も同じ一覧（`~/.cache/common-lisp/cl-repo/registry/` に置く）から起動する。インストール済みバージョンやクライアント自身のツリーの*サブフォルダ*に手で追加した `.asd` は一覧に無いので、`CL_REPO_FULL_RESCAN=1` で全体を走査する（[#638](https://github.com/egao1980/cl-repository/issues/638)）。
+
 ## lock ファイル
 
 `cl-repo sync`（したがって `test` と `run` も）はプロジェクトの依存閉包を `cl-repo.lock` に記録する。各パッケージのバージョン、index digest、レジストリで、プロジェクトのレジストリがその後ロードするバージョンそのもの。lock が最新である間（プロジェクト直下の `.asd`、`qlfile`、`qlfile.lock`、`cl-repo.conf` の内容が lock を書いたときと同じで、依存の走査が届くものをすべて lock している）、sync は lock からインストールする。解決もタグ一覧の取得もせず、ローカルにないバージョンだけを digest を確かめてから取得する。そうでなければ解決して lock を書き直す。`--locked` は lock が最新でないとき解決せずに失敗する。`--no-lock` は lock を読まず書かずに解決する。`cl-repo restore` は lock の全エントリを入れ直す。
@@ -589,7 +591,7 @@ cl-repo load alexandria --protect swank
 | `CL_REPO_REGISTRY_TOKEN`、`CL_REPO_REGISTRY_HOST`、`CL_REPO_REGISTRY_USERNAME` | 認証情報（[プライベートパッケージ](#プライベートパッケージ)） |
 | `CL_REPO_FORCE_ALIASES=1` | 公開: 別パッケージが入ったタグの提供名にもマウントする |
 | `CL_REPO_CLIENT_TREE` | `install`、`accept`、`error`: クライアント自身のツリーに `cl-repo.lock` と別のバージョンがあるときの sync の動作（[クライアント自身のツリーのパッケージ](#クライアント自身のツリーのパッケージ)）。デフォルトは `error`。`ci` アクションでは `accept`（lock は書かない） |
-| `CL_REPO_FULL_RESCAN` | 何か値を設定すると、0.27.74 より前と同じく、インストールのたびにストア全体を走査する（既定ではインストールした新しいディレクトリだけを登録する） |
+| `CL_REPO_FULL_RESCAN` | 何か値を設定すると、0.27.74 より前と同じく、インストールのたびにストア全体を走査する（既定ではインストールした新しいディレクトリだけを登録する）。`.asd` ファイルの一覧も使わない（#638） |
 | `XDG_DATA_HOME`、`XDG_CACHE_HOME` | ストアとキャッシュの場所 |
 | `CL_REPOSITORY_DEST`、`CL_REPO_BIN_DIR`、`CL_REPOSITORY_CLIENT_VERSION`、`CL_REPOSITORY_REF` | `install.sh`（[クライアントのインストール](#クライアントのインストール)） |
 | `CL_REPOSITORY_PLATFORM`、`CL_REPOSITORY_LISP` | `setup-client.sh`：ネイティブ overlay のプラットフォーム、またはそれを尋ねる Roswell の Lisp（[oras でクライアントを入れる](#oras-でクライアントを入れる)） |

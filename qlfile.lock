@@ -98,6 +98,10 @@
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/compression-protocol" :ref nil :branch nil :tag nil)
   :version "github-330eab0e951591211b316e7b332f0ee4c8251ecc"))
+("cache-protocol" .
+ (:class qlot/source/github:source-github
+  :initargs (:repos "egao1980/cache-protocol" :ref nil :branch nil :tag nil)
+  :version "github-874d6bb293b1365c2074073b1a46f46f0fd2f5be"))
 ("buffer-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/buffer-protocol" :ref nil :branch nil :tag nil)
