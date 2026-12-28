@@ -24,24 +24,25 @@
   '("XDG_CACHE_HOME" "CL_REPOSITORY_DEST" "CL_SOURCE_REGISTRY" "CL_REPO_FULL_RESCAN"))
 
 (defun call-with-store (fn)
-  "Call FN with an empty install tree, an index directory of its own and no
-   client tree."
+  "Call FN with an empty install tree, an index directory of its own beside it
+   and no client tree."
   (let ((before (mapcar #'uiop:getenv *variables*)))
     (with-asdf-state ()
       (with-fixture (root scratch-store)
-        (with-fixture (cache scratch-store)
-          (unwind-protect
-               (let ((cl-repository-client/installer::*systems-root* root)
-                     (*locked-versions* nil))
-                 (setf (uiop:getenv "XDG_CACHE_HOME") (uiop:native-namestring cache)
-                       (uiop:getenv "CL_REPOSITORY_DEST") ""
-                       (uiop:getenv "CL_SOURCE_REGISTRY") "")
-                 (asdf:initialize-source-registry
-                  '(:source-registry :ignore-inherited-configuration))
-                 (funcall fn))
-            (loop for variable in *variables*
-                  for value in before
-                  do (setf (uiop:getenv variable) (or value "")))))))))
+        (unwind-protect
+             (let ((cl-repository-client/installer::*systems-root* root)
+                   (*locked-versions* nil))
+               (setf (uiop:getenv "XDG_CACHE_HOME")
+                     (uiop:native-namestring
+                      (merge-pathnames "cache/" (uiop:pathname-parent-directory-pathname root)))
+                     (uiop:getenv "CL_REPOSITORY_DEST") ""
+                     (uiop:getenv "CL_SOURCE_REGISTRY") "")
+               (asdf:initialize-source-registry
+                '(:source-registry :ignore-inherited-configuration))
+               (funcall fn))
+          (loop for variable in *variables*
+                for value in before
+                do (setf (uiop:getenv variable) (or value ""))))))))
 
 (defmacro with-store (() &body body)
   `(call-with-store (lambda () ,@body)))
@@ -77,6 +78,10 @@
     (and (first full)
          (equal full (scanned t))
          (equal full (scanned t)))))
+
+(defun indexed-p ()
+  "True when a fresh image would read the registry of this one from an index."
+  (and (search "trees" (registry-setup-form asdf/source-registry:*source-registry-parameter*)) t))
 
 (defun file-of (name)
   (let ((file (gethash name asdf/source-registry:*source-registry*)))
@@ -149,9 +154,12 @@
         (write-string (system-text "si-deep") out))
       (scanned t)
       (ok (null (file-of "si-deep")) "the list decides")
-      (setf (uiop:getenv "CL_REPO_FULL_RESCAN") "1")
-      (scanned t)
-      (ok (file-of "si-deep") "the scan finds it"))))
+      (ok (indexed-p))
+      ;; ASDF 3.3.1 finds the file; a later one reads the version's list too
+      (let ((full (scanned nil)))
+        (setf (uiop:getenv "CL_REPO_FULL_RESCAN") "1")
+        (ok (equal full (scanned t)) "what ASDF finds")
+        (ok (not (indexed-p)) "and no index is read")))))
 
 (deftest issue-638-an-install-is-indexed-when-its-list-is-damaged
   (with-store ()
@@ -190,7 +198,8 @@
 
 (deftest issue-638-the-client-tree-is-indexed-once-it-is-settled
   (with-store ()
-    (with-fixture (tree scratch-store)
+    (let ((tree (merge-pathnames "client/" (uiop:pathname-parent-directory-pathname
+                                            (systems-root)))))
       (flet ((put (file)
                (let ((path (merge-pathnames file tree)))
                  (ensure-directories-exist path)
@@ -198,15 +207,17 @@
                    (write-string (system-text (pathname-name path)) out))))
              (found (name)
                (initialize-registry `(:source-registry (:tree ,(namestring tree))
-                                                       :ignore-inherited-configuration))
+                                      :ignore-inherited-configuration))
                (file-of name)))
         (setf (uiop:getenv "CL_REPOSITORY_DEST") (uiop:native-namestring tree))
         (put "si-dep-1.0/si-dep.asd")
         (ok (found "si-dep"))
+        (ok (not (indexed-p)) "an install under way is scanned")
         (put "si-dep-1.0/sub/si-late.asd")
-        (ok (found "si-late") "an install under way is scanned")
+        (ok (found "si-late") "and scanned again")
         (let ((cl-repository-client/store-index::*settled-seconds* -5))
-          (ok (found "si-late") "indexed")
+          (ok (found "si-late"))
+          (ok (indexed-p) "indexed")
           (ok (found "si-late") "read from the index")
           (sleep 1.1)
           (put "si-dep-1.1/si-newer.asd")
