@@ -134,10 +134,22 @@ check_client() {
   }
 }
 
+# An installed client gets the new one's packages much faster than oras does,
+# one by one (#645). A command that runs it, whatever CL_REPOSITORY_DEST says.
+installed_client=""
+if [[ -d "$DEST" ]]; then
+  installed_client="$work/installed-cl-repo"
+  printf '#!/bin/sh\nunset CL_REPOSITORY_CLIENT_DIR\nexport CL_REPOSITORY_DEST=%s\nexec %s "$@"\n' \
+    "'$(printf '%s' "$DEST" | sed "s/'/'\\\\''/g")'" \
+    "'$(printf '%s' "$work/cl-repo" | sed "s/'/'\\\\''/g")'" > "$installed_client"
+  chmod +x "$installed_client"
+fi
+
 echo "Installing the cl-repository client into $DEST (building in $release)"
 # The `cl-repo` command runs Roswell's default Lisp, so setup-client.sh asks
 # that one: CL_REPOSITORY_LISP (another Lisp) does not apply here.
-(cd "$work" && env -u CL_REPOSITORY_LISP CL_REPOSITORY_DEST="$release" bash "$setup") \
+(cd "$work" && env -u CL_REPOSITORY_LISP CL_REPOSITORY_DEST="$release" \
+   CL_REPOSITORY_INSTALLED_CLIENT="$installed_client" bash "$setup") \
   || die "installing the client failed; $DEST is unchanged"
 
 # The check is the new client's first start: with SBCL as Roswell's default

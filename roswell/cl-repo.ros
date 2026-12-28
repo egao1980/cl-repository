@@ -698,6 +698,8 @@ exec ros +Q -- $0 "$@"
   (format t "                        Keeps each system's newest and last-installed versions, what ./cl-repo.lock,~%")
   (format t "                        qlfile.lock, qlfile and each --lock <file|dir> name, and the client's own~%")
   (format t "                        releases. Also drops their provides links and fasls. (alias: gc)~%")
+  (format t "  client-deps <dir> <names...>  Put the packages and all they need into <dir>/NAME-VERSION/;~%")
+  (format t "                        install.sh upgrades the client with it~%")
   (format t "  config init           Generate default cl-repo.conf in current directory~%")
   (format t "  config show           Print effective merged configuration~%")
   (format t "~%Options:~%")
@@ -1126,6 +1128,14 @@ exec ros +Q -- $0 "$@"
 
             ((or (string-equal command "prune") (string-equal command "gc"))
              (cmd-prune :delete (getf opts :delete) :locks (getf opts :lock)))
+
+            ((string-equal command "client-deps")
+             (unless (rest cmd-args)
+               (error "Usage: cl-repo client-deps <directory> <name...>"))
+             ;; by name: this script also runs over an older client tree (#645)
+             (format t "~&~d packages added to ~a~%"
+                     (uiop:symbol-call :cl-repo :cmd-client-deps (first cmd-args) (rest cmd-args))
+                     (first cmd-args)))
 
             ((string-equal command "config")
              (cond

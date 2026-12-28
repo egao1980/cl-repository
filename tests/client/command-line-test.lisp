@@ -14,6 +14,13 @@
   (handler-case (progn (check-command-line command words options) nil)
     (cli-parse-error (e) (cli-error-message e))))
 
+(deftest issue-645-client-deps-takes-a-directory-and-names
+  (flet ((passes-p (&rest words)
+           (handler-case (progn (check-command-line "client-deps" words '(:registry "https://ghcr.io" :namespace "x/y"))
+                           t)
+             (error () nil))))
+    (ok (passes-p "/tree" "yason" "dexador" "cl+ssl"))))
+
 (defun %says-p (message &rest parts)
   (and message (every (lambda (part) (search part message)) parts)))
 

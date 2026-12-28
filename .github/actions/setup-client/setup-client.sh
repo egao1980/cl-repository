@@ -535,6 +535,31 @@ pull_system_tree() {
   done
 }
 
+# The deps with the client that is installed already (install.sh sets
+# CL_REPOSITORY_INSTALLED_CLIENT to a command that runs it): one resolution and
+# parallel downloads, seconds instead of minutes (#645). Fails when there is
+# none, it is too old to know client-deps, or anything goes wrong;
+# pull_system_tree then pulls what is missing.
+deps_with_installed_client() {
+  local dest="$1" tree="$1" out
+  shift
+  [[ -n "${CL_REPOSITORY_INSTALLED_CLIENT:-}" ]] || return 1
+  # It installs for its own Lisp's platform.
+  [[ -z "${CL_REPOSITORY_PLATFORM:-}" ]] || return 1
+  command -v cygpath >/dev/null 2>&1 && tree="$(cygpath -m "${dest}")"
+  if ! out="$("${CL_REPOSITORY_INSTALLED_CLIENT}" client-deps "${tree}" "$@" \
+                --registry "https://${SYSTEMS_NS%%/*}" --namespace "${SYSTEMS_NS#*/}" \
+                </dev/null 2>&1)"; then
+    # The client may say other things first (it builds its saved image).
+    out="$(printf '%s\n' "${out}" | sed -n '/^Error: /p;/^Unknown command: /p' | sed -n 1p)"
+    log "  the installed cl-repo cannot do it (${out:-no reason given}); pulling with oras"
+    return 1
+  fi
+  # For tests only (skip_dep): in the client tree it would shadow a project's.
+  rm -rf "${dest}"/rove-[0-9]*
+  log "  $(printf '%s\n' "${out}" | tail -1)"
+}
+
 main() {
   command -v oras >/dev/null 2>&1 || die "oras not on PATH"
   oras_login
@@ -580,6 +605,8 @@ main() {
         s="$(nocr "${s}")"
         [[ -n "${s}" ]] && seeds+=("${s}")
       done <<< "${seeds_text}"
+      deps_with_installed_client "${stage}" "${seeds[@]}" || true
+      # What is still missing: everything, or nothing.
       pull_system_tree "${stage}" "${seeds[@]}"
     else
       log "No qlfile in extracted client; skipping dep pull"

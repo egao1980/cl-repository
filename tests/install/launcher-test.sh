@@ -30,6 +30,11 @@ cat > "${work}/src/.github/actions/setup-client/setup-client.sh" <<'STUB'
 #!/usr/bin/env bash
 client="${CL_REPOSITORY_DEST}/cl-oci-${STUB_VERSION}"
 mkdir -p "${client}/roswell"
+if [[ -n "${CL_REPOSITORY_INSTALLED_CLIENT:-}" ]]; then
+  echo "installed: $("${CL_REPOSITORY_INSTALLED_CLIENT}" client-deps x)"
+else
+  echo "installed: none"
+fi
 : > "${client}/roswell/cl-repo.ros"
 # "crash CODE" ends as the real client does after a command that ended with
 # CODE: the whole code in the file, its low bits to the shell.
@@ -61,6 +66,7 @@ install() {  # install VERSION [VAR=VALUE ...]
 other="${work}/it's a \$dir/client"
 mkdir -p "$(dirname "${other}")"
 install 1.0.0
+check "the first install has no client to use (#645)" "installed: none" "$(grep '^installed:' "${work}/install.log")"
 install 2.0.0 CL_REPOSITORY_DEST="${other}" CL_REPO_BIN_DIR="${work}/other-bin"
 
 check "the default install runs its client" \
@@ -72,6 +78,8 @@ check "CL_REPOSITORY_DEST at run time wins" \
   "$(CL_REPOSITORY_DEST="${HOME}/.cl-repository-client" "${work}/other-bin/cl-repo" --version 2>&1)"
 
 install 2.1.0 CL_REPOSITORY_DEST="${other}" CL_REPO_BIN_DIR="${work}/other-bin"
+check "an upgrade can use the client it replaces (#645)" \
+  "installed: cl-repo 2.0.0 client-deps x" "$(grep '^installed:' "${work}/install.log")"
 check "an upgrade there is found" \
   "cl-repo 2.1.0 --version" "$("${work}/other-bin/cl-repo" --version 2>&1)"
 

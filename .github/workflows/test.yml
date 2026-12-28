@@ -205,6 +205,10 @@ jobs:
         shell: bash
         run: bash tests/setup-client/platform-test.sh
 
+      - name: setup-client uses the installed client (#645)
+        shell: bash
+        run: bash tests/setup-client/installed-client-test.sh
+
       - name: setup-client prebuilt version choice (#356)
         shell: bash
         run: bash tests/setup-client/prebuilt-test.sh
