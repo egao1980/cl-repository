@@ -7,9 +7,9 @@
   (:import-from :cl-oci/runtime #:*quiet* #:*dry-run* #:msg)
   (:import-from :cl-oci-client/registry #:registry)
   (:import-from :cl-repository-client/registry-auth #:pull-registry)
-  (:import-from :cl-oci-client/pull #:pull-manifest #:pull-manifest-raw #:pull-blob
+  (:import-from :cl-oci-client/pull #:pull-manifest-raw #:parse-manifest-body #:pull-blob
                 #:pull-blob-to-file #:*pull-cache* #:prefetch-blobs #:take-pulled-blob)
-  (:import-from :cl-oci/digest #:format-digest #:compute-digest #:verify-digest
+  (:import-from :cl-oci/digest #:format-digest #:parse-digest #:compute-digest #:verify-digest
                 #:verify-file-digest #:digest-hex
                 #:make-digester #:digester-update #:digester-digest)
   (:import-from :cl-oci/descriptor #:descriptor #:descriptor-digest #:descriptor-media-type
@@ -31,6 +31,8 @@
   (:import-from :cl-repository-client/integrity #:record-file-manifest
                 #:verify-installed-system #:verification-result-status)
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file)
+  (:import-from :cl-repository-client/blob-store #:stored-blob #:store-blob #:stored-octets)
+  (:import-from :cffi)
   (:export #:install-system
            #:*replace-install*
            #:replaced-root
@@ -283,6 +285,10 @@
            (known (gethash name *written-digests*)))
       (and known (string= name (car known)) (cdr known)))))
 
+(defvar *private-tree* nil
+  "True while an install extracts into a staging tree of its own: nothing reads
+   it before one rename publishes it whole, so its files are written in place.")
+
 (defun call-with-install-directory (name version index-digest fn)
   "Extract new and replacement versions outside the scanned systems tree.
    Publish a complete version with its digest in one rename. Existing
@@ -299,7 +305,7 @@
       (unwind-protect
            (progn
              (ensure-directories-exist staging)
-             (multiple-value-prog1 (funcall fn staging)
+             (multiple-value-prog1 (let ((*private-tree* t)) (funcall fn staging))
                (when index-digest
                  (record-installed-index-digest staging index-digest))
                (cond
@@ -389,16 +395,35 @@
     (if pos (subseq repository (1+ pos)) repository)))
 
 (defun pull-verified-blob (registry repository descriptor)
-  "Pull the blob named by DESCRIPTOR and verify its size and digest.
-   Signals an error on mismatch; returns the blob octets."
-  (let* ((digest (descriptor-digest descriptor))
-         (blob (pull-blob registry repository (format-digest digest)))
-         (expected-size (descriptor-size descriptor)))
-    (when (and expected-size (/= (length blob) expected-size))
-      (error "Blob size mismatch for ~a: expected ~d bytes, got ~d"
-             (format-digest digest) expected-size (length blob)))
-    (verify-digest blob digest)
-    blob))
+  "The octets of the blob named by DESCRIPTOR, its size and digest checked: kept
+   from an earlier install (STORED-OCTETS), or pulled, and kept.
+   Signals an error on mismatch."
+  (let ((digest (descriptor-digest descriptor)))
+    (or (stored-octets digest)
+        (let ((blob (pull-blob registry repository (format-digest digest)))
+              (expected-size (descriptor-size descriptor)))
+          (when (and expected-size (/= (length blob) expected-size))
+            (error "Blob size mismatch for ~a: expected ~d bytes, got ~d"
+                   (format-digest digest) expected-size (length blob)))
+          (verify-digest blob digest)
+          (store-blob digest blob)
+          blob))))
+
+(defun pull-manifest (registry repository digest)
+  "The manifest DIGEST (a string) of REPOSITORY, parsed: kept from an earlier
+   install, or pulled, and kept (#638). A digest never names other content, so
+   nothing is asked for a kept one."
+  (let* ((parsed (parse-digest digest))
+         (kept (stored-octets parsed))
+         (no-headers (make-hash-table :test 'equal)))
+    (if kept
+        (parse-manifest-body kept no-headers)
+        ;; checked against its digest there
+        (multiple-value-bind (body status headers) (pull-manifest-raw registry repository digest)
+          (declare (ignore status))
+          (when (typep body '(vector (unsigned-byte 8)))
+            (store-blob parsed body))
+          (parse-manifest-body body (if (hash-table-p headers) headers no-headers))))))
 
 (defun blob-download-path (digest)
   "Where a layer blob is written while it is pulled:
@@ -416,7 +441,7 @@
 ;;; layers they will pull (INSTALL-LAYER-JOBS), and the first one asked for
 ;;; brings a window of the next ones with it, several requests at a time.
 
-(defparameter *layer-window* 16
+(defparameter *layer-window* 64
   "How many queued layers one pull brings: the one asked for and the next.")
 
 (defparameter *layer-window-octets* (* 64 1024 1024)
@@ -469,7 +494,9 @@
       (setf *layer-queue* (and (cdr jobs)
                                (remove-if-not (lambda (job)
                                                 (let ((size (descriptor-size (third job))))
-                                                  (and size (<= size *queued-layer-max*))))
+                                                  (and size (<= size *queued-layer-max*)
+                                                       ;; kept from an earlier install (#638)
+                                                       (not (stored-blob (descriptor-digest (third job)))))))
                                               jobs)))))
   (when (and *pull-cache* (or *layer-queue* *pulled-layers*))
     (flet ((job-p (job)
@@ -504,32 +531,37 @@
 
 (defun call-with-verified-layer (registry repository descriptor fn)
   "Call FN with the layer DESCRIPTOR names, its size and digest checked:
-   its octets when the layer was pulled with its queue
-   (CALL-WITH-LAYER-QUEUE), else the pathname of a file it is pulled to
-   (PULL-BLOB-TO-FILE), deleted afterwards. A layer that is not queued is
-   never held in the heap whole (#526: llama-cpp's windows-amd64 layer is
-   989 MB). Returns FN's values."
+   the pathname of the file it is kept in (STORED-BLOB) or pulled to
+   (PULL-BLOB-TO-FILE), or its octets when it was pulled with its queue
+   (CALL-WITH-LAYER-QUEUE). A pulled layer is kept (STORE-BLOB). One that is
+   not queued is never held in the heap whole (#526: llama-cpp's
+   windows-amd64 layer is 989 MB). Returns FN's values."
   (let* ((digest (descriptor-digest descriptor))
          (expected-size (descriptor-size descriptor))
-         (octets (take-queued-layer repository (format-digest digest))))
+         (kept (stored-blob digest)))
     (flet ((check-size (size)
              (when (and expected-size (/= size expected-size))
                (error "Blob size mismatch for ~a: expected ~d bytes, got ~d"
                       (format-digest digest) expected-size size))))
-      (if octets
-          (progn
-            (check-size (length octets))
-            (verify-digest octets digest)
-            (funcall fn octets))
-          (let ((path (blob-download-path digest)))
-            (unwind-protect
-                 (progn
-                   (check-size (pull-blob-to-file registry repository (format-digest digest) path))
-                   (verify-file-digest path digest)
-                   (funcall fn path))
-              (uiop:delete-directory-tree (uiop:pathname-directory-pathname path)
-                                          :validate (lambda (p) (uiop:subpathp p (staging-root)))
-                                          :if-does-not-exist :ignore)))))))
+      (if kept
+          (funcall fn kept)
+          (let ((octets (take-queued-layer repository (format-digest digest))))
+            (if octets
+                (progn
+                  (check-size (length octets))
+                  (verify-digest octets digest)
+                  (store-blob digest octets)
+                  (funcall fn octets))
+                (let ((path (blob-download-path digest)))
+                  (unwind-protect
+                       (progn
+                         (check-size (pull-blob-to-file registry repository (format-digest digest) path))
+                         (verify-file-digest path digest)
+                         (store-blob digest path)
+                         (funcall fn path))
+                    (uiop:delete-directory-tree (uiop:pathname-directory-pathname path)
+                                                :validate (lambda (p) (uiop:subpathp p (staging-root)))
+                                                :if-does-not-exist :ignore)))))))))
 
 (defvar *requested-overlay* nil
   "Named overlay installed on top of the automatic stack. NIL keeps named overlays out.")
@@ -1172,23 +1204,30 @@
    shared library this image had mapped (a sync that re-extracted
    cl-stack-brotli after the HTTP layer had loaded libbrotli corrupted the
    process, MEMORY-FAULT in dlopen). Identical content leaves PATH alone.
+   A new file of a *PRIVATE-TREE* needs no temp: that took 0.27 ms a file
+   against 0.07 (#638).
    During an install the digest of the octets is noted for the file
    manifest (*WRITTEN-DIGESTS*).
    Signals an error when STREAM ends before SIZE octets."
   (let ((buffer (make-array (min size 65536) :element-type '(unsigned-byte 8)))
         (digester (and *written-digests* (make-digester))))
-    (with-atomic-output-file (out path :element-type '(unsigned-byte 8) :keep-identical t)
-      (loop with left = size
-            while (plusp left)
-            do (let* ((want (min left (length buffer)))
-                      (got (read-sequence buffer stream :end want)))
-                 (when (< got want)
-                   (error "Layer ends inside ~a: ~d of ~d octets"
-                          (uiop:native-namestring path) (- size (- left got)) size))
-                 (write-sequence buffer out :end got)
-                 (when digester
-                   (digester-update digester buffer :end got))
-                 (decf left got))))
+    (flet ((copy (out)
+             (loop with left = size
+                   while (plusp left)
+                   do (let* ((want (min left (length buffer)))
+                             (got (read-sequence buffer stream :end want)))
+                        (when (< got want)
+                          (error "Layer ends inside ~a: ~d of ~d octets"
+                                 (uiop:native-namestring path) (- size (- left got)) size))
+                        (write-sequence buffer out :end got)
+                        (when digester
+                          (digester-update digester buffer :end got))
+                        (decf left got)))))
+      (if (and *private-tree* (not (probe-file path)))
+          (with-open-file (out path :direction :output :element-type '(unsigned-byte 8))
+            (copy out))
+          (with-atomic-output-file (out path :element-type '(unsigned-byte 8) :keep-identical t)
+            (copy out))))
     (when digester
       (note-written-digest path (format-digest (digester-digest digester))))))
 
@@ -1236,17 +1275,28 @@
     (mark-executable (nreverse executables))))
 
 (defun mark-executable (paths)
-  "chmod +x PATHS, in batches. A file written through a temp and a rename has
-   the process default mode (0644), so an executable from a layer (a native
-   overlay's protoc) needs its bit put back (#388). No-op on Windows."
+  "Give PATHS their execute bits: 755 less the umask. A file written through a
+   temp and a rename has the process default mode (0644), so an executable from
+   a layer (a native overlay's protoc) needs its bit put back (#388). No-op on
+   Windows. chmod(2) itself: starting a chmod process took 120 ms, and 27 of
+   the 152 packages of an install need one (#638). The command remains for a
+   Lisp whose CFFI cannot make the call."
   #+windows (declare (ignore paths))
   #-windows
-  (loop for rest = paths then (nthcdr 200 rest)
-        while rest
-        do (uiop:run-program (list* "chmod" "+x"
-                                    (mapcar #'uiop:native-namestring
-                                            (subseq rest 0 (min 200 (length rest)))))
-                             :output :string :error-output :output))
+  (when paths
+    (let* ((names (mapcar #'uiop:native-namestring paths))
+           (left (handler-case
+                     (let ((umask (cffi:foreign-funcall "umask" :unsigned-int #o022 :unsigned-int)))
+                       (cffi:foreign-funcall "umask" :unsigned-int umask :unsigned-int)
+                       (remove-if (lambda (name)
+                                    (zerop (cffi:foreign-funcall "chmod" :string name
+                                                                         :unsigned-int (logandc2 #o755 umask) :int)))
+                                  names))
+                   (error () names))))
+      (loop for rest = left then (nthcdr 200 rest)
+            while rest
+            do (uiop:run-program (list* "chmod" "+x" (subseq rest 0 (min 200 (length rest))))
+                                 :output :string :error-output :output))))
   nil)
 
 (defun shared-library-pathname-p (path)

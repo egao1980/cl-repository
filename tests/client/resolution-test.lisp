@@ -562,6 +562,33 @@
     (ok (null (cl-repository-client/constraint-builder:note-tag-digest "https://r" "ns/b" "1.0" nil)))
     (ok (null (cl-repository-client/constraint-builder:known-tag-digest "https://r" "ns/b" "1.0")))))
 
+(deftest issue-638-dependency-hints
+  (let ((dir (uiop:ensure-directory-pathname
+              (format nil "~a/cl-repo-hints-~36r/" (uiop:temporary-directory)
+                      (random (expt 36 8) (make-random-state t)))))
+        (old (uiop:getenv "CL_REPO_CONFIG_CACHE"))
+        (closure 'cl-repository-client/constraint-builder::hinted-closure))
+    (unwind-protect
+         (progn
+           (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (uiop:native-namestring dir))
+           (ok (equal '("a") (funcall closure '("a") (cl-repository-client/config-store:dependency-hints)))
+               "none yet: only what was asked for")
+           (let ((table (make-hash-table :test 'equal)))
+             (setf (gethash "a" table) '("b" "c/sub")
+                   (gethash "b" table) '("a" "d")
+                   (gethash "x" table) '("y"))
+             (ok (cl-repository-client/config-store:store-dependency-hints table)))
+           (ok (equal '("a" "b" "c" "d")
+                      (sort (funcall closure '("a") (cl-repository-client/config-store:dependency-hints)) #'string<))
+               "what it reaches, a cycle and a secondary system included")
+           (dolist (text '("(((" "(:dependencies (1 2) \"x\")" "#.(error \"evaluated\")" ""))
+             (with-open-file (out (merge-pathnames "dependencies.sexp" dir) :direction :output :if-exists :supersede)
+               (write-string text out))
+             (ok (zerop (hash-table-count (cl-repository-client/config-store:dependency-hints)))
+                 (format nil "~s is no hint" text))))
+      (setf (process-protocol:environment-variable "CL_REPO_CONFIG_CACHE") (or old ""))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
 (deftest batched-config-fetch-follows-index-manifest-blob-and-stores-it
   (let* ((routes (append (nth-value 1 (scripted-package "a" "1.0"))
                          (nth-value 1 (scripted-package "b" "2.0"))))

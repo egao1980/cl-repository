@@ -34,7 +34,8 @@
                 #:system-denied-p #:registry-allowed-p #:oci-allowed-p)
   (:import-from :cl-repository-client/protected-systems #:implementation-system-p)
   (:import-from :cl-repository-client/dep-satisfy #:system-satisfied-p)
-  (:import-from :cl-repository-client/config-store #:stored-entry #:store-entry)
+  (:import-from :cl-repository-client/config-store #:stored-entry #:store-entry
+                #:dependency-hints #:store-dependency-hints)
   (:import-from :cl-oci/media-types #:+oci-image-manifest-v1+ #:+cl-system-name-anchor-v1+)
   (:export #:build-install-plan
            #:known-tag-digest
@@ -1358,22 +1359,53 @@
                             :message (format nil "No permitted OCI registry for ~a" name))
                 collect (list name tag allowed)))))))
 
+(defun hinted-closure (names hints)
+  "NAMES and what HINTS (DEPENDENCY-HINTS) say they reach."
+  (let ((seen (make-hash-table :test 'equal))
+        (queue (mapcar #'asdf-primary-system-name names)))
+    (loop while queue
+          do (let ((name (pop queue)))
+               (unless (gethash name seen)
+                 (setf (gethash name seen) t)
+                 (dolist (dep (gethash name hints))
+                   (push (asdf-primary-system-name dep) queue)))))
+    (loop for name being the hash-keys of seen collect name)))
+
+(defun note-dependency-hints (hints)
+  "Add the dependencies of the configs this operation read to HINTS, and store
+   them when that changes something."
+  (let ((changed nil))
+    (loop for (name) being the hash-keys of (resolution-cache-configs *resolution-cache*) using (hash-value config)
+          when (typep config 'cl-system-config)
+            do (let ((deps (sort (remove-duplicates (mapcar #'dep-name (config-deps config)) :test #'string=)
+                                 #'string<))
+                     (key (or (config-system-name config) name)))
+                 (unless (and (nth-value 1 (gethash key hints)) (equal deps (gethash key hints)))
+                   (setf (gethash key hints) deps
+                         changed t))))
+    (when changed (store-dependency-hints hints))))
+
 (defun prefetch-resolution (requests registries &key force)
   "Read into the resolution cache what resolving REQUESTS ((name . minimum)
    ...) reads from REGISTRIES, for all of them together: the tag lists and
    the configs of every package they reach, level by level, each level one
    batch (EXPAND-UNIVERSE). Resolved one after another, each root pays the
    round trips of its own levels: the 13 roots of one walk took 44 s of a
-   121 s install (#579). Answers nothing: a lookup that fails is left to
+   121 s install (#579). The packages they reached last time are asked for
+   first, all at once (HINTED-CLOSURE, #638): the levels then find them
+   read. Answers nothing: a lookup that fails is left to
    the resolution, which reports it. Does nothing without a resolution
    cache in effect."
   (when (and *resolution-cache* requests)
     (ignore-errors
       (ensure-http-backend)
-      (expand-universe (make-hash-table :test 'equal)
-                       (loop for (name . minimum) in requests
-                             collect (cons (asdf-primary-system-name name) minimum))
-                       registries (scan-installed-systems) force))
+      (let ((hints (dependency-hints)))
+        (prefetch-versions (hinted-closure (mapcar #'car requests) hints) registries)
+        (expand-universe (make-hash-table :test 'equal)
+                         (loop for (name . minimum) in requests
+                               collect (cons (asdf-primary-system-name name) minimum))
+                         registries (scan-installed-systems) force)
+        (note-dependency-hints hints)))
     nil))
 
 (defun prefetch-versions (names registries)

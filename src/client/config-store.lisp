@@ -3,12 +3,15 @@
   (:import-from :babel #:string-to-octets)
   (:import-from :yason)
   (:import-from :cl-oci/digest #:compute-digest #:format-digest)
-  (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file)
+  (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:read-sexp-file
+                #:with-data-syntax)
   (:export #:config-store-directory
            #:stored-entry
            #:store-entry
            #:stored-config
-           #:store-config))
+           #:store-config
+           #:dependency-hints
+           #:store-dependency-hints))
 (in-package :cl-repository-client/config-store)
 
 ;;; Package metadata on disk, between runs. Tags can move (nothing stops a
@@ -86,3 +89,40 @@
 (defun store-config (registry-url repository tag digest config-json)
   "Store just the config of TAG at DIGEST."
   (store-entry registry-url repository tag (list :digest digest :config config-json)))
+
+(defun %hints-file ()
+  (let ((dir (config-store-directory)))
+    (and dir (merge-pathnames "dependencies.sexp" dir))))
+
+(defun dependency-hints ()
+  "A table package → names it depended on when a resolution last read it (#638).
+   Only a hint of what to read together: a resolution reads from the registry
+   what it uses, so a wrong or missing one costs time, never an answer."
+  (let ((table (make-hash-table :test 'equal))
+        (file (%hints-file)))
+    (when file
+      (let ((form (handler-case (read-sexp-file file)
+                    ((or file-error stream-error reader-error) () nil))))
+        (when (and (consp form) (eq (first form) :dependencies))
+          (loop for entry in (rest form)
+                when (and (consp entry) (every #'stringp entry))
+                  do (setf (gethash (first entry) table) (rest entry))))))
+    table))
+
+(defun store-dependency-hints (table)
+  "Write TABLE, as DEPENDENCY-HINTS gives it. A failure to write is no error."
+  (let ((file (%hints-file)))
+    (when file
+      (handler-case
+          (progn
+            (ensure-directories-exist file)
+            (with-atomic-output-file (out file)
+              (with-data-syntax
+                  (format out "(:dependencies")
+                (loop for (name . deps) in (sort (loop for k being the hash-keys of table using (hash-value v)
+                                                       collect (cons k v))
+                                                 #'string< :key #'car)
+                      do (format out "~%~s" (cons name deps)))
+                (format out ")~%")))
+            t)
+        ((or file-error stream-error) () nil)))))

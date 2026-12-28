@@ -59,10 +59,14 @@
 (defun call-with-suite-asdf-state (fn)
   "Call FN for a test suite: its ASDF state before and after must be the same.
    The snapshot is put back afterwards either way. A suite that leaves the
-   state changed fails naming the keys and any systems added or removed (#459)."
-  (let ((before (asdf-state)))
+   state changed fails naming the keys and any systems added or removed (#459).
+   No layers are kept meanwhile (#638): a test that counts pulls must not find
+   those of the run before."
+  (let ((before (asdf-state))
+        (blobs (uiop:getenv "CL_REPO_BLOB_CACHE")))
     (unwind-protect
-         (multiple-value-prog1 (funcall fn)
+         (multiple-value-prog1 (progn (setf (uiop:getenv "CL_REPO_BLOB_CACHE") "off")
+                                 (funcall fn))
            (let* ((after (asdf-state))
                   (changed (changed-asdf-state-keys before after)))
              (when changed
@@ -72,4 +76,5 @@
                         changed
                         (set-difference after-systems before-systems :test #'string=)
                         (set-difference before-systems after-systems :test #'string=))))))
+      (setf (uiop:getenv "CL_REPO_BLOB_CACHE") (or blobs ""))
       (restore-asdf-state before))))
