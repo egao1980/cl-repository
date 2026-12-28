@@ -14,7 +14,7 @@
   (:use :cl)
   (:import-from :cl-repository-client/installer #:systems-root)
   (:import-from :cl-repository-client/integrity #:load-manifest #:*manifest-filename*)
-  (:import-from :cl-repository-client/lookups #:looking-up)
+  (:import-from :cl-repository-client/lookups #:looking-up #:forget-lookups)
   (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:with-data-syntax
                 #:read-sexp-file)
   (:import-from :cl-oci/digest #:compute-digest #:format-digest)
@@ -250,17 +250,11 @@
             when index
               collect (cons entry (list :tree (namestring index)))))))
 
-(defvar *indexed-trees* nil
-  "(form . INDEXED-TREES) of the last INITIALIZE-REGISTRY, for
-   REGISTRY-SETUP-FORM.")
-
 (defun initialize-registry (form)
   "ASDF:INITIALIZE-SOURCE-REGISTRY of FORM, with the install tree and the
    client's tree read from their indexes. ASDF's parameter is FORM itself."
-  (let ((trees (indexed-trees form)))
-    (asdf:initialize-source-registry (sublis trees form :test #'equal))
-    (setf *indexed-trees* (cons form trees)
-          asdf/source-registry:*source-registry-parameter* form)))
+  (asdf:initialize-source-registry (sublis (indexed-trees form) form :test #'equal))
+  (setf asdf/source-registry:*source-registry-parameter* form))
 
 (defun namestrings (form)
   "FORM with each pathname replaced by its namestring, so it prints readably."
@@ -270,19 +264,20 @@
 
 (defun registry-setup-form (form)
   "The text of a form, readable before ASDF is loaded, that gives a fresh image
-   the source registry INITIALIZE-REGISTRY just gave this one for FORM, from
-   the same indexes. The image scans FORM itself when an index is gone or its
-   ASDF reads none. Its parameter is FORM either way."
-  (let ((form (namestrings form))
-        (trees (if (equal form (namestrings (car *indexed-trees*)))
-                   (namestrings (cdr *indexed-trees*))
-                   (namestrings (indexed-trees form)))))
+   the source registry INITIALIZE-REGISTRY gives this one for FORM. The store
+   is listed now, not when this image was: another process may have installed
+   a package since, and the image is to find it. The image scans FORM itself
+   when an index is gone or its ASDF reads none. Its parameter is FORM either
+   way."
+  (forget-lookups)
+  (let* ((form (namestrings form))
+         (trees (namestrings (indexed-trees form))))
     (with-standard-io-syntax
-      (let ((*print-readably* nil))
-        (if trees
-            (format nil "(let* ((form '~s) (trees '~s) (package (find-package \"ASDF/SOURCE-REGISTRY\")) (parameter (and package (find-symbol \"PROCESS-SOURCE-REGISTRY-CACHE\" package) (every (function probe-file) '~s) (find-symbol \"*SOURCE-REGISTRY-PARAMETER*\" package)))) (funcall (find-symbol \"INITIALIZE-SOURCE-REGISTRY\" \"ASDF\") (if parameter (sublis trees form :test (function equal)) form)) (when parameter (setf (symbol-value parameter) form)))"
-                    form trees
-                    (loop for (nil . (nil index)) in trees
-                          collect (concatenate 'string index +asd-list+)))
-            (format nil "(funcall (find-symbol \"INITIALIZE-SOURCE-REGISTRY\" \"ASDF\") '~s)"
-                    form))))))
+        (let ((*print-readably* nil))
+          (if trees
+              (format nil "(let* ((form '~s) (trees '~s) (package (find-package \"ASDF/SOURCE-REGISTRY\")) (parameter (and package (find-symbol \"PROCESS-SOURCE-REGISTRY-CACHE\" package) (every (function probe-file) '~s) (find-symbol \"*SOURCE-REGISTRY-PARAMETER*\" package)))) (funcall (find-symbol \"INITIALIZE-SOURCE-REGISTRY\" \"ASDF\") (if parameter (sublis trees form :test (function equal)) form)) (when parameter (setf (symbol-value parameter) form)))"
+                      form trees
+                      (loop for (nil . (nil index)) in trees
+                            collect (concatenate 'string index +asd-list+)))
+              (format nil "(funcall (find-symbol \"INITIALIZE-SOURCE-REGISTRY\" \"ASDF\") '~s)"
+                      form))))))

@@ -87,6 +87,24 @@
   (let ((file (gethash name asdf/source-registry:*source-registry*)))
     (and file (namestring file))))
 
+#+sbcl
+(defun started-version (dir name)
+  "Load the system NAME in a Lisp started as `cl-repo run` starts it for the
+   project DIR. → what it prints: the version, or the error."
+  (string-trim
+   '(#\Space #\Newline #\Return)
+   (uiop:run-program
+    (cons (uiop:native-namestring sb-ext:*runtime-pathname*)
+          (cl-repository-client/project::lisp-startup
+           (uiop:native-namestring sb-ext:*runtime-pathname*)
+           (cl-repository-client/project::run-startup-form dir :debugger nil)
+           (list "--core" (uiop:native-namestring sb-ext:*core-pathname*)
+                 "--noinform" "--eval"
+                 (format nil "(princ (handler-case (progn (let ((*standard-output* (make-broadcast-stream))) (asdf:load-system ~s)) (asdf:component-version (asdf:find-system ~s))) (error (e) e)))"
+                         name name)
+                 "--eval" "(uiop:quit 0)")))
+    :output :string :input nil :ignore-error-status t)))
+
 (defun fill-store ()
   "Several versions, bundled .asd files in subfolders, an excluded folder, a
    link, a carrier of another package's system, a version without a list and
@@ -276,3 +294,20 @@
         (ok (= 1 walks))
         (sync dir)
         (ok (= 2 walks) "and the next sync walks it again")))))
+
+#+sbcl
+(deftest issue-638-a-started-program-loads-what-only-the-store-holds
+  "The lock does not name these packages; the program can load them, also one
+   another project installed after the sync."
+  (with-fake-registry (dir)
+    (install "cl-repo-si-other" "1.0" '("cl-repo-si-other.asd" "t/cl-repo-si-bundled.asd"))
+    (sync dir)
+    (ok (equal "1.0" (started-version dir "cl-repo-si-other")) "after the sync that wrote the lock")
+    (sync dir)
+    (ok (equal "1.0" (started-version dir "cl-repo-si-other")) "after a sync from the lock")
+    (ok (equal "1.0" (started-version dir "cl-repo-si-bundled")) "in a subfolder")
+    (install "cl-repo-si-later" "1.1" '("cl-repo-si-later.asd"))
+    (ok (equal "1.1" (started-version dir "cl-repo-si-later"))
+        "installed by another project since the sync")
+    (sync dir)
+    (ok (equal "1.1" (started-version dir "cl-repo-si-later")) "and after the next sync")))
