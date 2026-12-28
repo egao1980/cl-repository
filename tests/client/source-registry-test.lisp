@@ -275,3 +275,20 @@
          (ok (uiop:subpathp (asdf:system-source-file (asdf:find-system dep)) (truename dep-dir))
              "ignore other versions, even when added after resolution")
          (ok (equal "1.0" (asdf:component-version (asdf:find-system dep)))))))))
+
+(deftest issue-645-the-dependencies-of-a-new-client
+  (call-with-client-copy
+   (lambda (root dep)
+     (with-fixture (tree cl-repository-test-support/fixtures:scratch-directory)
+       (flet ((names () (sort (mapcar (lambda (d) (car (last (pathname-directory d)))) (uiop:subdirectories tree))
+                              #'string<))
+              (package-directory (name) (format nil "~a-1.0" name)))
+         (ok (= 2 (cl-repo:cmd-client-deps tree (list root))))
+         (ok (equal (sort (list (package-directory root) (package-directory dep)) #'string<) (names))
+             "complete, though this image runs a copy of the dependency; nothing else stays")
+         (ok (probe-file (merge-pathnames (format nil "~a/~a.asd" (package-directory dep) dep) tree)))
+         (ng (uiop:directory-exists-p (cl-repo:system-install-path root "1.0")) "not into the user's store")
+         (ok (eql 0 (cl-repo:cmd-client-deps tree (list root))) "what is there stays")
+         (let ((before (names)))
+           (ok (signals (cl-repo:cmd-client-deps tree (list root "no-such-package-645"))))
+           (ok (equal before (names)) "an error leaves no half-built store")))))))

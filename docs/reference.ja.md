@@ -36,7 +36,7 @@ qlot を使っている場合、`cl-repo` も「プロジェクト単位で依�
 
 ## クライアントのインストール
 
-`install.sh` はクライアントを `~/.cl-repository-client`、コマンドを `~/.local/bin/cl-repo` に入れる。もう一度実行するとアップグレードする。`~/.cl-repository-client` は `~/.cl-repository-client.releases/` の下のリリースディレクトリへのシンボリックリンク。アップグレードは新しいクライアントを新しいリリースディレクトリに作り、`cl-repo --version` で確かめてから、1 回の rename でシンボリックリンクをそこに向ける。各 `cl-repo` は起動時のリリースディレクトリから動くので、アップグレード中に動いているコマンドは自分のクライアントを使い続け、失敗したアップグレードは古いクライアントを残す。直前のリリースは残り、それより古いものは 1 時間変更がなければ削除される。
+`install.sh` はクライアントを `~/.cl-repository-client`、コマンドを `~/.local/bin/cl-repo` に入れる。もう一度実行するとアップグレードする。`~/.cl-repository-client` は `~/.cl-repository-client.releases/` の下のリリースディレクトリへのシンボリックリンク。アップグレードは新しいクライアントを新しいリリースディレクトリに作り、`cl-repo --version` で確かめてから、1 回の rename でシンボリックリンクをそこに向ける。各 `cl-repo` は起動時のリリースディレクトリから動くので、アップグレード中に動いているコマンドは自分のクライアントを使い続け、失敗したアップグレードは古いクライアントを残す。直前のリリースは残り、それより古いものは 1 時間変更がなければ削除される。アップグレードでは、インストール済みのクライアントが新しいクライアントのパッケージを取得する（`cl-repo client-deps <ディレクトリ> <名前…>`、0.55.0 以降）。1 回の解決、並列ダウンロード、レイヤーキャッシュにより、約 6 分が 1 分未満になる。初回のインストール、古いクライアント、`CL_REPOSITORY_PLATFORM` の指定時、失敗時は、これまでどおり `oras` で 1 つずつ取得する。
 
 `install.sh` は `CL_REPOSITORY_DEST`（クライアントのディレクトリ、絶対パス）、`CL_REPO_BIN_DIR`（`cl-repo` を置く場所）、`CL_REPOSITORY_CLIENT_VERSION`（OCI タグ、既定は `latest`）、`CL_REPOSITORY_REF`（パイプで実行したときの `setup-client.sh` の git ref、既定は `main`）、`CL_REPOSITORY_PLATFORM`（`darwin/amd64` のような `os/arch`。入れるネイティブライブラリのプラットフォーム）を読む。既定のネイティブライブラリは、`cl-repo` を実行する Roswell の既定の Lisp 用のものである。書き出された `cl-repo` は、インストール先のディレクトリのクライアントを実行する。実行時に `CL_REPOSITORY_DEST` を設定すると別のディレクトリを使う（[#621](https://github.com/egao1980/cl-repository/issues/621)）。
 

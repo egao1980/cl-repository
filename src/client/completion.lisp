@@ -86,6 +86,7 @@
          (command "verify")
          (command "prune" :options prune)
          (command "gc" :options prune)
+         (command "client-deps" :options registry)
          (command "config" :subcommands (list (command "init") (command "show"))))
         (loop for name in '("ros" "sbcl" "ccl" "ecl" "abcl")
               collect (command name :options run :defaults nil)))))))
@@ -98,7 +99,7 @@ snapshot. Pass NIL to omit names. Only literal shell words are included."
 (defun word-limit (command)
   "How many words that are not options COMMAND takes, NIL for any number."
   (flet ((one-of (&rest names) (member command names :test #'string-equal)))
-    (cond ((one-of "run" "install" "load" "info") nil)
+    (cond ((one-of "run" "install" "load" "info" "client-deps") nil)
           ((one-of "update" "list" "lock" "restore" "lint" "prune" "gc") 0)
           (t 1))))
 

@@ -75,7 +75,8 @@
            #:call-with-layer-queue
            #:install-layer-jobs
            #:*systems-root*
-           #:store-directory))
+           #:store-directory
+           #:rename-directory))
 (in-package :cl-repository-client/installer)
 
 (defvar *systems-root* nil

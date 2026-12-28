@@ -851,8 +851,15 @@
   (let* ((roots (image-requirements names version minimum with))
          (selection (build-image-plan roots *registries*))
          (directories nil))
-    (loop for (name tag registries) in selection
-          do (pushnew (image-install-directory name tag registries) directories :test #'string=))
+    ;; the layers of what is missing are pulled several at a time (#645)
+    (call-with-layer-queue
+     (lambda ()
+       (loop for (name tag registries) in selection
+             unless (uiop:directory-exists-p (system-install-path name tag))
+               append (let ((*registries* registries)) (system-layer-jobs name :version tag))))
+     (lambda ()
+       (loop for (name tag registries) in selection
+             do (pushnew (image-install-directory name tag registries) directories :test #'string=))))
     (append (list :source-registry)
             (loop for dir in (sort directories #'string<) collect (list :tree dir))
             (list :ignore-inherited-configuration))))
