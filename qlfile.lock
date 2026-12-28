@@ -1,19 +1,19 @@
 ("quicklisp" .
  (:class qlot/source/dist:source-dist
   :initargs (:distribution "https://beta.quicklisp.org/dist/quicklisp.txt" :%version :latest)
-  :version "2026-11-29"))
+  :version "2026-12-26"))
 ("yason" .
  (:class qlot/source/ql:source-ql
   :initargs (:%version :latest)
-  :version "ql-2026-11-29"))
+  :version "ql-2026-12-26"))
 ("cl-stack-pathlib" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cl-stack-pathlib" :ref nil :branch nil :tag nil)
-  :version "github-bce47ef2404058c5d36be4730d933a99f090ced2"))
+  :version "github-af5e61205de73383dfb7164aab62e844326b3bce"))
 ("atomic-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/atomic-protocol" :ref nil :branch nil :tag nil)
-  :version "github-b89d527eb8fa86372bde23d0d33896873233b58b"))
+  :version "github-4470e0764f20794b9ccebb4bc7ff4546de0e99c4"))
 ("babel" .
  (:class qlot/source/ql:source-ql
   :initargs (:%version :latest)
@@ -25,7 +25,7 @@
 ("quri" .
  (:class qlot/source/ql:source-ql
   :initargs (:%version :latest)
-  :version "ql-2026-01-01"))
+  :version "ql-2026-12-26"))
 ("salza2" .
  (:class qlot/source/github:source-github
   :initargs (:repos "xach/salza2" :ref "e91a42f1ee31b9a86948ba9f05fb4e965acfad68" :branch nil :tag nil)
@@ -49,7 +49,7 @@
 ("trivial-features" .
  (:class qlot/source/ql:source-ql
   :initargs (:%version :latest)
-  :version "ql-2026-11-29"))
+  :version "ql-2026-12-26"))
 ("blackbird" .
  (:class qlot/source/ql:source-ql
   :initargs (:%version :latest)
@@ -57,47 +57,47 @@
 ("cl-cookie" .
  (:class qlot/source/ql:source-ql
   :initargs (:%version :latest)
-  :version "ql-2026-11-29"))
+  :version "ql-2026-12-26"))
 ("trivial-gray-streams" .
  (:class qlot/source/ql:source-ql
   :initargs (:%version :latest)
-  :version "ql-2026-11-29"))
+  :version "ql-2026-12-26"))
 ("rove" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/rove" :ref nil :branch nil :tag nil)
-  :version "github-37c2806761159d7edf1cf7fc77aee1913a4a0f14"))
+  :version "github-4674954df7eaa73f3d48545529744e096fa1fea8"))
 ("rove-fixtures" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/rove-fixtures" :ref nil :branch nil :tag nil)
-  :version "github-89801a733e3372e50ca7d755d5e5ed857fe8d4ff"))
+  :version "github-0e92525374abbdba28798f5f372a087a87cd238d"))
 ("cli-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cli-protocol" :ref nil :branch nil :tag nil)
-  :version "github-448fccc0b4392b42fee72f7c59142a3f717069a7"))
+  :version "github-73cdb1b9ac283ac540b2e936c6e8610d59cb6d8e"))
 ("encoding-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/encoding-protocol" :ref nil :branch nil :tag nil)
-  :version "github-109e7c7792af79c02dff64e2893e51a0cb9cff67"))
+  :version "github-fe878050721dbdca2ce48a0286cb4e7b6c37920b"))
 ("concurrency-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/concurrency-protocol" :ref nil :branch nil :tag nil)
-  :version "github-54a0c7b36f59d8578a6d4e852c938828042c4ffb"))
+  :version "github-01ef982b08056e8f6ea30f6154acfa0c7ed756d4"))
 ("datetime-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/datetime-protocol" :ref nil :branch nil :tag nil)
-  :version "github-569b7dcbced8345d9c01ba563821ac81b8fd30d9"))
+  :version "github-2a266094fa735ae4a411c927710be3ce88089c8f"))
 ("crypto-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/crypto-protocol" :ref nil :branch nil :tag nil)
-  :version "github-3dc40972181a6ae4100e874b2d1998e447983905"))
+  :version "github-5da0f404934ab3bd6fb9e12265bf05f0d97bc0d3"))
 ("asn1-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/asn1-protocol" :ref nil :branch nil :tag nil)
-  :version "github-281d0233f00f06400f308f7a11df587d0e507619"))
+  :version "github-005c15640b80778cf2330939e9c89082c257702f"))
 ("compression-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/compression-protocol" :ref nil :branch nil :tag nil)
-  :version "github-330eab0e951591211b316e7b332f0ee4c8251ecc"))
+  :version "github-68b9a698ace30371e8d7a7e29058f575b0b3c80a"))
 ("cache-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cache-protocol" :ref nil :branch nil :tag nil)
@@ -105,71 +105,71 @@
 ("buffer-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/buffer-protocol" :ref nil :branch nil :tag nil)
-  :version "github-9f2ce0aa10f7304357cd6b4cab15c55084ec05a9"))
+  :version "github-0a496a900e124667f1e5dc636b15f73a9b1a08b6"))
 ("http-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-protocol" :ref nil :branch nil :tag nil)
-  :version "github-5107d9633d626bab0f3c501d6bac3116cd65b4ec"))
+  :version "github-34db2426759f066e379c76bb155012505b25f364"))
 ("telemetry-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/telemetry-protocol" :ref nil :branch nil :tag nil)
-  :version "github-972e9b596f5e0a1e901abe10ee4b37953900a1f5"))
+  :version "github-d0270966ee3571d42d4896058540a5eff72d989a"))
 ("log-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/log-protocol" :ref nil :branch nil :tag nil)
-  :version "github-a5425e4846e8648572f1a6432d1c88d7b8c1887c"))
+  :version "github-a915e2d963a6ced8f57901f06a7d75eb549c8f22"))
 ("mime-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/mime-protocol" :ref nil :branch nil :tag nil)
-  :version "github-82f80ec93ae33ea9b6f89d795aca15508c334b83"))
+  :version "github-fbf93d335ce70c190fd65eb931c1bdf5ae3598d0"))
 ("serdes-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/serdes-protocol" :ref nil :branch nil :tag nil)
-  :version "github-aa7f6fc64eaac6046a1a66a487888e29a0b21dd0"))
+  :version "github-2ec3fc9228ab877c29f57148e8708e6d88121d68"))
 ("secrets-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/secrets-protocol" :ref nil :branch nil :tag nil)
-  :version "github-9fa4ce4d7c398d658ce60939f9ae27953528edae"))
+  :version "github-1994dd40fc09b4515ca62cff83719d8265da1b84"))
 ("process-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/process-protocol" :ref nil :branch nil :tag nil)
-  :version "github-f2bd690828f90955c03559416062587c40c966b8"))
+  :version "github-e059b734f99109d1178d8e50e564c6199621e9fd"))
 ("process-backend-uiop" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/process-backend-uiop" :ref nil :branch nil :tag nil)
-  :version "github-a136f1a649517814f0e6812f22ccd152c85ea8d6"))
+  :version "github-8373c52ecb87414328c80bc1d9d198764084d8b7"))
 ("ip-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/ip-protocol" :ref nil :branch nil :tag nil)
-  :version "github-23e5bb0c3fb94b855da5f789a05229063a4de903"))
+  :version "github-b9f6e1ce25941bdea62932220389c2c01becc134"))
 ("http-encoding-chipz" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-encoding-chipz" :ref nil :branch nil :tag nil)
-  :version "github-d94cf3ae69e8197c36638de88a527ee42874d06b"))
+  :version "github-ad3cf80d31978acbc46dd4d6d84fafbb02909056"))
 ("cl-stack-brotli" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cl-stack-brotli" :ref nil :branch nil :tag nil)
-  :version "github-32dcea3fa1dae86914afb8cc8fa0fba14d161a41"))
+  :version "github-81ad48b1a5f2ff2f49f4889c6b02ce698b930701"))
 ("http-encoding-brotli" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-encoding-brotli" :ref nil :branch nil :tag nil)
-  :version "github-942f7d294331ab810433164707749d04349ba00c"))
+  :version "github-acaeaa26de3e77743504ac5e3b06b73a2a42035e"))
 ("cl-stack-zstd" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cl-stack-zstd" :ref nil :branch nil :tag nil)
-  :version "github-20cbe865482da79d78a0816288b3836b4b6ee948"))
+  :version "github-0b0bd52de52739b5ce55dcfb0cff9d422147ba75"))
 ("http-encoding-zstd" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-encoding-zstd" :ref nil :branch nil :tag nil)
-  :version "github-fe408482f48ddf8937693344828c9d85b50b27df"))
+  :version "github-1aef3b72741d38c5a4cea55baa4df58c7483a9d6"))
 ("io-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/io-protocol" :ref nil :branch nil :tag nil)
-  :version "github-c7933774fefb07d5adcc3555e3251cfd59c056fd"))
+  :version "github-3df23fd601ebec96615424c801738dfc3b7ea496"))
 ("http-backend-dexador" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-backend-dexador" :ref nil :branch nil :tag nil)
-  :version "github-fba476166212226354a0df68a81174ccca7c705a"))
+  :version "github-9a6718d7a7592ab681600cd35c1017db499081f6"))
 ("cl-stack-ssl" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cl-stack-ssl" :ref nil :branch nil :tag nil)
@@ -177,40 +177,40 @@
 ("http-backend-async" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-backend-async" :ref nil :branch nil :tag nil)
-  :version "github-144a4a66465ff9b1a9c764626fd7d9a357f07252"))
+  :version "github-01e0a61ad29c1a624983c00f494163616c2996d2"))
 ("sysinfo-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/sysinfo-protocol" :ref nil :branch nil :tag nil)
-  :version "github-d47ead5a285d287ca19b5923b60124c123d551fa"))
+  :version "github-628c130aa7d56a8e7d04e06f8b215b99ccb7018b"))
 ("sysinfo-backend-linux" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/sysinfo-backend-linux" :ref nil :branch nil :tag nil)
-  :version "github-6c491592566a8082f1424ab156adb1994b24eb40"))
+  :version "github-d7b7419cff5b73b180b968aaf6fd65b35f33cab1"))
 ("sysinfo-backend-darwin" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/sysinfo-backend-darwin" :ref nil :branch nil :tag nil)
-  :version "github-8b93f60a637efa4e8d153d728e64d200cc70e795"))
+  :version "github-60ce4e76b8fd6336fdb9735082310c5e50c848f0"))
 ("sysinfo-backend-windows" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/sysinfo-backend-windows" :ref nil :branch nil :tag nil)
-  :version "github-6a55b306f55dfcaa2842bbea4a6838d759047bca"))
+  :version "github-a5cea166e7be2d16efcaa3fbb1e885fe152cd8a5"))
 ("event-backend-libuv" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/event-backend-libuv" :ref nil :branch nil :tag nil)
-  :version "github-c8d851bdda62bf2daf410a6501e57dd29cc45f27"))
+  :version "github-2a479713f74969c2df8a8603f1649f8e64d7ce84"))
 ("event-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/event-protocol" :ref nil :branch nil :tag nil)
-  :version "github-21deb6dd13be82be0dd02adc6fd2d4cb25a9c2db"))
+  :version "github-f8620cdf62acd72c966f09883da7055b629aef1c"))
 ("ws-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/ws-protocol" :ref nil :branch nil :tag nil)
-  :version "github-c308e41473b6e39f2c8d1aad83594383e42f3d74"))
+  :version "github-b9239937893cc6b166ddff2600050044dc17ab54"))
 ("cl-stack-executors" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/cl-stack-executors" :ref nil :branch nil :tag nil)
-  :version "github-afbf398f19bd082ba47c483be12f5fbf09f84c04"))
+  :version "github-314467aef94f2433990f9393c3f45a04496bfe61"))
 ("asdf-native" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/asdf-native" :ref nil :branch nil :tag nil)
-  :version "github-9cb99b45b70c3a0be48e515d36908b1c2ff9303d"))
+  :version "github-2f2bf95207bd4a68fe13a95f8c6194796f52ccfa"))
