@@ -19,6 +19,7 @@
   (:use :cl)
   (:import-from :cl-oci/runtime #:*dry-run*)
   (:import-from :cl-repository-client/atomic-file #:sorted-subdirectories)
+  (:import-from :cl-repository-client/blob-store #:old-blobs)
   (:import-from :cl-repository-client/installer
                 #:systems-root #:provides-link-target #:remove-directory-link
                 #:safe-path-component-p #:replaced-root #:staging-root)
@@ -522,6 +523,22 @@
         (with-open-file (in file :element-type '(unsigned-byte 8)) (file-length in)))
       0))
 
+(defparameter *kept-layer-age* (* 30 24 3600)
+  "Seconds after which prune drops a layer from cl-repo's own store.")
+
+(defun %prune-kept-layers (deleting stream)
+  "Report the layers pulled more than *KEPT-LAYER-AGE* ago; delete them when DELETING."
+  (let ((files (old-blobs *kept-layer-age*)))
+    (when files
+      (format stream "~&  ~d downloaded layer~:p older than ~d days (~a)~%"
+              (length files) (floor *kept-layer-age* (* 24 3600))
+              (%size (loop for file in files sum (%file-bytes file))))
+      (if deleting
+          (dolist (file files)
+            ;; another cl-repo may have deleted it
+            (uiop:delete-file-if-exists file))
+          (format stream "~&Run cl-repo prune --delete to remove them.~%")))))
+
 (defun cmd-prune (&key delete locks (directory (uiop:getcwd)) (stream *standard-output*))
   "cl-repo prune: report the store's superseded versions, delete them with
    DELETE (never under --dry-run). Kept: each system's newest version, the
@@ -542,4 +559,5 @@
     (report-prune-plan plan deleting stream)
     (%prune-orphan-fasls deleting stream)
     (%prune-abcl-copies deleting stream)
+    (%prune-kept-layers deleting stream)
     plan))

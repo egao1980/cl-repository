@@ -6,7 +6,7 @@
   (:import-from :cl-repository-client/registry-entry #:registry-url #:registry-namespace)
   (:import-from :cl-oci-client/pull #:pull-manifest #:pull-manifest-raw #:pull-blob
                 #:head-manifest #:parse-manifest-body #:*default-accept*
-                #:remember-pull)
+                #:remember-pull #:*pull-cache*)
   (:import-from :cl-oci-client/content-discovery
                 #:list-tags-paginated #:parse-tag-list #:next-link-path)
   (:import-from :cl-oci-client/http #:response-header-value)
@@ -34,9 +34,13 @@
                 #:system-denied-p #:registry-allowed-p #:oci-allowed-p)
   (:import-from :cl-repository-client/protected-systems #:implementation-system-p)
   (:import-from :cl-repository-client/dep-satisfy #:system-satisfied-p)
-  (:import-from :cl-repository-client/config-store #:stored-entry #:store-entry)
+  (:import-from :cl-repository-client/config-store #:stored-entry #:store-entry
+                #:dependency-hints #:store-dependency-hints)
   (:import-from :cl-oci/media-types #:+oci-image-manifest-v1+ #:+cl-system-name-anchor-v1+)
   (:export #:build-install-plan
+           #:known-tag-digest
+           #:note-tag-digest
+           #:prefetch-tag-lists
            #:anchor-version
            #:choosable-tags
            #:fetch-available-versions
@@ -58,7 +62,8 @@
            #:call-with-resolution-cache
            #:report-lookup-failure-p
            #:build-image-plan
-           #:prefetch-resolution))
+           #:prefetch-resolution
+           #:prefetch-versions))
 (in-package :cl-repository-client/constraint-builder)
 
 (define-condition dependency-resolution-error (error)
@@ -93,6 +98,8 @@
   (configs (make-hash-table :test 'equal))
   ;; (registry-url . repository) → tags (LIST-TAGS/RETRY answers)
   (tags (make-hash-table :test 'equal))
+  ;; (registry-url repository tag) → the digest the tag points at (#638)
+  (digests (make-hash-table :test 'equal))
   ;; registry-url → T once a lookup there was reported unreachable
   (unreachable (make-hash-table :test 'equal)))
 
@@ -115,6 +122,17 @@
 
 (defun cache-put (table key value)
   (setf (gethash key (funcall table *resolution-cache*)) value))
+
+(defun known-tag-digest (url repo tag)
+  "The digest a HEAD of REPO:TAG gave earlier in this operation, or NIL."
+  (and *resolution-cache*
+       (values (cache-get #'resolution-cache-digests (list url repo tag)))))
+
+(defun note-tag-digest (url repo tag digest)
+  "Keep DIGEST, when there is one, for the rest of the operation. → DIGEST"
+  (when (and digest *resolution-cache*)
+    (cache-put #'resolution-cache-digests (list url repo tag) digest))
+  digest)
 
 (defun dep-name (dep)
   (etypecase dep (string dep) (cons (car dep))))
@@ -417,6 +435,30 @@
                   (cache-put #'resolution-cache-tags (cons url repo) nil)))))))
           ;; anything else: LIST-TAGS/RETRY asks again and reports it
 
+(defun prefetch-anchors (jobs)
+  "JOBS: ((name . registries) ...), their tag lists cached. Pulls in one batch
+   the anchors (latest) of the packages published at commit tags only, which
+   CHOOSABLE-TAGS reads to tell the current one (cl+ssl). They stay in
+   *PULL-CACHE*; one that fails is asked for again there."
+  (when *pull-cache*
+    (let ((todo (loop for (name . regs) in jobs
+                      append (loop for entry in regs
+                                   for repo = (registry-repository entry name)
+                                   for tags = (cache-get #'resolution-cache-tags (cons (first entry) repo))
+                                   when (and (rest tags)
+                                             (member "latest" tags :test #'string=)
+                                             (notany #'uiop:parse-version
+                                                     (remove "latest" tags :test #'string=)))
+                                     collect (cons (pull-registry (first entry)) repo)))))
+      (when (rest todo)
+        (loop for (registry . repo) in todo
+              for answer in (registry-request-batch
+                             (loop for (registry . repo) in todo
+                                   collect (list registry :get (format nil "/v2/~a/manifests/latest" repo)
+                                                          :accept *default-accept*)))
+              when (consp answer)
+                do (remember-pull registry repo "latest" answer))))))
+
 (defun prefetch-newest-configs (jobs)
   "JOBS: ((name . registries) ...), their tag lists cached. Fetches in one
    batch per registry the config of each package's newest version tag, which
@@ -458,7 +500,8 @@
                        todo)))
     (when (eq *version-lister* 'registry-versions)
       (prefetch-tag-lists jobs)
-      (prefetch-newest-configs jobs))
+      (progn (prefetch-anchors jobs)
+        (prefetch-newest-configs jobs)))
     (loop for (name . regs) in jobs
           do (cache-put #'resolution-cache-versions (oci-package-name name)
                         (and regs (funcall *version-lister* name regs))))))
@@ -538,7 +581,8 @@
    index) and the config blob are pulled, and the entry stored."
   (when (stored-entry url repo tag)
     (let ((config (use-stored-entry registry url repo tag
-                                    (ignore-errors (manifest-digest registry repo tag)))))
+                                    (or (known-tag-digest url repo tag)
+                                        (note-tag-digest url repo tag (ignore-errors (manifest-digest registry repo tag)))))))
       (when config
         (return-from fetch-config-at config))))
   (let* ((tag-answer (multiple-value-list (pull-manifest-raw registry repo tag)))
@@ -632,20 +676,26 @@
                                 (format-digest (descriptor-digest first-desc)))
                           (setf (config-job-failed job) t)))))))))
       ;; 1. tags whose config is stored: does the tag still point there?
-      (let ((stored (remove-if-not (lambda (j)
-                                     (stored-entry url (config-job-repo j) (config-job-version j)))
-                                   jobs)))
-        (%batch stored
-                (lambda (j) (list (config-job-registry j) :head
-                                  (manifest-path j (config-job-version j))
-                                  :accept *default-accept*))
-                (lambda (j answer)
-                  (let ((config (use-stored-entry (config-job-registry j) url
-                                                  (config-job-repo j) (config-job-version j)
-                                                  (gethash "docker-content-digest" (third answer)))))
-                    (when config (setf (config-job-config j) config)))))
-        ;; a HEAD that failed only means a GET is needed
-        (dolist (j stored) (setf (config-job-failed j) nil)))
+      (flet ((use-stored (j digest)
+               (let ((config (use-stored-entry (config-job-registry j) url
+                                               (config-job-repo j) (config-job-version j)
+                                               digest)))
+                 (when config (setf (config-job-config j) config)))))
+        (let ((ask '()))
+          (dolist (j jobs)
+            (when (stored-entry url (config-job-repo j) (config-job-version j))
+              (let ((digest (known-tag-digest url (config-job-repo j) (config-job-version j))))
+                (if digest (use-stored j digest) (push j ask)))))
+          (setf ask (nreverse ask))
+          (%batch ask
+                  (lambda (j) (list (config-job-registry j) :head
+                                    (manifest-path j (config-job-version j))
+                                    :accept *default-accept*))
+                  (lambda (j answer)
+                    (use-stored j (note-tag-digest url (config-job-repo j) (config-job-version j)
+                                                   (gethash "docker-content-digest" (third answer))))))
+          ;; a HEAD that failed only means a GET is needed
+          (dolist (j ask) (setf (config-job-failed j) nil))))
       ;; 2. the tags' manifests (or indexes)
       (%batch jobs
               (lambda (j) (list (config-job-registry j) :get
@@ -1309,23 +1359,71 @@
                             :message (format nil "No permitted OCI registry for ~a" name))
                 collect (list name tag allowed)))))))
 
+(defun hinted-closure (names hints)
+  "NAMES and what HINTS (DEPENDENCY-HINTS) say they reach."
+  (let ((seen (make-hash-table :test 'equal))
+        (queue (mapcar #'asdf-primary-system-name names)))
+    (loop while queue
+          do (let ((name (pop queue)))
+               (unless (gethash name seen)
+                 (setf (gethash name seen) t)
+                 (dolist (dep (gethash name hints))
+                   (push (asdf-primary-system-name dep) queue)))))
+    (loop for name being the hash-keys of seen collect name)))
+
+(defun note-dependency-hints (hints)
+  "Add the dependencies of the configs this operation read to HINTS, and store
+   them when that changes something."
+  (let ((changed nil))
+    (loop for (name) being the hash-keys of (resolution-cache-configs *resolution-cache*) using (hash-value config)
+          when (typep config 'cl-system-config)
+            do (let ((deps (sort (remove-duplicates (mapcar #'dep-name (config-deps config)) :test #'string=)
+                                 #'string<))
+                     (key (or (config-system-name config) name)))
+                 (unless (and (nth-value 1 (gethash key hints)) (equal deps (gethash key hints)))
+                   (setf (gethash key hints) deps
+                         changed t))))
+    (when changed (store-dependency-hints hints))))
+
 (defun prefetch-resolution (requests registries &key force)
   "Read into the resolution cache what resolving REQUESTS ((name . minimum)
    ...) reads from REGISTRIES, for all of them together: the tag lists and
    the configs of every package they reach, level by level, each level one
    batch (EXPAND-UNIVERSE). Resolved one after another, each root pays the
    round trips of its own levels: the 13 roots of one walk took 44 s of a
-   121 s install (#579). Answers nothing: a lookup that fails is left to
+   121 s install (#579). The packages they reached last time are asked for
+   first, all at once (HINTED-CLOSURE, #638): the levels then find them
+   read. Answers nothing: a lookup that fails is left to
    the resolution, which reports it. Does nothing without a resolution
    cache in effect."
   (when (and *resolution-cache* requests)
     (ignore-errors
       (ensure-http-backend)
-      (expand-universe (make-hash-table :test 'equal)
-                       (loop for (name . minimum) in requests
-                             collect (cons (asdf-primary-system-name name) minimum))
-                       registries (scan-installed-systems) force))
+      (let ((hints (dependency-hints)))
+        (prefetch-versions (hinted-closure (mapcar #'car requests) hints) registries)
+        (expand-universe (make-hash-table :test 'equal)
+                         (loop for (name . minimum) in requests
+                               collect (cons (asdf-primary-system-name name) minimum))
+                         registries (scan-installed-systems) force)
+        (note-dependency-hints hints)))
     nil))
+
+(defun prefetch-versions (names registries)
+  "Read into the resolution cache the version lists of the packages of NAMES,
+   in a few batches, and what choosing among them reads. A resolution that
+   finds them there asks nothing level by level (#638). NAMES may hold more
+   than it needs. Answers nothing: a lookup that fails is left to the
+   resolution, which reports it."
+  (when (and *resolution-cache* (eq *version-lister* 'registry-versions))
+    (let ((jobs (loop for name in (remove-duplicates (mapcar #'asdf-primary-system-name names)
+                                                     :key #'oci-package-name :test #'string=)
+                      unless (implementation-system-p name)
+                        collect (cons name (allowed-registries name registries)))))
+      (when (rest jobs)
+        (prefetch-tag-lists jobs)
+        (prefetch-anchors jobs)
+        (prefetch-newest-configs jobs))))
+  (values))
 
 (defun build-install-plan (root-name root-version registries &key force)
   "Build a complete install plan for ROOT-NAME.

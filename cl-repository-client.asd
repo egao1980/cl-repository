@@ -28,6 +28,7 @@
   :components ((:file "platform-resolver-test")
                (:file "lockfile-test")
                (:file "qlot-integration-test")
+               (:file "blob-store-test")
                (:file "installer-test")
                (:file "solver-test")
                (:file "ocicl-compat-test")

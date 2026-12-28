@@ -90,7 +90,8 @@
       ((search "/missing/" url) (respond 404 "{\"errors\": []}"))
       (t (respond 200 "{\"tags\": [\"1.0\"]}")))))
 
-(deftest a-batch-answers-challenges-with-one-token-per-repository
+(deftest issue-638-the-repositories-of-a-registry-share-an-anonymous-token
+  "The first request goes alone and brings the token; the others carry it."
   (call-with-batch-registry
    #'ghcr-like
    (lambda (backend)
@@ -104,13 +105,61 @@
        (ok (= 200 (second (second results))))
        (ok (= 200 (second (third results))))
        (ok (typep (fourth results) 'not-found-error) "a 404 is the error REGISTRY-REQUEST signals")
-       (ok (= 3 (count-if (lambda (r) (search "/token" (second r))) (scripted-requests backend)))
-           "one token per repository")
-       ;; the token is kept: a later request to the repository sends it at once
+       (ok (= 1 (count-if (lambda (r) (search "/token" (second r))) (scripted-requests backend)))
+           "one token for the registry")
+       (ok (= 6 (length (scripted-requests backend))) "one refused request, one token, four answers")
+       ;; the token is kept: a later request, to another repository too, sends it at once
        (setf (scripted-requests backend) nil)
-       (registry-request (make-registry "https://r.test") :get "/v2/ns/a/tags/list")
+       (registry-request (make-registry "https://r.test") :get "/v2/ns/other/tags/list")
        (ok (= 1 (length (scripted-requests backend))) "no challenge, no token request")
        (ok (search "t-" (third (first (scripted-requests backend)))))))))
+
+(defun scoped (request)
+  "GHCR-LIKE, but a token is good for its own repository only."
+  (let* ((url (http-protocol:http-request-url request))
+         (auth (cdr (assoc "Authorization" (http-protocol:http-request-headers request)
+                           :test #'string-equal)))
+         (repo (and (search "/v2/" url)
+                    (subseq url (+ 4 (search "/v2/" url)) (search "/tags/" url)))))
+    (if (and auth repo
+             (not (search (cl-ppcre:regex-replace-all "/" repo "%2F") auth)))
+        (respond 401 "{}" `(("www-authenticate"
+                             . ,(format nil "Bearer realm=\"https://r.test/token\",service=\"r.test\",scope=\"repository:~a:pull\""
+                                        repo))))
+        (ghcr-like request))))
+
+(deftest issue-638-a-registry-that-refuses-a-shared-token-gets-one-per-repository
+  (call-with-batch-registry
+   #'scoped
+   (lambda (backend)
+     (flet ((tags (&rest names)
+              (mapcar (lambda (r) (and (consp r) (second r)))
+                      (registry-request-batch
+                       (loop for name in names
+                             collect (list (make-registry "https://r.test") :get
+                                           (format nil "/v2/ns/~a/tags/list" name))))))
+            (tokens () (count-if (lambda (r) (search "/token" (second r))) (scripted-requests backend))))
+       (ok (equal '(200 200 200) (tags "a" "b" "c")) "all are answered")
+       (ok (= 3 (tokens)) "one token per repository")
+       ;; learned: the next batch asks for its tokens first
+       (setf (scripted-requests backend) nil)
+       (ok (equal '(200 200) (tags "d" "e")))
+       (ok (= 4 (length (scripted-requests backend))) "two tokens, two requests, nothing refused")
+       ;; one at a time too
+       (setf (scripted-requests backend) nil)
+       (registry-request (make-registry "https://r.test") :get "/v2/ns/f/tags/list")
+       (ok (<= (length (scripted-requests backend)) 3))))))
+
+(deftest issue-638-a-registry-without-tokens-is-asked-once-how-it-is
+  (call-with-batch-registry
+   (lambda (request) (declare (ignore request)) (respond 200 "{\"tags\": []}"))
+   (lambda (backend)
+     (dotimes (i 2)
+       (setf (scripted-requests backend) nil)
+       (registry-request-batch (list (list (make-registry "https://open.test") :get "/v2/ns/a/tags/list")
+                                     (list (make-registry "https://open.test") :get "/v2/ns/b/tags/list")))
+       (ok (= 2 (length (scripted-requests backend)))))
+     (ok (eq :open (cl-oci-client/registry::%shared-token-state (make-registry "https://open.test")))))))
 
 (deftest a-batch-request-without-an-answer-is-sent-again-with-retries
   "A registry that has answered: a batch request that gets no response is
@@ -175,8 +224,8 @@
   (ok (null (cl-oci-client/registry::path-repository "/v2/"))))
 
 (deftest a-known-token-realm-saves-the-challenges
-  "Once a registry's realm is known, a batch asks for the tokens of new
-   repositories first: no 401 round trip each."
+  "Once a registry's token is known, a batch about new repositories sends it:
+   no 401 round trip and no token request each."
   (call-with-batch-registry
    #'ghcr-like
    (lambda (backend)
@@ -187,10 +236,8 @@
                      (list (list (make-registry "https://r.test") :get "/v2/ns/c/tags/list")
                            (list (make-registry "https://r.test") :get "/v2/ns/d/tags/list")))))
        (ok (every (lambda (r) (and (consp r) (= 200 (second r)))) results))
-       (ok (= 4 (length (scripted-requests backend))) "two tokens, two requests")
-       (ok (every #'third (remove-if (lambda (r) (search "/token" (second r)))
-                                     (scripted-requests backend)))
-           "every request carried its token")))))
+       (ok (= 2 (length (scripted-requests backend))) "two requests")
+       (ok (every #'third (scripted-requests backend)) "every request carried the token")))))
 
 (deftest a-known-token-realm-saves-the-challenges-with-credentials-too
   "A registry with credentials (#186) asks the known realm for its tokens
