@@ -77,7 +77,7 @@
 ("encoding-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/encoding-protocol" :ref nil :branch nil :tag nil)
-  :version "github-109e7c7792af79c02dff64e2893e51a0cb9cff67"))
+  :version "github-fe878050721dbdca2ce48a0286cb4e7b6c37920b"))
 ("concurrency-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/concurrency-protocol" :ref nil :branch nil :tag nil)
@@ -109,11 +109,15 @@
 ("http-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/http-protocol" :ref nil :branch nil :tag nil)
-  :version "github-5107d9633d626bab0f3c501d6bac3116cd65b4ec"))
+  :version "github-2aecf43093500340293e719c6d220bd7c4c95ab7"))
+("redaction-protocol" .
+ (:class qlot/source/github:source-github
+  :initargs (:repos "egao1980/redaction-protocol" :ref nil :branch nil :tag nil)
+  :version "github-6596086115608f34c4bd35d971ff5b57ff15d4e2"))
 ("telemetry-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/telemetry-protocol" :ref nil :branch nil :tag nil)
-  :version "github-972e9b596f5e0a1e901abe10ee4b37953900a1f5"))
+  :version "github-d0270966ee3571d42d4896058540a5eff72d989a"))
 ("log-protocol" .
  (:class qlot/source/github:source-github
   :initargs (:repos "egao1980/log-protocol" :ref nil :branch nil :tag nil)

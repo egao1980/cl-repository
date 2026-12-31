@@ -37,7 +37,9 @@ github egao1980/cache-protocol
 # compression-protocol HEAD depends on buffer-protocol (#474)
 github egao1980/buffer-protocol
 github egao1980/http-protocol
-# http-protocol 0.15.0+ depends on telemetry-protocol and log-protocol (#613)
+# http-protocol 0.15.0+ depends on telemetry-protocol and log-protocol (#613),
+# 0.16.0+ on redaction-protocol
+github egao1980/redaction-protocol
 github egao1980/telemetry-protocol
 github egao1980/log-protocol
 # http-protocol 0.4.1+ depends on mime-protocol (→ serdes-protocol)
@@ -45,8 +47,9 @@ github egao1980/mime-protocol
 github egao1980/serdes-protocol
 # mime-protocol depends on secrets-protocol
 github egao1980/secrets-protocol
-# http-protocol HEAD: process-protocol + process-backend-uiop; http-backend-async: ip-protocol
+# http-protocol HEAD: process-protocol; http-backend-async: ip-protocol
 github egao1980/process-protocol
+# cl-oci-client: http-protocol reads the Windows proxy settings through it (#652)
 github egao1980/process-backend-uiop
 github egao1980/ip-protocol
 github egao1980/http-encoding-chipz
