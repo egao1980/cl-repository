@@ -36,6 +36,7 @@
                (:file "ocicl-compat-test")
                (:file "integrity-test")
                (:file "no-ironclad-test")
+               (:file "system-proxy-test")
                (:file "protected-systems-test")
                (:file "config-test")
                (:file "source-policy-test")

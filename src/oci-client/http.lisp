@@ -39,6 +39,11 @@
                 #:timeout-read
                 #:timeout-total)
   (:import-from :http #:request)
+  ;; Loaded for its effect: http-protocol reads the proxy of the Windows
+  ;; settings through a process backend and names none (#652). Named here, not
+  ;; only in cl-oci-client.asd: cl-repository-client depends on this file's
+  ;; system, never on the primary one.
+  (:import-from :process-backend-uiop)
   (:import-from :bordeaux-threads #:make-lock #:with-lock-held)
   (:import-from :cl-oci-client/pin #:with-loaded-systems-pinned)
   (:import-from :cl-oci-client/conditions #:registry-transport-error #:registry-unreachable
