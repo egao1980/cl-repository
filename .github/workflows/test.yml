@@ -671,6 +671,52 @@ jobs:
           grep -q "boom from main" boom.err || { echo "::error::the error was not printed"; exit 1; }
           echo "; TLS bundle ran from a clean directory, store hidden"
 
+      - name: cl-repo bundle copies a helper program on macOS (#661)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          # cl-stack-webview has a helper program beside its library. In the
+          # bundle it must be executable, link nothing outside the OS and the
+          # bundle, have a valid signature and start with the store hidden.
+          # --version loads its libraries and opens no window.
+          set -euo pipefail
+          unset CL_REPOSITORY_CLIENT_DIR CL_REPO_HTTP_BACKEND
+          work="$RUNNER_TEMP/bundle-helper"
+          store="$RUNNER_TEMP/bundle-helper-store"
+          clean="$RUNNER_TEMP/clean-helper"
+          mkdir -p "$work/helper-tool/src" "$store"
+          cd "$work/helper-tool"
+          cat > helper-tool.asd <<'ASD'
+          (defsystem "helper-tool" :depends-on ((:version "cl-stack-webview" "0.12.0.3"))
+            :pathname "src" :components ((:file "main")) :entry-point "helper-tool:main")
+          ASD
+          cat > src/main.lisp <<'LISP'
+          (defpackage #:helper-tool (:use #:cl) (:export #:main))
+          (in-package #:helper-tool)
+          (defun main () (write-line "helper-tool ran") t)
+          LISP
+          XDG_DATA_HOME="$store" sh "$GITHUB_WORKSPACE/roswell/cl-repo" bundle > bundle.log 2>&1 \
+            || { tail -60 bundle.log; echo "::error::cl-repo bundle failed for the app with a helper program"; exit 1; }
+          grep -q ':HELPERS ("lib/cl-stack-webview-helper")' dist/helper-tool/bundle.sexp \
+            || { cat dist/helper-tool/bundle.sexp; echo "::error::bundle.sexp does not name the helper"; exit 1; }
+          rm -rf "$clean" && cp -R dist/helper-tool "$clean"
+          mv "$store" "$store.hidden"
+          trap 'mv "$store.hidden" "$store"' EXIT
+          helper="$clean/lib/cl-stack-webview-helper"
+          [[ -x "$helper" ]] || { ls -la "$clean/lib"; echo "::error::the helper is missing or not executable"; exit 1; }
+          for f in "$clean"/lib/*; do
+            bad="$(otool -L "$f" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/|@loader_path/)' || true)"
+            [[ -z "$bad" ]] || { otool -L "$f"; echo "::error::$(basename "$f") links outside the OS and the bundle: $bad"; exit 1; }
+            codesign --verify --strict "$f" || { echo "::error::$(basename "$f") has no valid signature"; exit 1; }
+          done
+          mkdir -p "$RUNNER_TEMP/empty-home"
+          cd "$RUNNER_TEMP/empty-home"
+          env -i PATH=/usr/bin:/bin HOME="$PWD" "$clean/helper-tool" | grep -q "helper-tool ran" \
+            || { echo "::error::the bundled app did not run"; exit 1; }
+          env -i PATH=/usr/bin:/bin HOME="$PWD" "$helper" --version \
+            || { echo "::error::the bundled helper did not start"; exit 1; }
+          echo "; the helper program ran from the bundle, store hidden"
+
       - name: Provides links are seen as links (Windows junctions, #222)
         if: runner.os == 'Windows'
         shell: bash
