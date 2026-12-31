@@ -19,7 +19,14 @@
 ;;;; - Linux: a copied library's non-OS dependencies are copied too and opened
 ;;;;   first, by absolute path: the dynamic linker then finds them by soname.
 ;;;;   The runtime's get $ORIGIN/lib through patchelf when it is installed.
-;;;; - Windows: the libraries sit next to the executable, where Windows looks.
+;;;; - Windows: the libraries sit next to the executable, where Windows looks;
+;;;;   the DLLs they import from their own directory come along.
+;;;;
+;;;; Helper programs and data files beside a copied library in its package's
+;;;; native/ (or lib/<os>-<arch>/) go beside the copy. bundle.sexp lists what
+;;;; the bundle holds. On Windows :GUI saves for the GUI subsystem: started
+;;;; without standard handles, SBCL gives the program NUL streams, and the
+;;;; first init hook puts the log file in their place when there is one.
 
 (defpackage :cl-repo-bundle
   (:use :cl)
@@ -50,6 +57,15 @@
       (and (search ":\\windows\\" (string-downcase namestring)) t)
       (some (lambda (prefix) (uiop:string-prefix-p prefix namestring))
             *os-library-prefixes*)))
+
+(defvar *log-file* nil
+  "What the executable writes its output to when Windows starts it without
+   standard handles: (FILE . BUNDLE-NAME), or NIL.")
+
+(defvar *log* nil "The open log file, kept from the garbage collector.")
+
+(defvar *helpers* '()
+  "The helper programs in the bundle: (relative namestring . original file).")
 
 (defun copied-library-p (namestring)
   "T when the library at NAMESTRING goes into the bundle: an absolute path
@@ -96,6 +112,9 @@
         out
         (progn (warn "cl-repo bundle: ~{~a~^ ~} failed: ~a" command (string-trim '(#\Newline) err))
                nil))))
+
+(defun runtime-namestring ()
+  (and sb-ext:*runtime-pathname* (uiop:native-namestring sb-ext:*runtime-pathname*)))
 
 (defun parse-otool-dependencies (text)
   "The install names `otool -L` lists in TEXT (the first line is the file)."
@@ -155,6 +174,29 @@
           (uiop:copy-file true target)
           (push (cons true name) *copied*)
           name))))
+
+(defun library-owner (file)
+  "The package the library FILE (a truename) came with, as (name . root): the
+   innermost directory that holds FILE among those of the registered systems
+   and its Homebrew keg (Cellar/<name>/<version>/). NIL when there is none."
+  (let ((owner nil) (depth 0)
+        (keg (member "Cellar" (pathname-directory file) :test #'equal)))
+    (when (third keg)
+      (let ((directory (append (ldiff (pathname-directory file) keg) (subseq keg 0 3))))
+        (setf depth (length directory)
+              owner (cons (second keg)
+                          (make-pathname :name nil :type nil :version nil
+                                         :directory directory :defaults file)))))
+    (dolist (name (asdf:registered-systems) owner)
+      (let* ((system (asdf:registered-system name))
+             (dir (and system (asdf:system-source-directory system)))
+             (root (and dir (uiop:probe-file* dir :truename t))))
+        (when (and root (uiop:subpathp file root))
+          (let ((length (length (pathname-directory root)))
+                (primary (asdf:primary-system-name name)))
+            (when (or (> length depth)
+                      (and (= length depth) (string< primary (car owner))))
+              (setf owner (cons primary root) depth length))))))))
 
 (defun macos-dependency-source (dep from-dir)
   "The file a dependency install name DEP of a library in FROM-DIR names, or
@@ -229,13 +271,94 @@
                (push (cons name deps) needs)))
     needs))
 
+;;; --- Windows: what a PE file says --------------------------------------------
+
+(defun call-with-pe-header (file function)
+  "Call FUNCTION on a reader of FILE, the offset of its PE optional header, and
+   the lists (address size offset) of its sections. The reader takes a position
+   and a size in bytes. NIL when FILE is no PE file, or is cut short."
+  (with-open-file (in file :element-type '(unsigned-byte 8))
+    (labels ((get-uint (at size)
+               (file-position in at)
+               (loop for shift from 0 below (* 8 size) by 8
+                     sum (ash (read-byte in) shift))))
+      (handler-case
+          (when (= #x5a4d (get-uint 0 2))
+            (let ((pe (get-uint #x3c 4)))
+              (when (= #x4550 (get-uint pe 4))
+                (let* ((optional (+ pe 24))
+                       (table (+ optional (get-uint (+ pe 20) 2))))
+                  (funcall function #'get-uint optional
+                           (loop repeat (get-uint (+ pe 6) 2)
+                                 for section from table by 40
+                                 collect (list (get-uint (+ section 12) 4)
+                                               (get-uint (+ section 16) 4)
+                                               (get-uint (+ section 20) 4))))))))
+        (end-of-file () nil)))))
+
+(defun pe-subsystem (file)
+  "The subsystem in FILE's PE header (2 GUI, 3 console), or NIL."
+  (call-with-pe-header file (lambda (get-uint optional sections)
+                              (declare (ignore sections))
+                              (funcall get-uint (+ optional 68) 2))))
+
+(defun pe-imports (file)
+  "The names of the DLLs the PE file FILE imports (not the delay-loaded ones)."
+  (call-with-pe-header
+   file
+   (lambda (get-uint optional sections)
+     (flet ((offset (address)
+              (loop for (start size offset) in sections
+                    when (< -1 (- address start) size)
+                      return (+ offset (- address start))))
+            (text (at)
+              (coerce (loop for i from at
+                            for code = (funcall get-uint i 1)
+                            until (zerop code) collect (code-char code))
+                      'string)))
+       ;; The import directory is the second data directory; PE32+ (#x20b)
+       ;; has its data directories 16 bytes further on than PE32.
+       (let* ((directories (+ optional (if (= #x20b (funcall get-uint optional 2)) 112 96)))
+              (table (offset (funcall get-uint (+ directories 8) 4))))
+         (when table
+           (loop for descriptor from table by 20
+                 for name = (offset (funcall get-uint (+ descriptor 12) 4))
+                 while name collect (text name))))))))
+
+(defun windows-dll-p (name)
+  "T when Windows itself has the DLL NAME: an API set, or a file in System32."
+  (let ((root (uiop:getenv-absolute-directory "SystemRoot")))
+    (or (some (lambda (prefix) (uiop:string-prefix-p prefix (string-downcase name)))
+              '("api-ms-" "ext-ms-"))
+        (and root
+             (uiop:file-exists-p (uiop:subpathname root (concatenate 'string "System32/" name)))
+             t))))
+
+(defun bundle-windows-dependencies (lib-dir)
+  "Copy into LIB-DIR the DLLs that the copied libraries, the helper programs and
+   the runtime import and that lie in the importing file's own directory, and
+   what those import. Returns the names found neither there nor in Windows."
+  (let ((missing '())
+        (queue (append (mapcar #'car *copied*)
+                       (mapcar (lambda (helper) (uiop:native-namestring (cdr helper))) *helpers*)
+                       (list (runtime-namestring)))))
+    (loop while queue
+          do (let ((file (uiop:parse-native-namestring (pop queue))))
+               (dolist (name (and (uiop:file-exists-p file) (pe-imports file)))
+                 (unless (find name *copied* :key #'cdr :test #'string-equal)
+                   (let ((source (find name (uiop:directory-files (uiop:pathname-directory-pathname file))
+                                       :key #'file-namestring :test #'string-equal)))
+                     (cond (source
+                            (copy-into source lib-dir)
+                            (push (uiop:native-namestring (truename source)) queue))
+                           ((not (windows-dll-p name))
+                            (pushnew name missing :test #'string-equal))))))))
+    (nreverse missing)))
+
 ;;; --- The runtime (#353) ----------------------------------------------------------
 
 (defvar *patched-runtime* nil
   "The runtime copy the save prepends, when the runtime's links were changed.")
-
-(defun runtime-namestring ()
-  (and sb-ext:*runtime-pathname* (uiop:native-namestring sb-ext:*runtime-pathname*)))
 
 (defun bundle-runtime-dependencies (lib-dir output)
   "Copy the libraries the SBCL runtime links from outside the OS into LIB-DIR
@@ -316,59 +439,165 @@
                                (list name t name)))))))
   (reverse (mapcar #'cdr *copied*)))
 
-(defun licence-files (root)
+;;; --- Files beside the libraries (#350) --------------------------------------
+
+(defparameter *build-file-types*
+  '("c" "cc" "cpp" "cxx" "h" "hh" "hpp" "hxx" "m" "mm" "rs" "def" "cmake" "pc"
+    "a" "la" "lib" "exp" "o" "obj" "pdb" "ilk")
+  "Types of files in a native directory that only a build needs.")
+
+(defun licence-name-p (name)
+  "T when NAME is a licence or notice file's: LICENSE*, LICENCE*, COPYING*,
+   COPYRIGHT*, NOTICE*, THIRD-PARTY*."
+  (let ((name (substitute #\- #\_ (string-upcase name))))
+    (some (lambda (prefix) (uiop:string-prefix-p prefix name))
+          '("LICENSE" "LICENCE" "COPYING" "COPYRIGHT" "NOTICE" "THIRD-PARTY"))))
+
+(defun program-file-p (file)
+  "How FILE starts: :BINARY for a PE, ELF or Mach-O file, :SCRIPT for #!, NIL
+   for anything else."
+  (with-open-file (in file :element-type '(unsigned-byte 8))
+    (let* ((head (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0))
+           (end (read-sequence head in)))
+      (loop for (kind . magic) in '((:binary #x4d #x5a) (:binary #x7f #x45 #x4c #x46)
+                                    (:binary #xcf #xfa #xed #xfe) (:binary #xca #xfe #xba #xbe)
+                                    (:script #x23 #x21))
+            when (and (<= (length magic) end) (every #'= magic head))
+              return kind))))
+
+(defun native-directory-p (directory)
+  "T when DIRECTORY is where a package keeps its natives: native/ (an installed
+   overlay) or lib/<os>-<arch>/ (built in the checkout), in a loaded system."
+  (destructuring-bind (&optional last parent &rest more) (reverse (pathname-directory directory))
+    (declare (ignore more))
+    (and (or (equal last "native")
+             (and (equal parent "lib") (stringp last) (find #\- last)))
+         (library-owner directory)
+         t)))
+
+(defun files-beside (directory)
+  "The files of the native directory DIRECTORY and its subdirectories, as (kind
+   relative-namestring file) in name order. Kind is :library, :licence, :helper
+   or :data; what only a build needs and hidden files are left out."
+  (let ((files '()))
+    (flet ((hidden-p (name) (uiop:string-prefix-p "." name))
+           (kind (file)
+             (let ((name (string-downcase (file-namestring file)))
+                   (type (string-downcase (or (pathname-type file) ""))))
+               (cond ((or (member type '("dll" "so" "dylib") :test #'string=)
+                          (search ".so." name))
+                      :library)
+                     ((licence-name-p name) :licence)
+                     ((member type *build-file-types* :test #'string=) nil)
+                     ((program-file-p file) :helper)
+                     (t :data)))))
+      (uiop:collect-sub*directories
+       directory (constantly t)
+       (lambda (sub)
+         (let ((name (first (last (pathname-directory sub)))))
+           (not (or (hidden-p name) (uiop:string-suffix-p name ".dSYM")))))
+       (lambda (sub)
+         (dolist (file (uiop:directory-files sub))
+           (let ((kind (and (not (hidden-p (file-namestring file))) (kind file))))
+             (when kind
+               (push (list kind (uiop:unix-namestring (uiop:enough-pathname file directory)) file)
+                     files)))))))
+    (sort files #'string< :key #'second)))
+
+(defun bundle-companions (lib-dir)
+  "Copy the helper programs and data files beside the copied libraries, in their
+   packages' native directories, into LIB-DIR under the same relative names.
+   Returns the names of the helpers, of the data files, and of the libraries
+   there that are not in the bundle."
+  (let ((seen '()) (left-out '()))
+    (dolist (directory (remove-duplicates
+                        (loop for (true) in (reverse *copied*)
+                              collect (uiop:pathname-directory-pathname
+                                       (uiop:parse-native-namestring true)))
+                        :test #'equal :from-end t))
+      (when (native-directory-p directory)
+        (loop for (kind name file) in (files-beside directory)
+              for target = (uiop:subpathname lib-dir name)
+              do (case kind
+                   (:library
+                    (unless (assoc (uiop:native-namestring (truename file)) *copied* :test #'string=)
+                      (push name left-out)))
+                   ((:helper :data)
+                    (if (find name seen :key #'second :test #'string-equal)
+                        (warn "cl-repo bundle: two packages have a file ~a beside their libraries; ~a is left out"
+                              name (uiop:native-namestring file))
+                        (progn
+                          (push (list kind name file) seen)
+                          (ensure-directories-exist target)
+                          (uiop:copy-file file target)
+                          (when (and (eq kind :helper) (not (uiop:os-windows-p)) (tool "chmod"))
+                            (run (tool "chmod") "755" (uiop:native-namestring target))))))))))
+    (setf seen (nreverse seen)
+          *helpers* (loop for (kind name file) in seen
+                          when (eq kind :helper) collect (cons name file)))
+    (values (mapcar #'car *helpers*)
+            (loop for (kind name) in seen when (eq kind :data) collect name)
+            (nreverse left-out))))
+
+(defun link-helpers (lib-dir)
+  "Make the helper programs in LIB-DIR find their non-OS libraries there, copying
+   the ones that are not there yet. Windows looks beside the program itself."
+  (loop for (name . source) in *helpers*
+        for file = (uiop:subpathname lib-dir name)
+        ;; A program in a subdirectory keeps its links.
+        unless (or (uiop:os-windows-p) (find #\/ name)
+                   (eq :script (program-file-p file)))
+          do (if (uiop:os-macosx-p)
+                 (link-macos file (uiop:pathname-directory-pathname (truename source))
+                             lib-dir "@loader_path/")
+                 ;; `ldd` lists the dependencies of the dependencies too.
+                 (let ((outside (remove-if (lambda (path)
+                                             (uiop:subpathp (truename path) (truename lib-dir)))
+                                           (linux-dependencies file) :key #'cdr))
+                       (patchelf (tool "patchelf")))
+                   (loop for (soname . path) in outside do (copy-into path lib-dir soname))
+                   (when (and outside
+                              (not (and patchelf
+                                        ;; RPATH, which the dependencies inherit
+                                        (run patchelf "--force-rpath" "--set-rpath" "$ORIGIN"
+                                             (uiop:native-namestring file)))))
+                     (warn "cl-repo bundle: the helper ~a links ~{~a~^, ~} from outside the OS; copied to lib/, but without patchelf it still looks for them where the build machine has them"
+                           name (mapcar #'cdr outside)))))))
+
+(defun licence-files (root &optional native-directory)
   "The licence and notice files of the package at ROOT, as (relative namestring
-   . file): LICENSE*, LICENCE*, COPYING*, COPYRIGHT*, NOTICE* and THIRD-PARTY*
-   at the root, and everything under LICENSES/."
-  (flet ((named-p (name prefixes)
-           (let ((name (substitute #\- #\_ (string-upcase name))))
-             (some (lambda (p) (uiop:string-prefix-p p name)) prefixes)))
-         (entry (file)
+   . file): the ones LICENCE-NAME-P takes at the root and in NATIVE-DIRECTORY,
+   and everything under LICENSES/."
+  (flet ((entry (file)
            (cons (uiop:unix-namestring (uiop:enough-pathname file root)) file)))
     (let ((files (loop for file in (uiop:directory-files root)
-                       when (named-p (file-namestring file)
-                                     '("LICENSE" "LICENCE" "COPYING" "COPYRIGHT" "NOTICE" "THIRD-PARTY"))
+                       when (licence-name-p (file-namestring file))
                          collect (entry file))))
       (dolist (dir (uiop:subdirectories root))
-        (when (named-p (first (last (pathname-directory dir))) '("LICENSES" "LICENCES"))
+        (when (let ((name (string-upcase (first (last (pathname-directory dir))))))
+                (or (uiop:string-prefix-p "LICENSES" name) (uiop:string-prefix-p "LICENCES" name)))
           (uiop:collect-sub*directories
            dir (constantly t) (constantly t)
            (lambda (sub)
              (dolist (file (uiop:directory-files sub))
                (push (entry file) files))))))
+      (when native-directory
+        (loop for (kind nil file) in (files-beside native-directory)
+              when (eq kind :licence) do (push (entry file) files)))
       (sort files #'string< :key #'car))))
-
-(defun library-owner (file)
-  "The package the library FILE (a truename) came with, as (name . root): the
-   innermost directory that holds FILE among those of the registered systems
-   and its Homebrew keg (Cellar/<name>/<version>/). NIL when there is none."
-  (let ((owner nil) (depth 0)
-        (keg (member "Cellar" (pathname-directory file) :test #'equal)))
-    (when (third keg)
-      (let ((directory (append (ldiff (pathname-directory file) keg) (subseq keg 0 3))))
-        (setf depth (length directory)
-              owner (cons (second keg)
-                          (make-pathname :name nil :type nil :version nil
-                                         :directory directory :defaults file)))))
-    (dolist (name (asdf:registered-systems) owner)
-      (let* ((system (asdf:registered-system name))
-             (dir (and system (asdf:system-source-directory system)))
-             (root (and dir (uiop:probe-file* dir :truename t))))
-        (when (and root (uiop:subpathp file root))
-          (let ((length (length (pathname-directory root)))
-                (primary (asdf:primary-system-name name)))
-            (when (or (> length depth)
-                      (and (= length depth) (string< primary (car owner))))
-              (setf owner (cons primary root) depth length))))))))
 
 (defun bundle-licences (directory)
   "Copy the licence and notice files that travel with the copied libraries into
    DIRECTORY, one subdirectory per package (#580). Returns the package names,
-   and the bundled names of the libraries that came with no such file."
-  (let ((owners '()) (without '()))
+   the bundled names of the libraries that came with no such file, and the
+   copied files, relative to DIRECTORY."
+  (let ((owners '()) (without '()) (copied '()))
     (loop for (true . name) in (reverse *copied*)
-          for owner = (library-owner (uiop:parse-native-namestring true))
-          for files = (and owner (licence-files (cdr owner)))
+          for library = (uiop:parse-native-namestring true)
+          for owner = (library-owner library)
+          for native = (uiop:pathname-directory-pathname library)
+          for files = (and owner (licence-files (cdr owner)
+                                                (and (native-directory-p native) native)))
           do (cond ((null files) (push name without))
                    ((not (member (car owner) owners :test #'string=))
                     (push (car owner) owners)
@@ -377,8 +606,19 @@
                                         (uiop:parse-unix-namestring relative)
                                         (uiop:subpathname directory (car owner) :type :directory))
                           do (ensure-directories-exist target)
-                             (uiop:copy-file file target)))))
-    (values (nreverse owners) (nreverse without))))
+                             (uiop:copy-file file target)
+                             (push (format nil "~a/~a" (car owner) relative) copied)))))
+    (values (nreverse owners) (nreverse without) (nreverse copied))))
+
+(defun write-manifest (directory manifest)
+  "Write the plist MANIFEST to bundle.sexp in DIRECTORY, a key and its value per
+   line, for READ with the standard syntax."
+  (with-open-file (out (merge-pathnames "bundle.sexp" directory)
+                       :direction :output :if-exists :supersede :external-format :utf-8)
+    (with-standard-io-syntax
+        ;; Readably, SBCL prints a base string as #A(... BASE-CHAR . "...").
+        (let ((*print-readably* nil))
+          (format out "(~{~s ~s~^~% ~})~%" manifest)))))
 
 (defun executable-directory ()
   (uiop:pathname-directory-pathname
@@ -412,6 +652,47 @@
                     (when (and spec (slot-boundp lib spec))
                       (setf (slot-value lib spec)
                             (substitute-strings map (slot-value lib spec)))))))))))
+
+(defun log-pathname (file name)
+  "Where the log FILE of the bundle NAME goes: an absolute FILE as it is, any
+   other in the user's application data, %LOCALAPPDATA%\\NAME\\."
+  (let ((path (uiop:parse-native-namestring file)))
+    (if (uiop:absolute-pathname-p path)
+        path
+        (merge-pathnames path (uiop:subpathname (uiop:xdg-data-home) name :type :directory)))))
+
+#+win32
+(defun standard-handle-p (number)
+  "T when the process has the standard handle NUMBER (-11 output, -12 error)."
+  (let ((handle (sb-alien:alien-funcall
+                 (sb-alien:extern-alien "GetStdHandle" (function sb-alien:long-long sb-alien:unsigned-int))
+                 (ldb (byte 32 0) number))))
+    ;; FILE_TYPE_UNKNOWN, 0: none, or one that is closed.
+    (plusp (sb-alien:alien-funcall
+            (sb-alien:extern-alien "GetFileType" (function sb-alien:unsigned-int sb-alien:long-long))
+            handle))))
+
+#+win32
+(defun open-log ()
+  "The executable's first init hook on Windows: standard output and error go to
+   the log file where the process has no handle for them (a GUI program started
+   from the desktop). SBCL has given it NUL streams by now; they stay when the
+   log cannot be opened."
+  (let ((output (standard-handle-p -11)) (error (standard-handle-p -12)))
+    (unless (or (null *log-file*) (and output error))
+      (ignore-errors
+        (let ((path (log-pathname (car *log-file*) (cdr *log-file*))))
+          (ensure-directories-exist path)
+          (setf *log* (open path :direction :output :if-exists :append :if-does-not-exist :create
+                                 :external-format :utf-8))
+          (let ((stream (sb-sys:make-fd-stream (sb-sys:fd-stream-fd *log*)
+                                               :output t :buffering :line :external-format :utf-8
+                                               :name "log file")))
+            (unless output
+              (setf sb-sys:*stdout* stream
+                    sb-sys:*tty* (make-two-way-stream sb-sys:*stdin* stream)))
+            (unless error
+              (setf sb-sys:*stderr* stream))))))))
 
 (defun reopen-libraries ()
   "The executable's first init hook: open the libraries again, the bundled ones
@@ -447,38 +728,78 @@
     (handler-bind ((serious-condition #'fatal-exit-1))
       (funcall function))))
 
-(defun save (&key entry-point output compression)
+(defun save (&key entry-point output compression gui log-file name system os arch)
   "Copy the native libraries next to OUTPUT and save an executable there whose
-   start calls ENTRY-POINT (a function designator string, \"pkg:fn\"). Returns
-   only by error: UIOP:DUMP-IMAGE ends the image."
+   start calls ENTRY-POINT (a function designator string, \"pkg:fn\"). GUI: for
+   Windows' GUI subsystem; LOG-FILE: see OPEN-LOG. NAME, SYSTEM, OS and ARCH go
+   into bundle.sexp. Returns only by error: UIOP:DUMP-IMAGE ends the image."
   (let* ((output (uiop:ensure-absolute-pathname output))
-         (lib-dir (merge-pathnames (library-directory-name)
-                                   (uiop:pathname-directory-pathname output)))
-         (function (uiop:ensure-function entry-point)))
-    (setf *copied* '() *linked* '() *patched-runtime* nil)
-    (let ((copied (bundle-libraries lib-dir))
-          (runtime (bundle-runtime-dependencies lib-dir output)))
-      (format t "~&; cl-repo: ~D native librar~:@P bundled~{~%;   ~a~}~%"
-              (length copied) copied)
-      (when runtime
-        (format t "~&; cl-repo: the SBCL runtime links~{ ~a~}: copied, linked from lib/~%" runtime)))
-    (multiple-value-bind (owners without)
-        (bundle-licences (merge-pathnames "licenses/" (uiop:pathname-directory-pathname output)))
+         (directory (uiop:pathname-directory-pathname output))
+         (lib-dir (merge-pathnames (library-directory-name) directory))
+         (function (uiop:ensure-function entry-point))
+         (manifest '()))
+    (setf *copied* '() *linked* '() *helpers* '() *patched-runtime* nil)
+    (bundle-libraries lib-dir)
+    (multiple-value-bind (helpers data left-out) (bundle-companions lib-dir)
+      (link-helpers lib-dir)
+      (when (uiop:os-windows-p)
+        (let ((missing (bundle-windows-dependencies lib-dir)))
+          (when missing
+            (warn "cl-repo bundle: the bundled libraries import ~{~a~^, ~}, found neither beside them nor in Windows; the target machine must have them"
+                  missing))))
+      (let ((copied (reverse (mapcar #'cdr *copied*)))
+            (runtime (bundle-runtime-dependencies lib-dir output)))
+        (format t "~&; cl-repo: ~D native librar~:@P bundled~{~%;   ~a~}~%"
+                (length copied) copied)
+        (when runtime
+          (format t "~&; cl-repo: the SBCL runtime links~{ ~a~}: copied, linked from lib/~%" runtime))
+        (format t "~@[~&; cl-repo: helper programs beside them:~{ ~a~}~%~]" helpers)
+        (format t "~@[~&; cl-repo: data files beside them:~{ ~a~}~%~]" data)
+        (format t "~@[~&; cl-repo: libraries beside them that the program did not open, left out:~{ ~a~}~%~]"
+                (remove-if (lambda (name) (find name *copied* :key #'cdr :test #'string-equal))
+                           left-out)))
+      (flet ((in-bundle (names)
+               (loop for name in names
+                     collect (concatenate 'string (library-directory-name) name))))
+        (setf manifest (list :libraries (in-bundle (reverse (mapcar #'cdr *copied*)))
+                             :helpers (in-bundle helpers)
+                             :data (in-bundle data)))))
+    (multiple-value-bind (owners without files)
+        (bundle-licences (merge-pathnames "licenses/" directory))
       (when owners
         (format t "~&; cl-repo: licence and notice files of~{ ~a~^,~} in licenses/~%" owners))
       (when without
         (warn "cl-repo bundle: no licence or notice file found for ~{~a~^, ~}; check what its licence asks for before you ship the bundle"
-              without)))
+              without))
+      (setf manifest (append manifest
+                             (list :licenses (loop for file in files
+                                                   collect (concatenate 'string "licenses/" file))))))
     (when (and compression (not (member :sb-core-compression *features*)))
       (warn "cl-repo: this SBCL has no core compression (:sb-core-compression); the executable is not compressed")
       (setf compression nil))
+    (write-manifest directory
+                    (list* :bundle-format 1
+                           :name name
+                           :system system
+                           :version (and system (asdf:component-version (asdf:find-system system)))
+                           :executable (file-namestring output)
+                           :application-type (if gui :gui :console)
+                           :os os
+                           :arch arch
+                           :lisp (list :type (lisp-implementation-type)
+                                       :version (lisp-implementation-version))
+                           manifest))
+    (setf *log-file* (and log-file (cons log-file name)))
     (setf sb-ext:*init-hooks*
-          (cons 'reopen-libraries (remove 'reopen-libraries sb-ext:*init-hooks*)))
+          (append #+win32 '(open-log) '(reopen-libraries)
+                  (remove 'open-log (remove 'reopen-libraries sb-ext:*init-hooks*))))
     (setf uiop:*image-entry-point* (entry-function function)
           ;; Exit when the entry point returns: 0 for a true result, 1 for
           ;; NIL; an unhandled error prints a backtrace and exits 1.
           uiop:*lisp-interaction* nil)
     (finish-output)
-    (uiop:dump-image (uiop:native-namestring output)
-                     :executable t
-                     :compression (and compression t))))
+    (apply #'uiop:dump-image (uiop:native-namestring output)
+           :executable t
+           :compression (and compression t)
+           ;; UIOP has the argument on Windows only.
+           (and gui (uiop:os-windows-p) '(:application-type :gui)))))
