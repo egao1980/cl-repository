@@ -545,6 +545,16 @@ jobs:
           sh "$GITHUB_WORKSPACE/roswell/cl-repo" bundle > bundle.log 2>&1 \
             || { tail -60 bundle.log; echo "::error::cl-repo bundle failed"; exit 1; }
           grep -E "native librar|Bundled" bundle.log
+          # The last line names the directory, bundle.sexp what is in it (#350).
+          last="$(tail -n 1 bundle.log | tr -d '\r')"
+          [[ "$last" -ef dist/snappy-tool ]] || { echo "::error::the last line is not the bundle's directory: $last"; exit 1; }
+          tr -d '\r' < dist/snappy-tool/bundle.sexp | tee manifest.log
+          grep -q ':APPLICATION-TYPE :CONSOLE' manifest.log || { echo "::error::no application type in bundle.sexp"; exit 1; }
+          files="$(sed -n 's/^ *:LIBRARIES (\(.*\)).*/\1/p' manifest.log | tr -d '"')"
+          [[ -n "$files" ]] || { echo "::error::bundle.sexp names no library"; exit 1; }
+          for f in $files; do
+            [[ -f "dist/snappy-tool/$f" ]] || { echo "::error::bundle.sexp names $f, which is not there"; exit 1; }
+          done
           clean="$RUNNER_TEMP/clean-321"
           rm -rf "$clean" && cp -R dist/snappy-tool "$clean"
           ls -la "$clean" "$clean/lib" 2>/dev/null || true

@@ -2,6 +2,7 @@
   (:use :cl)
   (:import-from :cl-oci/runtime #:msg)
   (:import-from :cl-oci-client/pin #:with-loaded-systems-pinned)
+  (:import-from :cl-repository-client/platform-resolver #:detect-local-os #:detect-local-arch)
   (:import-from :cl-repository-client/project
                 #:cmd-sync #:*use-lockfile* #:test-setup #:cl-repo-plist #:test-image-command
                 #:fresh-image-setup-forms #:with-portable-print-syntax)
@@ -22,12 +23,15 @@
 ;;; :entry-point (roswell/bundle.lisp does the image side). The bundle is
 ;;; dist/<name>/: the executable, and lib/ with the libraries (on Windows they
 ;;; sit next to the executable): the ones the image opened, what they link
-;;; from outside the OS, and what the SBCL runtime links from outside the OS
-;;; (Homebrew zstd). Without any, the executable alone is the program.
+;;; from outside the OS, what the SBCL runtime links from outside the OS
+;;; (Homebrew zstd), and the helper programs and data files beside them in
+;;; their packages. licenses/<package>/ has their licences, bundle.sexp lists
+;;; it all. That layout is a promise to the tools that package a bundle (#350).
 ;;;
 ;;; The .asd: ASDF's own :entry-point "pkg:fn" (and :build-pathname, whose
 ;;; file name names the executable). Extras in
-;;; :properties (:cl-repo (:bundle (:name "x" :compression t :entry-point "pkg:fn"))).
+;;; :properties (:cl-repo (:bundle (:name "x" :compression t :entry-point "pkg:fn"
+;;;                                 :gui t :log-file "x.log"))).
 
 (define-condition bundle-error (error)
   ((message :initarg :message :initform nil :reader bundle-error-message))
@@ -60,8 +64,8 @@
 
 (defun bundle-settings (system-name)
   "The bundle of SYSTEM-NAME, a plist: :entry-point (\"pkg:fn\" or NIL),
-   :name (the executable's name), :compression. :cl-repo :bundle wins over
-   ASDF's :entry-point and :build-pathname."
+   :name (the executable's name), :compression, :gui, :log-file. :cl-repo
+   :bundle wins over ASDF's :entry-point and :build-pathname."
   (let* ((system (asdf:find-system system-name))
          (props (getf (cl-repo-plist system-name) :bundle))
          (build (asdf::component-build-pathname system)))
@@ -70,31 +74,41 @@
           :name (or (getf props :name)
                     (and build (pathname-name build))
                     (substitute #\- #\/ (asdf:component-name system)))
-          :compression (getf props :compression))))
+          :compression (getf props :compression)
+          :gui (getf props :gui)
+          :log-file (getf props :log-file))))
 
 (defun bundle-executable-name (name &optional (windows (uiop:os-windows-p)))
   (if windows (concatenate 'string name ".exe") name))
 
-(defun bundle-image-forms (name settings output compression checkout)
+(defun bundle-image-forms (name settings output checkout)
   "The fresh image's --eval forms: cl-repo's setup, load NAME, then SAVE."
   (with-portable-print-syntax
     (append (fresh-image-setup-forms (list checkout))
             (list (format nil "(asdf:load-system ~S)" name)
                   (format nil "(load ~S :verbose nil :print nil)"
                           (uiop:native-namestring (bundle-source)))
-                  (format nil "(funcall (find-symbol \"SAVE\" \"CL-REPO-BUNDLE\") ~
-                                 :entry-point ~S :output ~S :compression ~S)"
-                          (getf settings :entry-point)
-                          (uiop:native-namestring output)
-                          (and compression t))))))
+                  (format nil "(funcall (find-symbol \"SAVE\" \"CL-REPO-BUNDLE\")~{ ~S~})"
+                          (list :entry-point (getf settings :entry-point)
+                                :output (uiop:native-namestring output)
+                                :compression (and (getf settings :compression) t)
+                                :gui (and (getf settings :gui) t)
+                                :log-file (getf settings :log-file)
+                                :name (getf settings :name)
+                                :system name
+                                :os (detect-local-os)
+                                :arch (detect-local-arch)))))))
 
-(defun cmd-bundle (&key (directory (uiop:getcwd)) system output compression
+(defun cmd-bundle (&key (directory (uiop:getcwd)) system output compression gui log-file
                      (sync t) locked (lock t) (own-overlay t) (stream *standard-output*))
   "`cl-repo bundle`: sync (from cl-repo.lock when current), then save SYSTEM
    (default: the project's) as an executable in OUTPUT (default
-   DIRECTORY/dist/<name>/) with its native libraries. COMPRESSION (or
-   :compression in :cl-repo :bundle) compresses the core when the SBCL can.
-   Returns the executable's pathname."
+   DIRECTORY/dist/<name>/) with its native libraries and bundle.sexp, the list
+   of what is there. COMPRESSION compresses the core when the SBCL can. GUI:
+   on Windows an executable with no console window; LOG-FILE takes its output
+   when it is started without standard handles. The .asd's :cl-repo :bundle has
+   the same three. The last line on STREAM is the bundle's directory. Returns
+   the executable's pathname."
   (let ((command #+sbcl (test-image-command) #-sbcl nil)
         (checkout (uiop:ensure-directory-pathname directory))
         (*use-lockfile* (and *use-lockfile* lock)))
@@ -106,34 +120,38 @@
         (cmd-sync :directory directory :system system :locked locked :lock lock
                   :own-overlay own-overlay)))
     (let* ((name (test-setup directory system :synced sync))
-           (settings (bundle-settings name)))
+           (settings (loop for (key value) on (bundle-settings name) by #'cddr
+                           append (list key (or (getf (list :compression compression :gui gui
+                                                            :log-file log-file)
+                                                      key)
+                                                value)))))
       (unless (getf settings :entry-point)
         (error 'bundle-no-entry-point :system name))
       (let* ((out-dir (uiop:ensure-directory-pathname
                        (or output
                            (merge-pathnames (format nil "dist/~a/" (getf settings :name))
                                             checkout))))
-             (exe (merge-pathnames (bundle-executable-name (getf settings :name)) out-dir)))
+             (exe (merge-pathnames (bundle-executable-name (getf settings :name)) out-dir))
+             (manifest (merge-pathnames "bundle.sexp" out-dir)))
         (ensure-directories-exist out-dir)
-        (when (probe-file exe)
-          (delete-file exe))
+        (uiop:delete-file-if-exists exe)
+        (uiop:delete-file-if-exists manifest)
         (msg "~&; cl-repo: bundling ~a (~a) in a fresh image~%" name (getf settings :entry-point))
         (let ((code (nth-value 2 (uiop:run-program
                                   (append command
                                           (loop for form in (bundle-image-forms
-                                                             name settings exe
-                                                             (or compression (getf settings :compression))
-                                                             checkout)
+                                                             name settings exe checkout)
                                                 append (list "--eval" form)))
                                   :ignore-error-status t
                                   :output :interactive
                                   :error-output :interactive
                                   :input nil))))
           ;; The runtime copy the image patched and saved from (#353).
-          (let ((runtime (merge-pathnames (format nil ".~a-runtime" (getf settings :name)) out-dir)))
-            (when (probe-file runtime)
-              (delete-file runtime)))
+          (uiop:delete-file-if-exists
+           (merge-pathnames (format nil ".~a-runtime" (getf settings :name)) out-dir))
           (unless (and (zerop code) (probe-file exe))
+            (uiop:delete-file-if-exists manifest)
             (error 'bundle-build-failed :system name :exit-code code)))
-        (format stream "~&Bundled ~a: ~a~%" name (uiop:native-namestring exe))
+        (format stream "~&Bundled ~a: ~a~%~a~%" name (uiop:native-namestring exe)
+                (uiop:native-namestring out-dir))
         exe))))

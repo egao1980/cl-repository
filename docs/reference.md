@@ -367,6 +367,7 @@ Coverage needs SBCL 2.6.0 or newer (`sb-cover:lcov-report`) and the fresh test i
 ```sh
 cl-repo bundle                    # dist/<name>/<name>
 cl-repo bundle my-app --output out/ --compression
+cl-repo bundle --gui --log-file my-app.log   # Windows: a program without a console window
 ```
 
 `bundle` syncs (from `cl-repo.lock` when it is current), loads the system in a fresh SBCL image and saves it as an executable that calls the system's entry point. The `.asd` names it with ASDF's own slots:
@@ -390,7 +391,45 @@ What the copied libraries link from outside the OS goes into `lib/` too. On macO
 
 `--compression` (or `:compression t`) compresses the core when the SBCL was built with `:sb-core-compression`; otherwise a warning, and the executable is not compressed. Bundling needs SBCL (condition `bundle-unsupported` elsewhere). No `:entry-point` signals `bundle-no-entry-point`, a failed build `bundle-build-failed` (all `bundle-error`).
 
-Not covered yet: app bundles (`.app`, Windows GUI, AppImage, installers), CCL and ECL, the DLLs a bundled Windows DLL needs beyond the ones the image opened, native data files beside the libraries.
+On Windows the import tables of the copied DLLs are followed: a DLL they need that lies beside them is copied as well, one that is neither there nor part of Windows is named in a warning. DLLs the library loads later (`LoadLibrary`, delay-loaded imports) are not seen.
+
+**Helper programs and data files.** What lies beside a copied library in its package's `native/` or `lib/<os>-<arch>/` directory is copied to the same directory as the library: programs (executables and scripts, which stay executable; on Linux and macOS their links are rewritten like a library's) and data files. Sources, headers, static and import libraries and debug files are left out and named in a line of the output; licence files go to `licenses/`. At run time that directory is `(first cffi:*foreign-library-directories*)`.
+
+**Windows programs without a console.** `--gui` (or `:gui t`) builds the executable for the Windows GUI subsystem: starting it opens no console window. On other systems the option is only recorded in `bundle.sexp`. Such a program has no standard output unless it is started with one; writing to the standard streams is safe and goes nowhere. `--log-file FILE` (or `:log-file "FILE"`) appends what it writes to standard output and error, warnings and the backtrace of an unhandled error included, to that file when Windows gives it no output. A relative name is in `%LOCALAPPDATA%\<name>\`. A redirected stream (`my-app.exe > out.txt`) stays redirected. A file that cannot be opened is ignored.
+
+```lisp
+:properties (:cl-repo (:bundle (:gui t :log-file "hello.log")))
+```
+
+### What is in the directory
+
+The last line `bundle` prints on standard output is the bundle's directory, for scripts. Tools that make installers or app packages from it can rely on this layout:
+
+| Path | |
+|---|---|
+| `<name>` or `<name>.exe` | the program |
+| `lib/` (Linux, macOS), beside the program (Windows) | libraries, helper programs, data files |
+| `licenses/<package>/` | licence and notice files |
+| `bundle.sexp` | the manifest |
+
+The manifest is one property list. Files are strings relative to the directory, with `/`:
+
+```lisp
+(:BUNDLE-FORMAT 1
+ :NAME "hello" :SYSTEM "hello" :VERSION "1.0.0"
+ :EXECUTABLE "hello.exe"
+ :APPLICATION-TYPE :GUI            ; or :CONSOLE
+ :OS "windows" :ARCH "amd64"
+ :LISP (:TYPE "SBCL" :VERSION "2.6.11")
+ :LIBRARIES ("cl-stack-webview.dll")
+ :HELPERS ("cl-stack-webview-helper.exe")
+ :DATA NIL
+ :LICENSES ("licenses/cl-stack-webview/LICENSE"))
+```
+
+New keys may be added. If the meaning of one changes, `:bundle-format` goes up.
+
+Not covered: icons, `.app` bundles, AppImage, archives and installers (other tools make them from this directory), CCL and ECL.
 
 ## Run a Lisp
 

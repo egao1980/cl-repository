@@ -367,6 +367,7 @@ cl-repo test --coverage-min 80 --coverage-html coverage/html --coverage-lcov cov
 ```sh
 cl-repo bundle                    # dist/<name>/<name>
 cl-repo bundle my-app --output out/ --compression
+cl-repo bundle --gui --log-file my-app.log   # Windows: コンソールウィンドウのないプログラム
 ```
 
 `bundle` は sync し（`cl-repo.lock` が最新ならそこから）、新しい SBCL イメージでシステムをロードし、システムのエントリポイントを呼ぶ実行ファイルとして保存します。`.asd` では ASDF 自身のスロットで指定します:
@@ -390,7 +391,45 @@ cl-repo bundle my-app --output out/ --compression
 
 `--compression`（または `:compression t`）は SBCL が `:sb-core-compression` 付きでビルドされていればコアを圧縮します。そうでなければ警告を出し、圧縮しません。SBCL が必要です（ほかではコンディション `bundle-unsupported`）。`:entry-point` がなければ `bundle-no-entry-point`、ビルドの失敗は `bundle-build-failed`（いずれも `bundle-error`）。
 
-未対応: アプリケーションパッケージ（`.app`、Windows GUI、AppImage、インストーラ）、CCL と ECL、Windows でバンドルの DLL がイメージの開いたもの以外に必要とする DLL、ライブラリの隣に置くネイティブのデータファイル。
+Windows ではコピーした DLL のインポートテーブルをたどります。必要な DLL が隣にあればそれもコピーし、隣にも Windows にもないものは警告に名前が出ます。ライブラリが後から読み込む DLL（`LoadLibrary`、遅延読み込みのインポート）は対象外です。
+
+**ヘルパープログラムとデータファイル。** パッケージの `native/` または `lib/<os>-<arch>/` で、コピーしたライブラリの隣にあるものは、ライブラリと同じディレクトリにコピーされます: プログラム（実行ファイルとスクリプト。実行権限は保たれ、Linux と macOS ではライブラリと同じくリンクを書き換えます）とデータファイルです。ソース、ヘッダ、静的ライブラリ、インポートライブラリ、デバッグ用ファイルはコピーせず、出力の一行に名前を出します。ライセンスファイルは `licenses/` に入ります。実行時、このディレクトリは `(first cffi:*foreign-library-directories*)` です。
+
+**コンソールのない Windows プログラム。** `--gui`（または `:gui t`）は実行ファイルを Windows の GUI サブシステム用に作ります。起動してもコンソールウィンドウは開きません。ほかのシステムでは `bundle.sexp` に記録するだけです。このプログラムには、起動側が渡さないかぎり標準出力がありません。標準ストリームへの書き込みは安全で、どこにも出ません。`--log-file FILE`（または `:log-file "FILE"`）を指定すると、Windows から出力を渡されなかったとき、標準出力と標準エラーに書いたもの（警告と、処理されないエラーの backtrace を含む）をそのファイルに追記します。相対名は `%LOCALAPPDATA%\<name>\` の中です。リダイレクトしたストリーム（`my-app.exe > out.txt`）はそのままです。ファイルを開けなくてもエラーにはなりません。
+
+```lisp
+:properties (:cl-repo (:bundle (:gui t :log-file "hello.log")))
+```
+
+### ディレクトリの中身
+
+`bundle` が標準出力に最後に出す行はバンドルのディレクトリで、スクリプトから使えます。ここからインストーラやアプリケーションパッケージを作るツールは、次の配置を前提にできます:
+
+| パス | |
+|---|---|
+| `<name>` または `<name>.exe` | プログラム |
+| `lib/`（Linux、macOS）、プログラムの隣（Windows） | ライブラリ、ヘルパープログラム、データファイル |
+| `licenses/<package>/` | ライセンスと通知のファイル |
+| `bundle.sexp` | マニフェスト |
+
+マニフェストは一つの属性リストです。ファイルはディレクトリからの相対パスの文字列で、区切りは `/` です:
+
+```lisp
+(:BUNDLE-FORMAT 1
+ :NAME "hello" :SYSTEM "hello" :VERSION "1.0.0"
+ :EXECUTABLE "hello.exe"
+ :APPLICATION-TYPE :GUI            ; または :CONSOLE
+ :OS "windows" :ARCH "amd64"
+ :LISP (:TYPE "SBCL" :VERSION "2.6.11")
+ :LIBRARIES ("cl-stack-webview.dll")
+ :HELPERS ("cl-stack-webview-helper.exe")
+ :DATA NIL
+ :LICENSES ("licenses/cl-stack-webview/LICENSE"))
+```
+
+キーは増えることがあります。既存のキーの意味が変わるときは `:bundle-format` が上がります。
+
+対象外: アイコン、`.app`、AppImage、アーカイブ、インストーラ（このディレクトリから別のツールで作ります）、CCL と ECL。
 
 ## Lisp の実行
 

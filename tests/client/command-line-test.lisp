@@ -49,6 +49,7 @@
 
 (deftest an-option-without-its-value-is-refused
   (ok (%says-p (%refused "test" '() '(:system nil)) "--system needs a value"))
+  (ok (%says-p (%refused "bundle" '() '(:log-file nil)) "--log-file needs a value"))
   (ok (%says-p (%refused "load" '("x") '(:with (nil))) "--with needs a value"))
   (ok (%says-p (%refused "test" '() '(:lisp :local)) "--lisp needs a value"))
   (ok (null (%refused "add-overlay" '() '(:lisp :local :os :local))) "bare: this machine")
@@ -69,7 +70,7 @@
                 :lisp "ecl/26.5.5" :client-tree "accept" :no-lock t :no-own-overlay t :quiet t)
                ("sync" () :locked t :overlay "cuda" :registry "r" :namespace "n" :protect ("p"))
                ("run" ("ros" "-l" "x" "-q") :system "s" :overlay "o" :client-tree "accept")
-               ("bundle" ("a") :output "d" :compression t :no-own-overlay t)
+               ("bundle" ("a") :output "d" :compression t :gui t :log-file "a.log" :no-own-overlay t)
                ("grovel" ("a") :overlay "o")
                ("publish" ("a") :version "1" :tag "1" :force t :strict t :third-party t :dry-run t)
                ("add-overlay" ("cuda") :os "linux" :arch "amd64" :lisp "ecl" :system "s")

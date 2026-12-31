@@ -724,6 +724,9 @@ exec ros +Q -- $0 "$@"
   (format t "  --license <l>         init: .asd :license (default MIT; LICENSE only for MIT)~%")
   (format t "  --output <dir>        bundle: write the executable and lib/ into <dir> (default dist/<name>/)~%")
   (format t "  --compression         bundle: compress the core (SBCL built with :sb-core-compression)~%")
+  (format t "  --gui                 bundle: on Windows, a program without a console window~%")
+  (format t "  --log-file <file>     bundle: where such a program writes its output when nothing else takes it;~%")
+  (format t "                        a relative <file> goes to %LOCALAPPDATA%\\<name>\\~%")
   (format t "  --strict              lint, publish: fail on missing Windows launchers~%")
   (format t "  --third-party         lint, publish: skip the launcher check for third-party sources~%")
   (format t "  --overlay [name]      publish only this overlay~%")
@@ -771,6 +774,7 @@ exec ros +Q -- $0 "$@"
         (options nil)
         (boolean-flags '("quiet" "dry-run" "remote" "force"
                          "locked" "no-lock" "no-own-overlay" "delete" "coverage" "compression"
+                         "gui"
                          "no-deps"
                          "strict"
                          "third-party"))
@@ -1073,17 +1077,20 @@ exec ros +Q -- $0 "$@"
                                                    :lcov (getf opts :coverage-lcov))))
 
             ((string-equal command "bundle")
-             (cmd-bundle :directory (uiop:getcwd)
-                         :system (command-system cmd-args (getf opts :system))
-                         :output (let ((dir (getf opts :output)))
-                                   (and dir (uiop:ensure-directory-pathname
-                                             (uiop:ensure-absolute-pathname
-                                              (uiop:parse-native-namestring dir)
-                                              (uiop:getcwd)))))
-                         :compression (getf opts :compression)
-                         :locked (getf opts :locked)
-                         :lock (not (getf opts :no-lock))
-                         :own-overlay (not (getf opts :no-own-overlay))))
+             (apply #'cmd-bundle
+                    :directory (uiop:getcwd)
+                    :system (command-system cmd-args (getf opts :system))
+                    :output (let ((dir (getf opts :output)))
+                              (and dir (uiop:ensure-directory-pathname
+                                        (uiop:ensure-absolute-pathname
+                                         (uiop:parse-native-namestring dir)
+                                         (uiop:getcwd)))))
+                    :compression (getf opts :compression)
+                    :locked (getf opts :locked)
+                    :lock (not (getf opts :no-lock))
+                    :own-overlay (not (getf opts :no-own-overlay))
+                    ;; Only when given: an older client's CMD-BUNDLE has neither.
+                    (flag-args opts '(:gui :log-file))))
 
             ((string-equal command "run")
              (unless cmd-args
