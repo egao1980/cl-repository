@@ -74,12 +74,10 @@
         native)))
 
 (defun vm-work-directory (work)
-  "The directory WORK, as the wasm VM can use it; NIL when it cannot (Windows, no
-   drive)."
-  (if (uiop:os-windows-p)
-      (let ((work (merge-pathnames work (uiop:getcwd))))
-        (and (vm-name work) work))
-      work))
+  "The directory WORK as an absolute one; NIL when the wasm VM cannot use it
+   (Windows, no drive)."
+  (let ((work (merge-pathnames work (uiop:getcwd))))
+    (and (vm-name work) work)))
 
 (defun world-vm-command (vm)
   "The command that starts the wasm VM of the directory VM under Node.js."
