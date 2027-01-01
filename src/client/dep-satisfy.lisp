@@ -6,7 +6,7 @@
   (:import-from :cl-oci-client/pin #:pinned-system-p)
   (:import-from :cl-repository-client/asdf-integration #:registry-search)
   (:import-from :cl-repository-client/installer #:installed-package)
-  (:import-from :cl-repository-client/target-lisps #:dependency-feature-p)
+  (:import-from :cl-repository-client/target-lisps #:dependency-feature-p #:cross-build-p)
   (:export #:asdf-dep-spec
            #:system-direct-dep-specs
            #:quicklisp-source-p
@@ -167,6 +167,10 @@
    Implementation systems (uiop, asdf, SBCL contribs) are satisfied without an OCI package."
   (when (implementation-system-p name)
     (return-from system-satisfied-p t))
+  ;; A build for a target platform loads nothing from this image (#657).
+  (when (and (cross-build-p)
+             (null (ignore-errors (registry-search (asdf:primary-system-name name)))))
+    (return-from system-satisfied-p nil))
   (flet ((new-enough-p (have)
            (and have
                 (not (version< (princ-to-string have)

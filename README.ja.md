@@ -48,6 +48,7 @@ cl-repo bundle                       # ネイティブライブラリ付きの�
 
 ```sh
 cl-repo sync                         # 依存をインストールし cl-repo.lock を書く
+cl-repo sync --target emscripten/wasm32 --export deps/   # 別のプラットフォーム向けに解決し、ソースをコピー
 cl-repo test                         # sync してから新しいイメージで test-op を実行
 cl-repo ros -e '(asdf:load-system "my-lib")' -q   # sync してからプロジェクト入りの Lisp を起動
 cl-repo info alexandria              # registry にあるパッケージの情報

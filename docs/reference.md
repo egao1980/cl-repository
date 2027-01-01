@@ -362,6 +362,33 @@ Expressions are the number to read. A line count is rough in Lisp: one form span
 
 Coverage needs SBCL 2.6.0 or newer (`sb-cover:lcov-report`) and the fresh test image. On another Lisp, an older SBCL or with `CL_REPO_TEST_IN_PROCESS=1` the command fails at once with "test --coverage is not supported here: …" (condition `coverage-unsupported`). In CI, set `coverage: "true"` or `coverage-min` on `test-system.yml` ([ci.md](ci.md#coverage)).
 
+## Build for another platform
+
+```sh
+cl-repo sync my-app --target emscripten/wasm32 --export build/systems
+```
+
+`--target <os/arch>` resolves the project for another platform ([#657](https://github.com/egao1980/cl-repository/issues/657)): `(:feature …)` dependencies, `#+` and `#-` follow the target's `*features*`, and its overlays are chosen. Only the target counts; `--lisp` then names the Lisp that runs there:
+
+| `--target` | Lisp |
+| --- | --- |
+| `emscripten/wasm32` | `miser` |
+| `android/arm64`, `ios/arm64` | `ecl` |
+| `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64` | `sbcl` |
+
+Another platform, or a Lisp cl-repo does not know there, signals `unknown-target`. Nothing of the client or of this machine's Lisp counts as present. The packages go to a store of their own, `cl-repository/targets/<os>-<arch>-<lisp>/systems/`. `cl-repo.lock` gets the target in its `:lisps` record (`"miser-emscripten-wasm32"`) and keeps its entries for other Lisps, so one lock serves both.
+
+A package that the build loads and whose natives are not there for the target is refused (condition `target-natives-missing`, exit code 1, restart `continue`: go on with the Lisp sources):
+
+- it has overlays, and none for the target;
+- a loaded system of it has a `:native-library` or grovel component that the target's features do not leave out, and nothing prebuilt for the target.
+
+Leave such a dependency out with `(:feature (:not :emscripten) "…")`, or publish an overlay for the target. Test systems are not checked.
+
+`--export <dir>` copies the sources the build loads to `<dir>/<package>/`: no tests, no systems the Lisp ships, not the project itself. It works without `--target` too. `<dir>/closure.sexp` lists the packages with version, digest and systems, and names no path of this machine. Put `<dir>` in a `(:tree …)` of the source registry. The next export replaces the directory, or leaves it as it is when the packages are the same. A directory with anything else in it is refused (`export-directory-in-use`).
+
+Dependencies inferred from a package-inferred system's files are still read with the features of the Lisp cl-repo runs on.
+
 ## Bundle an executable
 
 ```sh

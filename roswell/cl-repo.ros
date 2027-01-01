@@ -722,6 +722,12 @@ exec ros +Q -- $0 "$@"
   (format t "  --author <a>          init: .asd :author and LICENSE holder (default: git user.name)~%")
   (format t "  --description <d>     init: .asd :description~%")
   (format t "  --license <l>         init: .asd :license (default MIT; LICENSE only for MIT)~%")
+  (format t "  --target <os/arch>    sync: build for another platform, such as emscripten/wasm32: its~%")
+  (format t "                        features and overlays choose the dependencies. A package with natives~%")
+  (format t "                        and none for it is an error. --lisp then names the Lisp there~%")
+  (format t "                        (emscripten: miser, android and ios: ecl, else sbcl)~%")
+  (format t "  --export <dir>        sync: copy the sources the build loads (no tests) to <dir>/<package>/,~%")
+  (format t "                        with closure.sexp, the list of them~%")
   (format t "  --output <dir>        bundle: write the executable and lib/ into <dir> (default dist/<name>/)~%")
   (format t "  --compression         bundle: compress the core (SBCL built with :sb-core-compression)~%")
   (format t "  --gui                 bundle: on Windows, a program without a console window~%")
@@ -861,6 +867,13 @@ exec ros +Q -- $0 "$@"
   (let ((tail (member :overlay opts)))
     (when tail
       (if (eq (second tail) :local) t (second tail)))))
+
+(defun directory-option (opts key)
+  "The absolute directory the option KEY names, or NIL when it was not given."
+  (let ((dir (getf opts key)))
+    (and dir (uiop:ensure-directory-pathname
+              (uiop:ensure-absolute-pathname (uiop:parse-native-namestring dir)
+                                             (uiop:getcwd))))))
 
 (defun ensure-packager ()
   (unless (find-package :cl-repository-packager)
@@ -1046,23 +1059,24 @@ exec ros +Q -- $0 "$@"
             ((string-equal command "init")
              (cmd-init (first cmd-args)
                        :template (or (getf opts :template) "library")
-                       :directory (let ((dir (getf opts :dir)))
-                                    (and dir (uiop:ensure-directory-pathname
-                                              (uiop:ensure-absolute-pathname
-                                               (uiop:parse-native-namestring dir)
-                                               (uiop:getcwd)))))
+                       :directory (directory-option opts :dir)
                        :author (getf opts :author)
                        :description (getf opts :description)
                        :license (or (getf opts :license) "MIT")))
 
             ((string-equal command "sync")
-             (cmd-sync :directory (uiop:getcwd)
-                       :system (command-system cmd-args (getf opts :system))
-                       :overlay (overlay-opt opts)
-                       :locked (getf opts :locked)
-                       :lock (not (getf opts :no-lock))
-                       :own-overlay (not (getf opts :no-own-overlay))
-                       :lisp (getf opts :lisp)))
+             (apply #'cmd-sync
+                    :directory (uiop:getcwd)
+                    :system (command-system cmd-args (getf opts :system))
+                    :overlay (overlay-opt opts)
+                    :locked (getf opts :locked)
+                    :lock (not (getf opts :no-lock))
+                    :own-overlay (not (getf opts :no-own-overlay))
+                    :lisp (getf opts :lisp)
+                    ;; Only when given: an older client's CMD-SYNC has neither.
+                    (append (flag-args opts '(:target))
+                            (and (getf opts :export)
+                                 (list :export (directory-option opts :export))))))
 
             ((string-equal command "test")
              (cmd-test :directory (uiop:getcwd) :system (command-system cmd-args (getf opts :system))
@@ -1080,11 +1094,7 @@ exec ros +Q -- $0 "$@"
              (apply #'cmd-bundle
                     :directory (uiop:getcwd)
                     :system (command-system cmd-args (getf opts :system))
-                    :output (let ((dir (getf opts :output)))
-                              (and dir (uiop:ensure-directory-pathname
-                                        (uiop:ensure-absolute-pathname
-                                         (uiop:parse-native-namestring dir)
-                                         (uiop:getcwd)))))
+                    :output (directory-option opts :output)
                     :compression (getf opts :compression)
                     :locked (getf opts :locked)
                     :lock (not (getf opts :no-lock))

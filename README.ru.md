@@ -48,6 +48,7 @@ cl-repo bundle                       # исполняемый файл с нат
 
 ```sh
 cl-repo sync                         # поставить зависимости и записать cl-repo.lock
+cl-repo sync --target emscripten/wasm32 --export deps/   # зависимости для другой платформы и копия исходников
 cl-repo test                         # sync, затем test-op в свежем образе
 cl-repo ros -e '(asdf:load-system "my-lib")' -q   # sync, затем Lisp с проектом
 cl-repo info alexandria              # что есть в реестре для пакета

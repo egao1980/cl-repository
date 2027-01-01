@@ -174,3 +174,15 @@
           "same specificity keeps both unnamed overlays in index order")
       (ng (member alpha overlays))
       (ng (member beta overlays)))))
+
+(deftest issue-657-the-platforms-of-a-target
+  "Each platform --target takes is the one its features name, for overlays."
+  (dolist (name (cl-repository-client/target-lisps:target-platforms))
+    (let ((features (cl-repository-client/target-lisps:target-features
+                     (cl-repository-client/target-lisps:platform-target name))))
+      (ok (equal name (format nil "~a/~a"
+                              (cl-repository-client/platform-resolver:features-os features)
+                              (cl-repository-client/platform-resolver:features-arch features)))
+          name)))
+  (ok (equal "emscripten" (cl-repository-client/platform-resolver:features-os
+                           '(:unix :emscripten :wasm32 :miser)))))
