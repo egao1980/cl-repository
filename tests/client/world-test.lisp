@@ -11,7 +11,8 @@
   (:import-from :cl-repository-client/source-export #:export-directory-in-use)
   (:import-from :cl-repository-client/bundle
                 #:cmd-bundle #:bundle-settings #:bundle-no-entry-point #:bundle-unsupported
-                #:bundle-build-failed))
+                #:bundle-build-failed)
+  (:import-from :cl-repository-client/world #:name-without-drive))
 (in-package :cl-repository-client/tests/world-test)
 
 (defun put-text (file text)
@@ -39,17 +40,21 @@
     (second (third form))))
 
 (defun fake-vm (&optional (code 0))
-  "Stands for the VM: writes the files a run leaves."
-  (lambda (command log)
+  "Stands for the VM: writes the files a run leaves. It reads names as the VM
+   does, from the directory it is started in."
+  (lambda (command log &optional directory)
     (push command *runs*)
     (put-text log "the log")
-    (when (zerop code)
-      (let ((world (variable-of command "*WORLD-FILE*")))
-        (if world
-            (progn (put-text world "world")
-                   (put-text (concatenate 'string (variable-of command "*BUNDLE-DIRECTORY*") "js/a.js")
-                             "js"))
-            (put-text (car (last (first (option-forms command)))) "tape"))))
+    (flet ((file (name)
+             (if directory (merge-pathnames name directory) name)))
+      (when (zerop code)
+        (let ((world (variable-of command "*WORLD-FILE*")))
+          (if world
+              (progn (put-text (file world) "world")
+                (put-text (file (concatenate 'string (variable-of command "*BUNDLE-DIRECTORY*")
+                                             "js/a.js"))
+                          "js"))
+              (put-text (file (car (last (first (option-forms command))))) "tape")))))
     code))
 
 (defun call-with-world-project (fn &key (vm (fake-vm)))
@@ -143,3 +148,49 @@
      (ok (signals (bundle dir miser) 'bundle-build-failed))
      (ng (probe-file (merge-pathnames "dist/app/" dir))))
    :vm (fake-vm 1)))
+
+;;; cl-repository#672: the wasm VM has Unix pathnames, on Windows too.
+
+(deftest-parametrize issue-672-a-windows-name-for-the-vm
+    ((native expected)
+     :ids ("directory" "file" "slashes" "root" "share" "verbatim" "no-drive" "drive-relative")
+     ("C:\\ProgramData\\w\\vm\\" "/ProgramData/w/vm/")
+     ("d:\\my app\\asdf.lisp" "/my app/asdf.lisp")
+     ("D:/work/asdf.tape" "/work/asdf.tape")
+     ("C:\\" "/")
+     ("\\\\server\\share\\w\\" nil)
+     ("\\\\?\\C:\\w\\" nil)
+     ("w\\vm\\" nil)
+     ("C:w\\vm\\" nil))
+  (ok (equal expected (name-without-drive native))))
+
+(deftest issue-672-names-the-vm-can-find
+  (call-with-world-project
+   (lambda (dir miser top)
+     (bundle dir miser :output (merge-pathnames "site/" top) :work (merge-pathnames "work/" top))
+     (ok (= 2 (length *runs*)))
+     (dolist (run *runs*)
+       (ng (find-if (lambda (argument) (find #\\ argument)) run)
+           "no backslash, which the VM's reader drops")
+       (ok (every (lambda (argument) (eql 0 (position #\/ argument)))
+                  (cons (second run)
+                        (loop for (option value) on run when (equal option "-l") collect value)))
+           "absolute names without a drive"))
+     (ok (probe-file (merge-pathnames "work/miser-world.lisp" top))
+         "the client's script is on the drive of the work directory"))))
+
+(deftest issue-672-a-relative-work-directory
+  (call-with-world-project
+   (lambda (dir miser top)
+     (uiop:with-current-directory (top)
+       (bundle dir miser :output (merge-pathnames "site/" top) :work "work/"))
+     (ok (probe-file (merge-pathnames "work/log.txt" top))))))
+
+(deftest issue-672-a-work-directory-on-no-drive
+  (if (uiop:os-windows-p)
+      (call-with-world-project
+       (lambda (dir miser top)
+         (declare (ignore top))
+         (ok (signals (bundle dir miser :work "//server/share/w/") 'bundle-unsupported))
+         (ng *runs*)))
+      (skip "Windows only")))
