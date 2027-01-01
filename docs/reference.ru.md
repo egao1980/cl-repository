@@ -458,6 +458,28 @@ cl-repo bundle --gui --log-file my-app.log   # Windows: программа бе�
 
 Не поддерживается: иконки, пакеты `.app`, AppImage, архивы и установщики (их делают из этого каталога другие инструменты), CCL и ECL.
 
+### Мир Miser для браузера
+
+```sh
+cl-repo bundle --target emscripten/wasm32 --miser ../miser --work /tmp/my-app-build
+```
+
+С `--target emscripten/wasm32` команда `bundle` сохраняет не исполняемый файл, а мир [Miser](https://github.com/egao1980/miser) ([#657](https://github.com/egao1980/cl-repository/issues/657)). Она экспортирует исходники сборки для этой платформы (см. [Сборка для другой платформы](#сборка-для-другой-платформы), отказы те же), загружает их на WebAssembly VM под Node.js, потому что features времени чтения должны быть целевыми, и сохраняет урезанный мир. Нужны Node.js и, в `--miser`, checkout после `make release` и `make wasm wasm-worker`; `asdf.lisp` для Miser лежит в `build/libraries/miser-asdf/` или задаётся через `--asdf <file>`.
+
+```lisp
+:properties (:cl-repo (:bundle (:name "app"
+                                :keep-functions ("my-app:start" "my-app:entry")
+                                :strip-level 3
+                                :after-load "web/after-load.lisp")))
+```
+
+- `:entry-point` (в том числе из ASDF) — toplevel мира. `:keep-functions` — то, что JavaScript вызывает по имени. Нужно хотя бы одно из двух (`bundle-no-entry-point`).
+- `:strip-level` или `--strip-level`, от 0 до 4, по умолчанию 3: что убирает `save-the-world` в Miser.
+- `:after-load`: файл проекта, который VM загружает после системы и до сохранения мира. `cl-user::*bundle-directory*` — каталог, который станет bundle: записанные туда файлы войдут в него, например JavaScript загруженных систем.
+- `--work <dir>` сохраняет исходники и скомпилированные файлы до следующего раза. Без него используется временный каталог, и всё компилируется заново. Мир запоминает имена некоторых из этих каталогов, поэтому выберите такой, в котором нет вашего имени. Вывод VM — в `log.txt`; при ошибке VM печатаются его последние строки (`bundle-build-failed`).
+
+В каталоге лежат `<name>.mir`, `miser-worker.js`, `miser-worker.wasm`, файлы из `:after-load` и `bundle.sexp`. В манифесте `:EXECUTABLE NIL`, `:OS "emscripten"`, `:ARCH "wasm32"`, а вместо `:LIBRARIES`, `:HELPERS` и `:LICENSES` — ключи `:WORLD`, `:ENTRY-POINT`, `:KEEP-FUNCTIONS`, `:VM` (файлы), `:DATA` (остальные файлы) и `:PACKAGES` (имя и версия каждого пакета). Страница, скрипт worker и service worker — дело приложения. Выходной каталог, в котором есть файлы, но нет `bundle.sexp`, отклоняется (`export-directory-in-use`).
+
 ## Запуск Lisp
 
 `cl-repo run -- <команда…>` делает sync и запускает команду. Lisp (ros, sbcl, ccl, ecl, abcl) стартует с уже настроенным source registry; `CL_SOURCE_REGISTRY` не экспортируется. `cl-repo ros …` — краткая форма `cl-repo run -- ros …` (то же для остальных Lisp). Ведущие `--system NAME` / `--overlay NAME` относятся к cl-repo; всё остальное уходит в Lisp без изменений, включая `--help` и `ros run`. `cl-repo ros` запускает Roswell с `+Q`, без Quicklisp: система, которой нет в реестре проекта, не загружается, а не приходит из дистрибутива Quicklisp в Roswell. `-Q` среди аргументов снова включает Quicklisp.

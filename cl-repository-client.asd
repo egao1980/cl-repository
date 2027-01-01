@@ -56,6 +56,7 @@
                (:file "coverage-test")
                (:file "scaffold-test")
                (:file "bundle-test")
+               (:file "world-test")
                (:file "own-overlay-test")
                (:file "commands-test")
                (:file "command-line-test")

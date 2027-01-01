@@ -5,7 +5,10 @@
   (:import-from :cl-repository-client/platform-resolver #:detect-local-os #:detect-local-arch)
   (:import-from :cl-repository-client/project
                 #:cmd-sync #:*use-lockfile* #:test-setup #:cl-repo-plist #:test-image-command
-                #:fresh-image-setup-forms #:with-portable-print-syntax)
+                #:fresh-image-setup-forms #:with-portable-print-syntax
+                #:register-project #:discover-project-system)
+  (:import-from :cl-repository-client/world
+                #:bundle-world #:miser-files #:missing-miser-files #:node-p)
   (:export #:cmd-bundle
            #:bundle-settings
            #:bundle-executable-name
@@ -54,29 +57,30 @@
              (format s "cl-repo bundle: the image that saves ~a exited with code ~a"
                      (bundle-build-failed-system c) (bundle-build-failed-exit-code c)))))
 
-(defun bundle-source ()
-  "roswell/bundle.lisp of the cl-repository-client this image runs, or NIL."
+(defun bundle-source (&optional (name "bundle.lisp"))
+  "roswell/NAME of the cl-repository-client this image runs, or NIL."
   (let ((system (asdf:registered-system "cl-repository-client")))
     (and system
          (asdf:system-source-directory system)
-         (probe-file (merge-pathnames "roswell/bundle.lisp"
+         (probe-file (merge-pathnames (format nil "roswell/~a" name)
                                       (asdf:system-source-directory system))))))
 
 (defun bundle-settings (system-name)
   "The bundle of SYSTEM-NAME, a plist: :entry-point (\"pkg:fn\" or NIL),
-   :name (the executable's name), :compression, :gui, :log-file. :cl-repo
-   :bundle wins over ASDF's :entry-point and :build-pathname."
+   :name (the executable's name), :compression, :gui, :log-file, and for a
+   Miser world (--target) :keep-functions (names as the entry point),
+   :strip-level and :after-load (a file of the project). :cl-repo :bundle
+   wins over ASDF's :entry-point and :build-pathname."
   (let* ((system (asdf:find-system system-name))
          (props (getf (cl-repo-plist system-name) :bundle))
          (build (asdf::component-build-pathname system)))
-    (list :entry-point (or (getf props :entry-point)
-                           (asdf::component-entry-point system))
-          :name (or (getf props :name)
-                    (and build (pathname-name build))
-                    (substitute #\- #\/ (asdf:component-name system)))
-          :compression (getf props :compression)
-          :gui (getf props :gui)
-          :log-file (getf props :log-file))))
+    (list* :entry-point (or (getf props :entry-point)
+                            (asdf::component-entry-point system))
+           :name (or (getf props :name)
+                     (and build (pathname-name build))
+                     (substitute #\- #\/ (asdf:component-name system)))
+           (loop for key in '(:compression :gui :log-file :keep-functions :strip-level :after-load)
+                 append (list key (getf props key))))))
 
 (defun bundle-executable-name (name &optional (windows (uiop:os-windows-p)))
   (if windows (concatenate 'string name ".exe") name))
@@ -99,8 +103,73 @@
                                 :os (detect-local-os)
                                 :arch (detect-local-arch)))))))
 
+(defun call-with-work-directory (work fn)
+  "Call FN with the directory WORK, or with a temporary one that is deleted."
+  (if work
+      (funcall fn (uiop:ensure-directory-pathname work))
+      (let ((work (uiop:ensure-directory-pathname
+                   (uiop:with-temporary-file (:pathname file :prefix "cl-repo-world" :keep t)
+                     (delete-file file)
+                     (format nil "~a.d" (namestring file))))))
+        (unwind-protect (funcall fn work)
+          (uiop:delete-directory-tree work :validate (lambda (p) (uiop:pathname-equal p work))
+                                           :if-does-not-exist :ignore)))))
+
+(defun strip-level (level)
+  "LEVEL, an integer or its digits (--strip-level), from 0 to 4."
+  (let ((number (if (stringp level) (parse-integer level :junk-allowed t) level)))
+    (if (typep number '(integer 0 4))
+        number
+        (error 'bundle-unsupported
+               :message (format nil "--strip-level takes 0 to 4, not ~a" level)))))
+
+(defun bundle-for-target (&key target miser asdf work strip-level directory system output sync stream)
+  "The bundle of `cl-repo bundle --target` (#657): a Miser world and its VM in
+   OUTPUT. MISER: a checkout of Miser with a wasm build, or its build/. ASDF:
+   Miser's asdf.lisp, when it is not in that build."
+  (flet ((unsupported (control &rest arguments)
+           (error 'bundle-unsupported :message (apply #'format nil control arguments))))
+    (unless (string-equal target "emscripten/wasm32")
+      (unsupported "--target takes emscripten/wasm32, not ~a" target))
+    (unless miser
+      (unsupported "--target ~a needs --miser, a Miser checkout after make release and make wasm wasm-worker" target))
+    (multiple-value-bind (build found-asdf) (miser-files miser)
+      (let ((missing (missing-miser-files build))
+            (asdf (if asdf (probe-file asdf) found-asdf))
+            (script (bundle-source "miser-world.lisp")))
+        (when missing
+          (unsupported "~a has no ~{~a~^, ~}; run make release, then make wasm wasm-worker in the checkout"
+                       (uiop:native-namestring build) missing))
+        (unless asdf
+          (unsupported "no asdf.lisp for Miser; name it with --asdf"))
+        (unless (node-p)
+          (unsupported "needs Node.js (node) on PATH"))
+        (register-project directory)
+        (let* ((name (or system (discover-project-system directory)))
+               (settings (append (and strip-level
+                                      (list :strip-level (strip-level strip-level)))
+                                 (bundle-settings name)))
+               (output (uiop:ensure-directory-pathname
+                        (or output (merge-pathnames (format nil "dist/~a/" (getf settings :name))
+                                                    directory)))))
+          (unless (or (getf settings :entry-point) (getf settings :keep-functions))
+            (error 'bundle-no-entry-point :system name))
+          (call-with-work-directory
+           work
+           (lambda (work)
+             (let ((world (bundle-world
+                           :directory directory :system name :target target
+                           :miser build :asdf asdf :work work :output output
+                           :settings settings :script script :sync sync
+                           :fail (lambda (code)
+                                   (error 'bundle-build-failed :system name :exit-code code)))))
+               (format stream "~&Bundled ~a: ~a~%~a~%" name (uiop:native-namestring world)
+                       (uiop:native-namestring output))
+               world))))))))
+
 (defun cmd-bundle (&key (directory (uiop:getcwd)) system output compression gui log-file
-                     (sync t) locked (lock t) (own-overlay t) (stream *standard-output*))
+                     (sync t) locked (lock t) (own-overlay t) (stream *standard-output*)
+                     target miser asdf work strip-level)
   "`cl-repo bundle`: sync (from cl-repo.lock when current), then save SYSTEM
    (default: the project's) as an executable in OUTPUT (default
    DIRECTORY/dist/<name>/) with its native libraries and bundle.sexp, the list
@@ -108,10 +177,19 @@
    on Windows an executable with no console window; LOG-FILE takes its output
    when it is started without standard handles. The .asd's :cl-repo :bundle has
    the same three. The last line on STREAM is the bundle's directory. Returns
-   the executable's pathname."
+   the executable's pathname.
+   TARGET (--target, \"emscripten/wasm32\"): a Miser world of the project and
+   the VM that runs it in a web worker (BUNDLE-FOR-TARGET, #657), with MISER,
+   ASDF and WORK. Returns the world's pathname."
   (let ((command #+sbcl (test-image-command) #-sbcl nil)
         (checkout (uiop:ensure-directory-pathname directory))
         (*use-lockfile* (and *use-lockfile* lock)))
+    (when target
+      (return-from cmd-bundle
+        (bundle-for-target :target target :miser miser :asdf asdf :work work
+                           :strip-level strip-level
+                           :directory checkout :system system :output output :stream stream
+                           :sync (list :locked locked :lock lock))))
     (unless (and command (bundle-source))
       (error 'bundle-unsupported
              :message "needs SBCL, started from a runtime and a separate core (as cl-repo runs)"))

@@ -40,6 +40,7 @@ A new project:
 cl-repo init my-lib                  # ./my-lib/: .asd, Rove tests, CI and publish workflows
 cd my-lib && cl-repo test            # passes as created
 cl-repo bundle                       # an executable with its native libraries in dist/<name>/ (needs :entry-point)
+cl-repo bundle --target emscripten/wasm32 --miser <dir>   # a Miser world and its VM for a web worker
 ```
 
 `--template protocol` makes a CLOS protocol with an in-memory backend, `--template app` a command-line program. Details: [docs/reference.md](docs/reference.md#new-projects).

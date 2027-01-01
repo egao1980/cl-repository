@@ -26,5 +26,6 @@
    :cl-repository-client/prune
    :cl-repository-client/client-deps
    :cl-repository-client/scaffold
+   :cl-repository-client/world
    :cl-repository-client/bundle
    :cl-repository-client/completion))
