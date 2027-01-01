@@ -34,7 +34,16 @@
            #:client-lisp-family
            #:running-features
            #:*project-lisp-version*
-           #:project-package-p))
+           #:project-package-p
+           #:target-platform
+           #:target-lisp
+           #:target-record
+           #:platform-target
+           #:target-platforms
+           #:unknown-target
+           #:unknown-target-name
+           #:unknown-target-reason
+           #:cross-build-p))
 (in-package :cl-repository-client/target-lisps)
 
 ;;; Feature-gated dependencies (cl-repository#469). A (:feature EXPR DEP)
@@ -109,6 +118,25 @@
 (defun target-family (target) (first target))
 (defun target-features (target) (getf (rest target) :features))
 (defun target-systems (target) (getf (rest target) :systems))
+
+(defun target-platform (target)
+  "The platform (\"emscripten/wasm32\") TARGET was named for, or NIL for a
+   Lisp of this machine."
+  (getf (rest target) :platform))
+
+(defun target-lisp (target)
+  "The Lisp of TARGET, as overlays name it. Its family, except for a target
+   platform: there the family names the platform too."
+  (or (getf (rest target) :lisp) (target-family target)))
+
+(defun target-record (target)
+  "TARGET as cl-repo.lock keeps it: keywords only, another image need not
+   have a feature's package (cffi-features:darwin)."
+  (append (make-target (target-family target)
+                       (remove-if-not #'keywordp (target-features target))
+                       (target-systems target))
+          (when (target-platform target)
+            (list :platform (target-platform target) :lisp (target-lisp target)))))
 
 (defun target-record-p (target)
   "True when TARGET reads as a target: a family, keyword features, system names."
@@ -322,6 +350,81 @@
           (use-running-lisp ()
             :report "Resolve feature-gated dependencies for the running Lisp alone."
             (list running))))))
+
+;;; A platform to build for (#657). `--target emscripten/wasm32` names it, for
+;;; no Lisp on this machine can be asked: the tables below stand in for its
+;;; *FEATURES*. The Lisp's row is what the Lisp itself reports, less what
+;;; belongs to the platform.
+
+(defparameter *platform-rows*
+  '(("emscripten/wasm32" "miser" :emscripten :wasm32 :unix :os-unix)
+    ("android/arm64" "ecl" :android :unix :os-unix :arm64 :aarch64)
+    ("ios/arm64" "ecl" :ios :darwin :unix :os-unix :os-macosx :arm64 :aarch64)
+    ("linux/amd64" "sbcl" :linux :unix :os-unix :x86-64 :x86_64)
+    ("linux/arm64" "sbcl" :linux :unix :os-unix :arm64 :aarch64)
+    ("darwin/amd64" "sbcl" :darwin :bsd :unix :os-unix :os-macosx :x86-64 :x86_64)
+    ("darwin/arm64" "sbcl" :darwin :bsd :unix :os-unix :os-macosx :arm64 :aarch64)
+    ("windows/amd64" "sbcl" :windows :win32 :mswindows :os-windows :x86-64 :x86_64))
+  "(platform default-lisp feature ...) of each target platform.")
+
+(defparameter *lisp-rows*
+  '(("miser" (:asdf3.3 :asdf3.2 :asdf3.1 :asdf3 :asdf2 :asdf :asdf-unicode
+              :miser :ansi-cl :common-lisp :64-bit :little-endian :ieee-floating-point
+              :package-local-nicknames :unicode)
+     ("asdf" "asdf-package-system" "miser-concurrency" "miser-deflate" "miser-ffi"
+      "miser-fiber" "miser-gray" "miser-prof" "miser-socket" "miser-term" "miser-thread"
+      "uiop"))
+    ("ecl" (:asdf3.1 :asdf3 :asdf2 :asdf :asdf-package-system :asdf-unicode
+            :ecl :common :ansi-cl :common-lisp :clos :clos-streams :gray-streams-module
+            :ffi :dffi :little-endian :ieee-floating-point :long-float :long-long
+            :package-local-nicknames :unicode)
+     ("asdf" "asdf-package-system" "cmp" "sockets" "uiop")))
+  "(lisp features systems) of the Lisps that a target can be built for and
+that cannot be asked. The running Lisp describes itself.")
+
+(define-condition unknown-target (error)
+  ((name :initarg :name :reader unknown-target-name)
+   (reason :initarg :reason :reader unknown-target-reason))
+  (:documentation "--target names a platform, or --lisp with it a Lisp, that cl-repo has no
+   features for.")
+  (:report (lambda (c stream)
+             (format stream "cl-repo: cannot build for ~a: ~a"
+                     (unknown-target-name c) (unknown-target-reason c)))))
+
+(defun target-platforms ()
+  "The names --target takes."
+  (mapcar #'first *platform-rows*))
+
+(defun platform-target (platform &optional lisp)
+  "The target of a build for PLATFORM (\"emscripten/wasm32\"), an os/arch as the
+   overlays of a package name it. LISP: the family of the Lisp it is for
+   (\"miser\", a Roswell name's version does not count), by default the one
+   that runs there. Its :emscripten, :wasm32 ... decide the feature-gated
+   dependencies, and os and arch the overlays. Its family, the lock's name
+   for it, is LISP-OS-ARCH. UNKNOWN-TARGET when there is no such row."
+  (destructuring-bind (&optional name default &rest own)
+      (assoc platform *platform-rows* :test #'string-equal)
+    (unless name
+      (error 'unknown-target :name platform
+                             :reason (format nil "--target takes ~{~a~^, ~}" (target-platforms))))
+    (let* ((lisp (if lisp (lisp-spec-family lisp) default))
+           (row (rest (assoc lisp *lisp-rows* :test #'string=)))
+           (any (reduce #'union *platform-rows* :key #'cddr)))
+      (unless row
+        (unless (string= lisp (running-lisp-family))
+          (error 'unknown-target :name (format nil "~a on ~a" lisp platform)
+                                 :reason (format nil "its features are not known. --lisp takes ~a~{, ~a~}"
+                                                 (running-lisp-family) (mapcar #'first *lisp-rows*))))
+        (setf row (list (set-difference (running-features) any)
+                        (target-systems (running-target t)))))
+      (append (make-target (format nil "~a-~a" lisp (substitute #\- #\/ name))
+                           (append own (first row)) (second row))
+              (list :platform name :lisp lisp)))))
+
+(defun cross-build-p ()
+  "True when this run installs for a target platform (PLATFORM-TARGET):
+   nothing this process or the client's own tree has counts as present."
+  (and *install-target* (target-platform *install-target*) t))
 
 (defun target-feature-sets ()
   (if *target-lisps* (mapcar #'target-features *target-lisps*) (list (running-features))))

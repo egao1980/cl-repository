@@ -25,7 +25,11 @@
    Lisp, not the machine: under Rosetta an x86_64 CCL has :X86-64 while
    `uname -m` says arm64, and its native libraries must be x86_64 (#301)."
   (flet ((has (&rest names) (some (lambda (name) (member name features)) names)))
-    (cond ((has :darwin) "darwin")
+    (cond ((has :emscripten) "emscripten")
+          ;; before :linux and :darwin: some Lisps have both (#657)
+          ((has :android) "android")
+          ((has :ios) "ios")
+          ((has :darwin) "darwin")
           ((has :linux) "linux")
           ((has :windows :win32 :mswindows) "windows")
           ((has :freebsd) "freebsd")
@@ -38,7 +42,8 @@
    Lisp's own spelling (ECL :X86_64 and :AARCH64), not only trivial-features'.
    setup-client.sh asks the Lisp the same way before it chooses overlays."
   (flet ((has (&rest names) (some (lambda (name) (member name features)) names)))
-    (cond ((has :x86-64 :x86_64 :amd64) "amd64")
+    (cond ((has :wasm32) "wasm32")
+          ((has :x86-64 :x86_64 :amd64) "amd64")
           ((has :arm64 :aarch64) "arm64")
           ((has :x86 :i386 :i486 :i586 :i686) "386")
           ((has :arm) "arm")

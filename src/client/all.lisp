@@ -18,6 +18,7 @@
    :cl-repository-client/coverage
    :cl-repository-client/target-lisps
    :cl-repository-client/project
+   :cl-repository-client/source-export
    :cl-repository-client/own-overlay
    :cl-repository-client/quickload
    :cl-repository-client/commands

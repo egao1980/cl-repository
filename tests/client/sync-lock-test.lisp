@@ -2995,3 +2995,177 @@
           (ok (member "sb-cover" systems :test #'string=) (format nil "~s" systems))
           (ok (member "asdf" systems :test #'string=)))))
   #-sbcl (skip "SBCL contribs"))
+
+;;; A target platform and the exported closure (#657). lk-s is for SBCL and the
+;;; other Lisps of this machine, lk-e for a Lisp in a browser.
+
+(defparameter *target-deps*
+  '("cl-repo-lk-a"
+    (:feature (:and :miser :emscripten :wasm32) "cl-repo-lk-e")
+    (:feature (:not :emscripten) "cl-repo-lk-s")))
+
+(defparameter *wasm* "emscripten/wasm32")
+
+(defmacro with-target-project ((dir) &body body)
+  `(with-fake-lisp (,dir)
+     (write-asd ,dir *target-deps*)
+     ,@body))
+
+(defun call-with-native-package (name thunk)
+  "THUNK, with a package NAME whose .asd has an asdf-native component."
+  (with-stubs ((cl-repository-client/installer:install-system
+                (lambda (url repo tag &rest keys)
+                  (let ((result (apply #'fake-install url repo tag keys)))
+                    (when (equal name (repository-name repo))
+                      (write-text (merge-pathnames (format nil "~a.asd" name)
+                                                   (system-install-path name tag))
+                                  (format nil "(defsystem ~s :version ~s :components ((:module \"m\" :components ((:native-library \"z\")))))"
+                                          name tag)))
+                    result))))
+    (funcall thunk)))
+
+(deftest issue-657-a-target-resolves-for-that-platform-alone
+  (with-target-project (dir)
+    (let ((calls (sync dir :target *wasm*)))
+      (ok (installed-p calls "cl-repo-lk-e") "what the target's features ask for")
+      (ng (installed-p calls "cl-repo-lk-s") "and nothing for this machine's Lisp")
+      (ok (equal '("miser-emscripten-wasm32") (recorded-lisps dir)))
+      (ok (zerop *feature-asks*) "no Lisp is asked")
+      (ok (quiet-p (sync dir :target *wasm* :locked t)) "the lock is current for it")
+      (ok (signals (sync dir :lisp :local :locked t) 'lockfile-not-current)
+          "and not for the running Lisp"))))
+
+(deftest issue-657-one-lock-for-this-machine-and-a-target
+  (with-target-project (dir)
+    (sync dir :lisp :local)
+    (sync dir :target *wasm*)
+    (let ((running (cl-repository-client/target-lisps:running-lisp-family)))
+      (ok (equal '("miser-emscripten-wasm32") (lock-lisps dir "cl-repo-lk-e")))
+      (ok (equal (list running) (lock-lisps dir "cl-repo-lk-s")))
+      (ok (null (lock-lisps dir "cl-repo-lk-a")) "both"))
+    (ok (quiet-p (sync dir :lisp :local :locked t)))
+    (ok (quiet-p (sync dir :target *wasm* :locked t)))))
+
+(deftest issue-657-a-target-has-its-own-store
+  (with-target-project (dir)
+    (let ((cl-repository-client/target-lisps:*install-target*
+            (cl-repository-client/target-lisps:platform-target *wasm*)))
+      (ok (search "/targets/emscripten-wasm32-miser/systems/"
+                  (namestring (system-install-path "cl-repo-lk-a" "1.0"))))
+      (ok (equal '("emscripten" "wasm32" "miser")
+                 (multiple-value-list (cl-repository-client/installer::install-platform)))))))
+
+(deftest issue-657-unknown-targets
+  (with-target-project (dir)
+    (ok (signals (sync dir :target "emscripten/amd64")
+                 'cl-repository-client/target-lisps:unknown-target))
+    (ok (signals (sync dir :target *wasm* :lisp "ccl-bin/1.14")
+                 'cl-repository-client/target-lisps:unknown-target))
+    (ok (equal "ecl" (cl-repository-client/target-lisps:target-lisp
+                      (cl-repository-client/target-lisps:platform-target *wasm* "ecl/26.5.5"))))))
+
+(deftest issue-657-a-package-with-natives-is-refused
+  (with-target-project (dir)
+    (call-with-native-package
+     "cl-repo-lk-b"
+     (lambda ()
+       (let ((condition (handler-case (progn (sync dir :target *wasm*) nil)
+                          (cl-repository-client/source-export:target-natives-missing (c) c)))
+             (export (merge-pathnames "../export/" dir)))
+         (ok condition "no overlay for the target")
+         (ok (equal '("cl-repo-lk-b" "2.0")
+                    (butlast (first (cl-repository-client/source-export:target-natives-missing-packages
+                                     condition)))))
+         (ok (search "cl-repo-lk-b 2.0: system cl-repo-lk-b builds the native component z"
+                     (princ-to-string condition)))
+         (ok (signals (sync dir :target *wasm* :export export)
+                      'cl-repository-client/source-export:target-natives-missing))
+         (ng (probe-file export) "nothing is exported")
+         (handler-bind ((cl-repository-client/source-export:target-natives-missing #'continue))
+           (sync dir :target *wasm* :export export))
+         (ok (probe-file (merge-pathnames "cl-repo-lk-b/cl-repo-lk-b.asd" export))
+             "CONTINUE takes its Lisp sources")
+         (ok (sync dir :lisp :local) "this machine's sync does not care"))))))
+
+(deftest issue-657-a-package-with-overlays-for-other-platforms-is-refused
+  (with-target-project (dir)
+    (with-stubs ((cl-repository-client/installer:install-system
+                  (lambda (url repo tag &rest keys)
+                    (let ((result (apply #'fake-install url repo tag keys)))
+                      (when (equal "cl-repo-lk-a" (repository-name repo))
+                        (cl-repository-client/installer::record-missing-overlay
+                         (system-install-path "cl-repo-lk-a" tag)
+                         (make-instance 'cl-oci/image-index:image-index
+                                        :manifests
+                                        (list (make-instance
+                                               'cl-oci/descriptor:descriptor
+                                               :media-type "m" :size 1 :digest "sha256:00"
+                                               :platform (make-instance 'cl-oci/platform:platform
+                                                                        :os "linux" :architecture "amd64"))))
+                         '() "emscripten" "wasm32"))
+                      result))))
+      (ok (search "cl-repo-lk-a 1.0: it has overlays for linux/amd64"
+                  (handler-case (progn (sync dir :target *wasm*) "")
+                    (cl-repository-client/source-export:target-natives-missing (c)
+                      (princ-to-string c))))))))
+
+(deftest issue-657-native-components-follow-the-features
+  (let ((form '(defsystem "x" :components
+                ((:file "a") (:native-library "z" :if-feature (:not :emscripten))))))
+    (let ((*features* '(:emscripten)))
+      (ng (cl-repository-client/source-export:native-component-p form)))
+    (let ((*features* '()))
+      (ok (equal "z" (cl-repository-client/source-export:native-component-p form))))))
+
+(deftest issue-657-the-closure-as-a-directory
+  (with-target-project (dir)
+    (let* ((export (merge-pathnames "../out/systems/" dir))
+           (record (merge-pathnames "closure.sexp" export)))
+      ;; a test system's dependency is no part of a build
+      (write-text (merge-pathnames (format nil "~a.asd" *project*) dir)
+                  (format nil "(defsystem ~s :depends-on ~s)~%(defsystem \"~a/tests\" :depends-on (\"cl-repo-lk-c\"))~%"
+                          *project* *target-deps* *project*))
+      (sync dir :target *wasm* :export export)
+      (let ((plist (cl-repository-client/atomic-file:read-sexp-file record)))
+        (ok (equal '("cl-repo-lk-a" "cl-repo-lk-b" "cl-repo-lk-e")
+                   (mapcar (lambda (p) (getf p :name)) (getf plist :packages))))
+        (ok (equal (list *wasm* "miser" (list *project*))
+                   (list (getf plist :target) (getf plist :lisp) (getf plist :roots))))
+        (ok (equal (list "2.0" (fake-digest "cl-repo-lk-b" "2.0"))
+                   (let ((b (second (getf plist :packages))))
+                     (list (getf b :version) (getf b :digest))))))
+      (ok (probe-file (merge-pathnames "cl-repo-lk-a/cl-repo-lk-a.asd" export)))
+      (ng (probe-file (merge-pathnames "cl-repo-lk-a/.cl-repo-digest" export)))
+      (ng (search (namestring (uiop:truename* dir)) (uiop:read-file-string record))
+          "no path of this machine")
+      (let ((mine (merge-pathnames "cl-repo-lk-a/mark" export)))
+        (write-text mine "x")
+        (sync dir :target *wasm* :export export)
+        (ok (probe-file mine) "the same packages: left as it is")
+        (sync dir :lisp :local :export export)
+        (ng (probe-file mine) "another closure replaces it")
+        (ok (probe-file (merge-pathnames "cl-repo-lk-s/cl-repo-lk-s.asd" export)))
+        (ng (probe-file (merge-pathnames "cl-repo-lk-e/" export))))
+      (write-text (merge-pathnames "notes.txt" export) "mine")
+      (ok (signals (sync dir :target *wasm* :export export)
+                   'cl-repository-client/source-export:export-directory-in-use))
+      (ok (probe-file (merge-pathnames "cl-repo-lk-s/cl-repo-lk-s.asd" export))
+          "nothing of it is touched"))))
+
+(deftest issue-657-one-tree-defines-a-system-once
+  (with-target-project (dir)
+    (let ((export (merge-pathnames "../out/" dir)))
+      (sync dir :target *wasm*)
+      (let* ((cl-repository-client/target-lisps:*install-target*
+               (cl-repository-client/target-lisps:platform-target *wasm*))
+             (a (system-install-path "cl-repo-lk-a" "1.0")))
+        (write-text (merge-pathnames "cl-repo-lk-b.asd" a)
+                    "(defsystem \"cl-repo-lk-b\" :version \"2.0\")")
+        (write-text (merge-pathnames "cl-repo-lk-extra.asd" a)
+                    "(defsystem \"cl-repo-lk-extra\" :version \"0.1\")"))
+      (sync dir :target *wasm* :locked t :export export)
+      (ok (probe-file (merge-pathnames "cl-repo-lk-b/cl-repo-lk-b.asd" export)))
+      (ng (probe-file (merge-pathnames "cl-repo-lk-a/cl-repo-lk-b.asd" export))
+          "a system with a package of its own comes from there alone")
+      (ok (probe-file (merge-pathnames "cl-repo-lk-a/cl-repo-lk-extra.asd" export))
+          "another stays"))))

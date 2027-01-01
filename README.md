@@ -48,6 +48,7 @@ In a directory with a `.asd`:
 
 ```sh
 cl-repo sync                         # install the dependencies and write cl-repo.lock
+cl-repo sync --target emscripten/wasm32 --export deps/   # resolve for another platform and copy the sources
 cl-repo test                         # sync, then run the test-op in a fresh image
 cl-repo ros -e '(asdf:load-system "my-lib")' -q   # sync, then start a Lisp on the project
 cl-repo info alexandria              # what the registry holds for a package

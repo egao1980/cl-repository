@@ -2,6 +2,7 @@
   (:use :cl)
   (:import-from :cl-repository-client/constraint-builder #:scan-installed-systems)
   (:import-from :cl-repository-client/scaffold #:*templates*)
+  (:import-from :cl-repository-client/target-lisps #:target-platforms)
   (:import-from :cli-protocol #:cli-command #:cli-option #:completion-shells #:emit-completion
                 #:cli-command-name #:cli-command-options #:cli-command-subcommands
                 #:cli-option-name #:option-takes-value-p #:cli-parse-error #:closest-name)
@@ -53,7 +54,8 @@
          (command "init" :options (list (option "template" :choices (mapcar #'car *templates*))
                                         (option "dir" :complete :directory)
                                         (option "author") (option "description") (option "license")))
-         (command "sync" :options sync)
+         (command "sync" :options (list* (option "target" :choices (target-platforms))
+                                         (option "export" :complete :directory) sync))
          (command "test" :options (list* (flag "coverage") (option "coverage-min")
                                          (option "coverage-html" :complete :directory)
                                          (option "coverage-lcov" :complete :file) sync))

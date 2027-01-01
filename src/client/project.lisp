@@ -37,11 +37,14 @@
   (:import-from :cl-repository-client/target-lisps
                 #:lisp-spec-family #:lisp-spec-version #:running-lisp-p #:running-lisp-family
                 #:*target-lisps* #:*install-target* #:run-targets #:target-families #:command-roswell-lisp
-                #:make-target #:target-family #:target-features #:target-systems #:*project-lisp*)
+                #:target-family #:running-target #:target-record #:*project-lisp*
+                #:platform-target #:cross-build-p)
   (:import-from :cl-repository-client/asdf-integration
                 #:configure-asdf-source-registry #:registry-search #:output-translations-form #:fasl-lock-form
                 #:quiet-deps-form
                 #:abcl-jna-form)
+  (:import-from :cl-repository-client/source-export
+                #:closure-sources #:check-target-natives #:export-sources)
   (:import-from :cl-repository-client/installer #:systems-root #:*requested-overlay*
                 #:system-install-path #:extract-layer)
   (:import-from :cl-repository-client/lookups #:with-lookups #:looking-up #:forget-lookups)
@@ -265,18 +268,22 @@
    its own deps (alexandria, cl-ppcre, …) sit beside it under
    CL_REPOSITORY_DEST. Without that tree they stay loaded but unfindable,
    so the dependency walk reports them missing while the plan skips them
-   as already loaded."
-  (remove-duplicates
-   (remove nil
-           (list* (uiop:ensure-directory-pathname directory)
-                  (append (qlfile-local-directories directory)
-                          (accepted-client-directories directory)
-                          (list (let ((root (systems-root)))
-                                  (when (probe-file root) root))
-                                (ignore-errors (client-source-tree))
-                                (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST")))))
-   :test #'uiop:pathname-equal
-   :from-end t))
+   as already loaded.
+   A build for a target platform (CROSS-BUILD-P) has neither client tree: the
+   client's packages carry this machine's natives (#657)."
+  (let ((cross (cross-build-p)))
+    (remove-duplicates
+     (remove nil
+             (list* (uiop:ensure-directory-pathname directory)
+                    (append (qlfile-local-directories directory)
+                            (unless cross (accepted-client-directories directory))
+                            (list (let ((root (systems-root)))
+                                    (when (probe-file root) root)))
+                            (unless cross
+                              (list (ignore-errors (client-source-tree))
+                                    (uiop:getenv-absolute-directory "CL_REPOSITORY_DEST"))))))
+     :test #'uiop:pathname-equal
+     :from-end t)))
 
 (defun register-project (directory)
   "Register the project, the installed systems, and the client trees.
@@ -1038,12 +1045,15 @@ install tree, since the project's .asd is read in this image."
   "TARGETS, and the Lisps DIR's cl-repo.lock was resolved for that are not
    among them, with the features it recorded: what a resolving sync
    resolves for, so a sync for one Lisp keeps what the lock holds for the
-   others."
-  (let ((recorded (and *use-lockfile* (read-lockfile-lisps (lockfile-path dir)))))
+   others. A lock without a record is the running Lisp's, which a build for a
+   target platform alone (#657) does not have among TARGETS."
+  (let* ((path (lockfile-path dir))
+         (recorded (and *use-lockfile* (read-lockfile-lisps path)))
+         (others (cond ((listp recorded) recorded)
+                       ((and (cross-build-p) (probe-file path)) (list (running-target t))))))
     (append targets
-            (and (listp recorded)
-                 (remove-if (lambda (lisp) (member (car lisp) targets :key #'car :test #'string=))
-                            recorded)))))
+            (remove-if (lambda (lisp) (member (car lisp) targets :key #'car :test #'string=))
+                       others))))
 
 (defun closure-package-names (dir system)
   "The packages the closure of the project in DIR (SYSTEM only, when given)
@@ -1358,14 +1368,8 @@ install tree, since the project's .asd is read in this image."
           (push old entries)))
       (setf entries (sort entries #'string< :key #'lockfile-entry-system)))
     (write-lockfile (mark-entry-lisps entries dir system *target-lisps*) path (project-inputs dir)
-                    (if (rest *target-lisps*)
-                        ;; keywords only: another image need not have a feature's package
-                        ;; (cffi-features:darwin)
-                        (mapcar (lambda (target)
-                                  (make-target (target-family target)
-                                               (remove-if-not #'keywordp (target-features target))
-                                               (target-systems target)))
-                                *target-lisps*)
+                    (if (or (rest *target-lisps*) (cross-build-p))
+                        (mapcar #'target-record *target-lisps*)
                         :none))
     (setf cl-repository-client/asdf-integration:*locked-versions*
           (mapcar (lambda (e) (cons (lockfile-entry-system e) (lockfile-entry-version e)))
@@ -1373,7 +1377,42 @@ install tree, since the project's .asd is read in this image."
     (msg "~&; cl-repo: wrote cl-repo.lock (~d package~:p)~%" (length entries))
     entries))
 
-(defun cmd-sync (&key (directory (uiop:getcwd)) system overlay locked (lock t) lisp (own-overlay t))
+(defun build-closure (dir system)
+  "(values names roots): the systems a build of the project in DIR (SYSTEM only,
+   when given) loads on the Lisp of this run alone, and the systems it starts
+   from. No tests and no :ci extras, unlike PROJECT-CLOSURE."
+  (let* ((*target-lisps* (list (or *install-target* (running-target))))
+         (roots (or (sync-system-names dir system) (qlfile-system-names dir)))
+         (closure '()))
+    (flet ((add (names missing minimums)
+             (when missing
+               (error "cl-repo: the build needs ~{~a~@[ ~a or later~]~^, ~}, which cl-repo cannot install~@[ for ~a~]"
+                      (loop for name in missing
+                            collect name
+                            collect (cdr (assoc name minimums :test #'string=)))
+                      (and *install-target* (target-family *install-target*))))
+             (setf closure (union closure names :test #'string=))))
+      (dolist (name roots)
+        (multiple-value-call #'add (dependency-closure name :also-tests nil)))
+      (let ((extensions (mapcar #'car (defsystem-depends-on-requirements dir))))
+        (when extensions
+          (multiple-value-bind (missing minimums names) (collect-missing-asdf-deps '() extensions)
+            (add names missing minimums)))))
+    (values closure roots)))
+
+(defun deliver-closure (dir system export)
+  "The end of a sync for a target platform or with --export: refuse packages
+   whose natives the target cannot have (CHECK-TARGET-NATIVES), and copy the
+   sources of the BUILD-CLOSURE to the directory EXPORT, when given (#657)."
+  (multiple-value-bind (names roots) (build-closure dir system)
+    (let ((packages (closure-sources names :checkout dir)))
+      (when (cross-build-p)
+        (check-target-natives packages *install-target*))
+      (when export
+        (export-sources packages export :roots roots :target *install-target*)))))
+
+(defun cmd-sync (&key (directory (uiop:getcwd)) system overlay locked (lock t) lisp (own-overlay t)
+                   target export)
   "Install what the .asd and qlfile ask for.
    Without SYSTEM, every system the project's top-level .asd files define:
    each primary system, with its secondary systems (\"foo/agent\") as local
@@ -1382,6 +1421,13 @@ install tree, since the project's .asd is read in this image."
    LISP (--lisp), else CL_REPOSITORY_LISP: a Roswell Lisp the project also
    runs on; (:feature EXPR DEP) dependencies are resolved for it and the
    running Lisp (RUN-TARGETS, #469).
+   TARGET (--target, \"emscripten/wasm32\"): a platform to build for
+   (PLATFORM-TARGET, #657), LISP then being the Lisp that runs there. The
+   dependencies are resolved for it alone, with its overlays, into a store of
+   its own. The lock keeps what it holds for other Lisps. A package of the
+   build with natives and none for TARGET signals TARGET-NATIVES-MISSING.
+   EXPORT (--export), a directory: gets a copy of the sources the build loads,
+   no tests (EXPORT-SOURCES).
    cl-repo.lock: when it is current (SYNC-FROM-LOCKFILE), the dependencies
    are installed from it, with no resolution and no tag listing. Otherwise
    they are resolved and the closure is written to it (WRITE-PROJECT-LOCK),
@@ -1407,8 +1453,12 @@ install tree, since the project's .asd is read in this image."
                (not (project-directory-p dir)))
       (error 'not-a-project :directory dir))
     (let* ((outer (null *sync-stack*))
-           (run (if outer (run-targets (test-lisp-spec lisp)) *target-lisps*))
-           (*install-target* (if outer (second run) *install-target*))
+           (run (cond ((not outer) *target-lisps*)
+                      (target (list (platform-target target (and (stringp lisp) lisp))))
+                      (t (run-targets (test-lisp-spec lisp)))))
+           (*install-target* (cond ((not outer) *install-target*)
+                                   (target (first run))
+                                   (t (second run))))
            (*use-lockfile* (and *use-lockfile* lock))
            (installs '())
            ;; the lock is written from the closure; no install adds to it
@@ -1464,9 +1514,12 @@ install tree, since the project's .asd is read in this image."
                 ;; the checkout's own published natives (#506): after the dependencies
                 ;; and the lock, which it never enters; before anything reads the .asd
                 ;; for the test (it picks grovel-cache/ at read time)
-                (when (and own-overlay outer (not *dry-run*) (project-directory-p dir)
+                (when (and own-overlay outer (not *dry-run*) (not (cross-build-p))
+                           (project-directory-p dir)
                            (supply-own-overlays dir system))
-                  (clear-project-systems dir))))))))))
+                  (clear-project-systems dir))
+                (when (and outer (not *dry-run*) (or target export))
+                  (deliver-closure dir system export))))))))))
 
 (defun project-directory-p (directory)
   "True when DIRECTORY holds a project: a top-level .asd file or a qlfile."

@@ -34,6 +34,33 @@ Quicklisp は Common Lisp ライブラリの導入には優れていますが、
 
 qlot を使っている場合、`cl-repo` も「プロジェクト単位で依存を管理する」という思想は同じですが、輸送層を置き換えます。qlot が Quicklisp/Ultralisp の distribution から取得するのに対し、`cl-repo` は OCI registry から直接取得します。また [OCICL](https://github.com/ocicl/ocicl) と完全互換で、`cl-repo` パッケージは OCICL クライアントで使え、その逆も可能です。さらに標準 OCI アーティファクトなので、Lisp ツールなしでも `oras` / `crane` / `skopeo` で直接取得できます。
 
+## 別のプラットフォーム向けのビルド
+
+```sh
+cl-repo sync my-app --target emscripten/wasm32 --export build/systems
+```
+
+`--target <os/arch>` はプロジェクトを別のプラットフォーム向けに解決する（[#657](https://github.com/egao1980/cl-repository/issues/657)）。`(:feature …)` 依存、`#+`、`#-` はターゲットの `*features*` に従い、overlay もターゲットのものが選ばれる。対象はターゲットだけで、このとき `--lisp` はそこで動く Lisp を指す。
+
+| `--target` | Lisp |
+| --- | --- |
+| `emscripten/wasm32` | `miser` |
+| `android/arm64`、`ios/arm64` | `ecl` |
+| `linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64`、`windows/amd64` | `sbcl` |
+
+それ以外のプラットフォームや、そこで cl-repo が知らない Lisp は `unknown-target` を通知する。クライアントやこのマシンの Lisp が持つものは、存在するとは数えない。パッケージは専用のストア `cl-repository/targets/<os>-<arch>-<lisp>/systems/` に入る。`cl-repo.lock` は `:lisps` の記録にターゲット（`"miser-emscripten-wasm32"`）を加え、他の Lisp のエントリを保つので、1 つの lock を両方に使える。
+
+ビルドがロードするパッケージで、ターゲット用のネイティブがないものは拒否される（コンディション `target-natives-missing`、終了コード 1、リスタート `continue` は Lisp ソースだけで続行）。
+
+- overlay はあるが、ターゲット用がない。
+- ロードするシステムに、ターゲットの features で除外されない `:native-library` または grovel コンポーネントがあり、ターゲット用のビルド済みファイルがない。
+
+そのような依存は `(:feature (:not :emscripten) "…")` で外すか、ターゲット用の overlay を公開する。テストシステムは検査しない。
+
+`--export <dir>` はビルドがロードするソースを `<dir>/<package>/` にコピーする。テスト、Lisp に付属するシステム、プロジェクト自身は含まない。`--target` なしでも使える。`<dir>/closure.sexp` はパッケージをバージョン、digest、システムとともに列挙し、このマシンのパスを含まない。`<dir>` をソースレジストリの `(:tree …)` に入れて使う。次のエクスポートはディレクトリを置き換え、パッケージが同じならそのまま残す。他のものが入っているディレクトリは拒否される（`export-directory-in-use`）。
+
+package-inferred-system がファイルから推論する依存は、今も cl-repo を動かす Lisp の features で読まれる。
+
 ## クライアントのインストール
 
 `install.sh` はクライアントを `~/.cl-repository-client`、コマンドを `~/.local/bin/cl-repo` に入れる。もう一度実行するとアップグレードする。`~/.cl-repository-client` は `~/.cl-repository-client.releases/` の下のリリースディレクトリへのシンボリックリンク。アップグレードは新しいクライアントを新しいリリースディレクトリに作り、`cl-repo --version` で確かめてから、1 回の rename でシンボリックリンクをそこに向ける。各 `cl-repo` は起動時のリリースディレクトリから動くので、アップグレード中に動いているコマンドは自分のクライアントを使い続け、失敗したアップグレードは古いクライアントを残す。直前のリリースは残り、それより古いものは 1 時間変更がなければ削除される。アップグレードでは、インストール済みのクライアントが新しいクライアントのパッケージを取得する（`cl-repo client-deps <ディレクトリ> <名前…>`、0.55.0 以降）。1 回の解決、並列ダウンロード、レイヤーキャッシュにより、約 6 分が 1 分未満になる。初回のインストール、古いクライアント、`CL_REPOSITORY_PLATFORM` の指定時、失敗時は、これまでどおり `oras` で 1 つずつ取得する。

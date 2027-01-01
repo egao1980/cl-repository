@@ -24,13 +24,13 @@
   (:import-from :cl-oci/annotations #:+ann-title+ #:+ann-version+ #:+cl-alias-for+)
   (:import-from :yason)
   (:import-from :cl-repository-client/target-lisps
-                #:*install-target* #:target-features #:target-family)
+                #:*install-target* #:target-features #:target-lisp)
   (:import-from :cl-repository-client/platform-resolver
                 #:features-os #:features-arch #:detect-local-platform
                 #:resolve-manifests #:index-platforms #:missing-platform-overlay)
   (:import-from :cl-repository-client/integrity #:record-file-manifest
                 #:verify-installed-system #:verification-result-status)
-  (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file)
+  (:import-from :cl-repository-client/atomic-file #:with-atomic-output-file #:read-sexp-file)
   (:import-from :cl-repository-client/lookups #:looking-up #:forget-lookups)
   (:import-from :cl-repository-client/blob-store #:stored-blob #:store-blob #:stored-octets)
   (:import-from :cffi)
@@ -77,7 +77,8 @@
            #:install-layer-jobs
            #:*systems-root*
            #:store-directory
-           #:rename-directory))
+           #:rename-directory
+           #:installed-missing-overlay))
 (in-package :cl-repository-client/installer)
 
 (defvar *systems-root* nil
@@ -97,7 +98,7 @@
   (unless *install-target*
     (return-from install-platform (detect-local-platform)))
   (let ((features (target-features *install-target*))
-        (family (target-family *install-target*)))
+        (family (target-lisp *install-target*)))
     (unless (and (plusp (length family))
                  (every (lambda (c) (or (alphanumericp c) (find c "-_"))) family))
       (error "Invalid Lisp family ~s" family))
@@ -177,6 +178,29 @@
       (file-error (e)
         (unless (equal digest (installed-index-digest dir))
           (error e))))))
+
+;;; #657: an install for another Lisp or platform says that its package has
+;;; native overlays and none of them is the target's.
+
+(defparameter +missing-overlay-file+ ".cl-repo-no-overlay.sexp")
+
+(defun record-missing-overlay (dir index overlay-descs os arch)
+  "Record in DIR, the tree of an install for *INSTALL-TARGET*, the platforms
+   INDEX has overlays for when OVERLAY-DESCS holds none for OS/ARCH."
+  (when (and *install-target*
+             (missing-platform-overlay index overlay-descs :os os :arch arch))
+    (with-atomic-output-file (out (merge-pathnames +missing-overlay-file+ dir))
+      (with-standard-io-syntax
+          (prin1 (mapcar (lambda (platform) (coerce platform '(simple-array character (*))))
+                         (index-platforms index))
+                 out)))))
+
+(defun installed-missing-overlay (dir)
+  "The platforms the package installed in DIR has native overlays for, when it
+   was installed without the one of its target. NIL otherwise."
+  (let ((file (probe-file (merge-pathnames +missing-overlay-file+
+                                           (uiop:ensure-directory-pathname dir)))))
+    (and file (read-sexp-file file))))
 
 ;;; #283: a tree that is not the image of its tag any more is installed
 ;;; again beside the old one and swapped in. Emptying it in place (#226)
@@ -810,6 +834,7 @@
                                                (extract-layer-stripping-prefix file target strip-prefix))))))))
          (when config
            (drop-sibling-asds target name (config-provides config)))
+         (record-missing-overlay target index overlay-descs os arch)
          (record-file-manifest target :known-digest #'written-digest)))
       ;; Create symlinks for provided system names
       (when config
