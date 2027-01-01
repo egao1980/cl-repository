@@ -5,7 +5,7 @@
   (:import-from :cl-repository-client/platform-resolver #:detect-local-os #:detect-local-arch)
   (:import-from :cl-repository-client/project
                 #:cmd-sync #:*use-lockfile* #:test-setup #:cl-repo-plist #:test-image-command
-                #:fresh-image-setup-forms #:with-portable-print-syntax
+                #:fresh-image-setup-forms #:image-setup-load-form #:with-portable-print-syntax
                 #:register-project #:discover-project-system)
   (:import-from :cl-repository-client/world
                 #:bundle-world #:miser-files #:missing-miser-files #:node-p #:vm-work-directory)
@@ -88,7 +88,7 @@
 (defun bundle-image-forms (name settings output checkout)
   "The fresh image's --eval forms: cl-repo's setup, load NAME, then SAVE."
   (with-portable-print-syntax
-    (append (fresh-image-setup-forms (list checkout))
+    (append (list (image-setup-load-form (fresh-image-setup-forms (list checkout))))
             (list (format nil "(asdf:load-system ~S)" name)
                   (format nil "(load ~S :verbose nil :print nil)"
                           (uiop:native-namestring (bundle-source)))

@@ -118,7 +118,8 @@
            #:test-lisp-unavailable
            #:no-tests-ran
            #:*no-tests-conditions*
-           #:image-setup-file))
+           #:image-setup-file
+           #:image-setup-load-form))
 (in-package :cl-repository-client/project)
 
 (defvar *default-ql-dist* "https://beta.quicklisp.org/dist/quicklisp.txt"
@@ -1942,11 +1943,12 @@ install tree, since the project's .asd is read in this image."
 
 (defun test-image-forms (name extras pre-test-file &optional own-directories marker token coverage)
   "The --eval forms of the test image, as strings. Each is read only when the
-   one before has run, so the ASDF package exists by the second. With MARKER
-   (a file) and TOKEN, the test form writes TOKEN there after ASDF:TEST-SYSTEM
-   returns (COMPLETION-MARKER-FORM, #276), in the same --eval (#365). The fasl
-   lock (FASL-LOCK-FORM) is in place before anything compiles (#162), and so
-   is the quieting of the dependencies' compiles: files outside
+   one before has run. The first loads FRESH-IMAGE-SETUP-FORMS from their file
+   (IMAGE-SETUP-LOAD-FORM, #678), so the ASDF package exists by the second.
+   With MARKER (a file) and TOKEN, the test form writes TOKEN there after
+   ASDF:TEST-SYSTEM returns (COMPLETION-MARKER-FORM, #276), in the same --eval
+   (#365). The fasl lock (FASL-LOCK-FORM) is in place before anything compiles
+   (#162), and so is the quieting of the dependencies' compiles: files outside
    OWN-DIRECTORIES print no notes or style-warnings (QUIET-DEPS-FORM, #248).
    Printed portably (WITH-PORTABLE-PRINT-SYNTAX, #190). COVERAGE (see
    RUN-TEST-IMAGE) instruments the project before it loads and writes the
@@ -1954,7 +1956,7 @@ install tree, since the project's .asd is read in this image."
   (with-portable-print-syntax
       (remove nil
               (append
-               (fresh-image-setup-forms own-directories)
+               (list (image-setup-load-form (fresh-image-setup-forms own-directories)))
                (list
                     (when coverage
                       (coverage-setup-form name coverage))
@@ -2017,6 +2019,14 @@ install tree, since the project's .asd is read in this image."
       (with-atomic-output-file (s file :element-type '(unsigned-byte 8) :keep-identical t)
         (write-sequence octets s)))
     file))
+
+(defun image-setup-load-form (forms)
+  "The text of one form that loads the IMAGE-SETUP-FILE of FORMS. A command
+   line carries this, never FORMS: they name every installed package, and a
+   Windows command line holds 32767 characters (#678)."
+  (with-portable-print-syntax
+    (format nil "(load ~S :verbose nil :print nil :external-format :utf-8)"
+            (namestring (image-setup-file forms)))))
 
 (defun call-with-image-setup (forms thunk)
   "Call THUNK with CL_REPO_IMAGE_SETUP naming the IMAGE-SETUP-FILE of FORMS,
@@ -2483,7 +2493,7 @@ install tree, since the project's .asd is read in this image."
                 :lisp spec))
     (drop-own-sbcl-home)
     (let* ((form (run-startup-form directory))
-           (args (lisp-startup (first argv) form (rest argv)))
+           (args (lisp-startup (first argv) (image-setup-load-form (list form)) (rest argv)))
            ;; the command and its children see the run image's own setup,
            ;; *no-debugger-form* included: nothing left out (#527, #413)
            (code (call-with-image-setup
