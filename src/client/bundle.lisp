@@ -8,7 +8,7 @@
                 #:fresh-image-setup-forms #:with-portable-print-syntax
                 #:register-project #:discover-project-system)
   (:import-from :cl-repository-client/world
-                #:bundle-world #:miser-files #:missing-miser-files #:node-p)
+                #:bundle-world #:miser-files #:missing-miser-files #:node-p #:vm-work-directory)
   (:export #:cmd-bundle
            #:bundle-settings
            #:bundle-executable-name
@@ -159,7 +159,9 @@
            (lambda (work)
              (let ((world (bundle-world
                            :directory directory :system name :target target
-                           :miser build :asdf asdf :work work :output output
+                           :miser build :asdf asdf :output output
+                           :work (or (vm-work-directory work)
+                                     (unsupported "--work ~a is on no drive; the wasm VM cannot read it" work))
                            :settings settings :script script :sync sync
                            :fail (lambda (code)
                                    (error 'bundle-build-failed :system name :exit-code code)))))

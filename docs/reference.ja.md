@@ -476,7 +476,7 @@ cl-repo bundle --target emscripten/wasm32 --miser ../miser --work /tmp/my-app-bu
 - `:entry-point`（ASDF のものも可）はワールドの toplevel。`:keep-functions` は JavaScript が名前で呼ぶ関数。どちらかが必要（`bundle-no-entry-point`）。
 - `:strip-level` または `--strip-level`、0 から 4、既定は 3。Miser の `save-the-world` が取り除く範囲。
 - `:after-load`: システムのロード後、ワールドの保存前に VM がロードするプロジェクトのファイル。`cl-user::*bundle-directory*` はバンドルになるディレクトリで、そこに書いたファイル（ロードしたシステムの JavaScript など）はバンドルに入る。
-- `--work <dir>` はソースとコンパイル済みファイルを次回のために残す。なければ一時ディレクトリを使い、毎回すべてコンパイルする。ワールドはこれらのディレクトリ名の一部を覚えているので、自分の名前を含まない場所を選ぶ。VM の出力は `log.txt` にあり、VM が失敗すると最後の数行を表示する（`bundle-build-failed`）。
+- `--work <dir>` はソースとコンパイル済みファイルを次回のために残す。なければ一時ディレクトリを使い、毎回すべてコンパイルする。ワールドはこれらのディレクトリ名の一部を覚えているので、自分の名前を含まない場所を選ぶ。VM の出力は `log.txt` にあり、VM が失敗すると最後の数行を表示する（`bundle-build-failed`）。Windows ではネットワーク共有ではなくドライブ上のディレクトリにする（`bundle-unsupported`）。プロジェクト、`--miser`、`--output` は別のドライブでもよい。
 
 ディレクトリには `<name>.mir`、`miser-worker.js`、`miser-worker.wasm`、`:after-load` のファイル、`bundle.sexp` が入る。マニフェストは `:EXECUTABLE NIL`、`:OS "emscripten"`、`:ARCH "wasm32"` で、`:LIBRARIES`、`:HELPERS`、`:LICENSES` の代わりに `:WORLD`、`:ENTRY-POINT`、`:KEEP-FUNCTIONS`、`:VM`（ファイル）、`:DATA`（その他のファイル）、`:PACKAGES`（各パッケージの名前とバージョン）を持つ。ページ、worker スクリプト、service worker はアプリケーション側で用意する。ファイルがあるのに `bundle.sexp` がない出力ディレクトリは拒否される（`export-directory-in-use`）。
 

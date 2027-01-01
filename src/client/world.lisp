@@ -12,7 +12,9 @@
            #:world-vm-command
            #:miser-files
            #:missing-miser-files
-           #:node-p))
+           #:node-p
+           #:name-without-drive
+           #:vm-work-directory))
 (in-package :cl-repository-client/world)
 
 ;;; `cl-repo bundle --target emscripten/wasm32` (#657): a Miser world of the
@@ -49,17 +51,49 @@
   (eql 0 (ignore-errors
            (nth-value 2 (uiop:run-program '("node" "--version") :ignore-error-status t)))))
 
+;;; The wasm VM has Unix pathnames under Node.js, on Windows too (#672). There it
+;;; gets names without their drive, and Node.js is started on that drive. All it
+;;; reads and writes is below the work directory, so the project, the Miser build
+;;; and the output can be on any drive.
+
+(defun name-without-drive (native)
+  "The Windows name NATIVE, an absolute one on a drive, for a program with Unix
+   pathnames that runs on that drive: no drive, and / for \\. NIL for any other
+   name, such as a network share's."
+  (when (and (> (length native) 2)
+             (alpha-char-p (char native 0))
+             (char= (char native 1) #\:)
+             (find (char native 2) "/\\"))
+    (substitute #\/ #\\ (subseq native 2))))
+
+(defun vm-name (pathname)
+  "The name of PATHNAME for the wasm VM."
+  (let ((native (uiop:native-namestring pathname)))
+    (if (uiop:os-windows-p)
+        (name-without-drive native)
+        native)))
+
+(defun vm-work-directory (work)
+  "The directory WORK, as the wasm VM can use it; NIL when it cannot (Windows, no
+   drive)."
+  (if (uiop:os-windows-p)
+      (let ((work (merge-pathnames work (uiop:getcwd))))
+        (and (vm-name work) work))
+      work))
+
 (defun world-vm-command (vm)
   "The command that starts the wasm VM of the directory VM under Node.js."
-  (list "node" (uiop:native-namestring (merge-pathnames "miser.js" vm))
+  (list "node" (vm-name (merge-pathnames "miser.js" vm))
         "--control-stack-size" "16"
-        (uiop:native-namestring (merge-pathnames "miser.mir" vm))))
+        (vm-name (merge-pathnames "miser.mir" vm))))
 
-(defun run-vm (arguments log)
-  "Run the command ARGUMENTS with its output in the file LOG. → exit code."
+(defun run-vm (arguments log &optional directory)
+  "Run the command ARGUMENTS in DIRECTORY (default: this process's) with its
+   output in the file LOG. → exit code."
   (nth-value 2 (uiop:run-program arguments :ignore-error-status t :input nil
                                            :output log :error-output :output
-                                           :if-output-exists :supersede)))
+                                           :if-output-exists :supersede
+                                           :directory directory)))
 
 (defun form-arguments (forms)
   "-e FORM for each of FORMS, printed for another Lisp."
@@ -71,10 +105,13 @@
   (let ((lines (uiop:read-file-lines log)))
     (nthcdr (max 0 (- (length lines) count)) lines)))
 
-(defun run-step (what command log fail)
-  "RUN-VM; when it fails, print the end of LOG and call FAIL with the exit code."
+(defun run-step (what command work fail)
+  "Run COMMAND, made of VM-NAMEs below the directory WORK, with its output in
+   WORK/log.txt. When it fails, print the end of that and call FAIL with the
+   exit code."
   (msg "~&; cl-repo: ~a~%" what)
-  (let ((code (run-vm command log)))
+  (let* ((log (merge-pathnames "log.txt" work))
+         (code (run-vm command log (and (uiop:os-windows-p) work))))
     (unless (eql code 0)
       (format *error-output* "~&~{~a~%~}" (log-tail log))
       (funcall fail code))))
@@ -109,7 +146,7 @@
 (defun world-variables (work name settings)
   "The DEFVAR forms roswell/miser-world.lisp reads, with the world of NAME
    going to WORK/out/. The variables are CL-USER's, the VM's package."
-  (flet ((path (relative) (uiop:native-namestring (merge-pathnames relative work)))
+  (flet ((path (relative) (vm-name (merge-pathnames relative work)))
          (var (name value) `(defvar ,(intern name :cl-user) ',value)))
     (let ((after-load (getf settings :after-load)))
       (list `(push (pathname ,(path "vm/modules/"))
@@ -183,14 +220,14 @@
   "Save SYSTEM of the project in DIRECTORY as a Miser world for TARGET in
    OUTPUT, with the VM of the build directory MISER and bundle.sexp. SETTINGS:
    BUNDLE-SETTINGS of it. SCRIPT: roswell/miser-world.lisp. SYNC: options of
-   CMD-SYNC. WORK, a directory, keeps the copies and the compiled files for the
-   next time. FAIL is called with the exit code of a VM that fails.
+   CMD-SYNC. WORK, a VM-WORK-DIRECTORY, keeps the copies and the compiled files
+   for the next time. FAIL is called with the exit code of a VM that fails.
    → the world's pathname."
   (let* ((work (uiop:ensure-directory-pathname work))
          (out (merge-pathnames "out/" work))
          (project (merge-pathnames "project/" work))
-         (log (merge-pathnames "log.txt" work))
          (tape (merge-pathnames "asdf.tape" work))
+         (work-script (merge-pathnames "miser-world.lisp" work))
          (vm (prepare-work work miser asdf))
          (world (format nil "~a.mir" (getf settings :name))))
     (check-output output)
@@ -200,18 +237,19 @@
     (copy-package-tree directory project :except (list work output))
     (delete-tree out)
     (ensure-directories-exist out)
+    (uiop:copy-file script work-script)
     (unless (probe-file tape)
       (run-step "compiling ASDF on the wasm VM"
                 (append (world-vm-command vm)
                         (form-arguments
-                         `((compile-file ,(uiop:native-namestring (merge-pathnames "asdf.lisp" vm))
-                                         :output-file ,(uiop:native-namestring tape)))))
-                log (lambda (code) (uiop:delete-file-if-exists tape) (funcall fail code))))
+                         `((compile-file ,(vm-name (merge-pathnames "asdf.lisp" vm))
+                                         :output-file ,(vm-name tape)))))
+                work (lambda (code) (uiop:delete-file-if-exists tape) (funcall fail code))))
     (run-step (format nil "loading ~a on the wasm VM and saving its world" system)
               (append (world-vm-command vm)
                       (form-arguments (world-variables work system settings))
-                      (list "-l" (uiop:native-namestring tape) "-l" (uiop:native-namestring script)))
-              log fail)
+                      (list "-l" (vm-name tape) "-l" (vm-name work-script)))
+              work fail)
     (unless (probe-file (merge-pathnames world out))
       (funcall fail 0))
     (dolist (name *world-vm-files*)
