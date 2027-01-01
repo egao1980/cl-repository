@@ -1476,7 +1476,7 @@
    source registry (so before anything compiles), and so does the startup
    form of `cl-repo run`."
   (let ((lock (cl-repository-client/asdf-integration:fasl-lock-form))
-        (forms (cl-repository-client/project::test-image-forms "x" nil nil)))
+        (forms (cl-repository-client/project:fresh-image-setup-forms nil)))
     (ok lock "this client has roswell/fasl-lock.lisp")
     (let ((at (position (cl-repository-client/project::with-portable-print-syntax
                             (format nil "~S" lock))
@@ -1516,7 +1516,7 @@
   (let ((jna (cl-repository-client/asdf-integration:abcl-jna-form)))
     (if (null jna)
         (skip "the cl-repository-client registered here has no roswell/abcl-jna.lisp")
-        (let ((forms (cl-repository-client/project::test-image-forms "x" nil nil)))
+        (let ((forms (cl-repository-client/project:fresh-image-setup-forms nil)))
           (let ((at (position (cl-repository-client/project::with-portable-print-syntax
                                 (format nil "~S" jna))
                               forms :test #'equal))
@@ -1591,7 +1591,8 @@
   (let ((dir (%probe-project)))
     (unwind-protect
         (let ((run (cl-repository-client/project::run-startup-form dir))
-              (image (cl-repository-client/project::test-image-forms "x" nil nil)))
+              (image (append (cl-repository-client/project:fresh-image-setup-forms nil)
+                             (cl-repository-client/project::test-image-forms "x" nil nil))))
           (ok (not (search "#A" run)) "run startup form: no #A")
           (ok (every (lambda (f) (not (search "#A" f))) image) "test image forms: no #A")
           (ok (search "fasl-lock.lisp\"" run) "the fasl lock path is a plain string")

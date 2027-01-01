@@ -1,7 +1,9 @@
 (defpackage :cl-repository-client/tests/image-setup-test
   (:use :cl :rove)
   (:import-from :rove-fixtures #:with-fixture)
-  (:import-from :cl-repository-test-support/fixtures #:scratch-directory #:environment))
+  (:import-from :cl-repository-test-support #:with-asdf-state)
+  (:import-from :cl-repository-test-support/fixtures
+                #:scratch-directory #:environment #:function-stubs))
 
 (in-package :cl-repository-client/tests/image-setup-test)
 
@@ -87,3 +89,98 @@
               (skip "this image has a debugger: its fasl key differs by design (#439)")
               (ok (equal (second parent) (second lines)) "the same fasl"))))))
   #-sbcl (skip "the child is started from SBCL's runtime and core"))
+
+;;; cl-repository#678: the setup names every installed package, and with 218
+;;; of them its text no longer fitted a Windows command line (32767 characters).
+
+(defparameter *many-packages* 400)
+
+(defun %call-with-many-packages (fn)
+  "Call FN with a project directory and a file its test-op writes: what the
+   fresh image resolves. The store holds *MANY-PACKAGES* packages in two
+   versions each, so the project's source registry names a tree for each.
+   The registry index of each goes to a cache that is deleted afterwards."
+  (with-asdf-state ()
+    (with-fixture (root scratch-directory)
+      (with-fixture (setenv environment)
+        (funcall setenv "XDG_CACHE_HOME" (uiop:native-namestring (merge-pathnames "cache/" root)))
+        (let* ((cl-repository-client/installer:*systems-root* (merge-pathnames "systems/" root))
+               (project (merge-pathnames "project/" root))
+               (answer (merge-pathnames "answer.txt" root))
+               (form (%answer-form (format nil "cl-repo-many-~3,'0d" (1- *many-packages*)) answer)))
+          (dotimes (i *many-packages*)
+            (dolist (version '("1.0" "2.0"))
+              (let* ((name (format nil "cl-repo-many-~3,'0d" i))
+                     (file (merge-pathnames (format nil "~a/~a/~a.asd" name version name)
+                                            cl-repository-client/installer:*systems-root*)))
+                (ensure-directories-exist file)
+                (with-open-file (s file :direction :output)
+                  (format s "(defsystem ~s :version ~s)" name version)))))
+          (ensure-directories-exist project)
+          (with-open-file (s (merge-pathnames "cl-repo-678.asd" project) :direction :output)
+            (format s "(defsystem \"cl-repo-678\" :entry-point \"cl-user::none\" :perform (test-op (o c) ~a))"
+                    form))
+          (unwind-protect (funcall fn project answer form)
+            (asdf:clear-system "cl-repo-678")))))))
+
+(defun %answer-form (name answer)
+  "The text of a form that writes the version NAME resolves to, to ANSWER."
+  (format nil "(with-open-file (s ~s :direction :output) (write-string (asdf:component-version (asdf:find-system ~s)) s))"
+          (namestring answer) name))
+
+(defun %runtime-argv (&rest arguments)
+  "`sbcl ARGUMENTS`, by the running SBCL's own runtime and core."
+  #+sbcl
+  (list* (uiop:native-namestring sb-ext:*runtime-pathname*)
+         "--core" (uiop:native-namestring sb-ext:*core-pathname*)
+         "--noinform" "--non-interactive" "--no-sysinit" "--no-userinit"
+         arguments)
+  #-sbcl arguments)
+
+(defun %command-length (thunk &key (start t))
+  "The characters of the last command line THUNK gives UIOP:RUN-PROGRAM.
+   START NIL: it starts nothing and says exit code 0."
+  (let ((argv nil)
+        (run-program #'uiop:run-program))
+    (with-fixture (stub function-stubs)
+      (funcall stub 'uiop:run-program
+               (lambda (command &rest options)
+                 (setf argv command)
+                 (if start
+                     (apply run-program command options)
+                     (values nil nil 0))))
+      (funcall thunk))
+    (reduce #'+ argv :key (lambda (word) (1+ (length word))))))
+
+(deftest issue-678-many-packages-fit-the-command-line
+  "The images start with the whole registry, and on every OS no command line
+   grows with the store: 8191 characters is what cmd.exe takes, the least of
+   the Windows limits. One test: a store this size takes seconds to scan."
+  (if (cl-repository-client/project:test-image-command)
+      (%call-with-many-packages
+       (lambda (project answer form)
+         (testing "cl-repo test"
+           (let ((length (%command-length
+                          (lambda ()
+                            (cl-repository-client/project:cmd-test
+                             :directory project :system "cl-repo-678" :sync nil)))))
+             (ok (equal "2.0" (uiop:read-file-string answer)) "the image has the project's registry")
+             (ok (< 0 length 8191) (format nil "~d characters" length))))
+         (testing "cl-repo run"
+           (delete-file answer)
+           (let ((length (%command-length
+                          (lambda ()
+                            (cl-repository-client/project:cmd-run (%runtime-argv "--eval" form)
+                                                                  :directory project)))))
+             (ok (equal "2.0" (uiop:read-file-string answer)) "the image has the project's registry")
+             (ok (< 0 length 8191) (format nil "~d characters" length))))
+         (testing "cl-repo bundle"
+           (let ((length (%command-length
+                          (lambda ()
+                            (ok (signals (cl-repository-client/bundle:cmd-bundle
+                                          :directory project :system "cl-repo-678" :sync nil)
+                                         'cl-repository-client/bundle:bundle-build-failed)
+                                "nothing was started"))
+                          :start nil)))
+             (ok (< 0 length 8191) (format nil "~d characters" length))))))
+      (skip "needs an SBCL whose core is a separate file")))
