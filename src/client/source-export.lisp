@@ -25,7 +25,8 @@
            #:export-sources
            #:export-directory-in-use
            #:export-directory-in-use-directory
-           #:export-directory-in-use-entry))
+           #:export-directory-in-use-entry
+           #:copy-package-tree))
 (in-package :cl-repository-client/source-export)
 
 ;;; The sources a project's build loads, for a target platform or for this
@@ -172,12 +173,13 @@ CL_SOURCE_REGISTRY)."
   (append (mapcar #'file-namestring (uiop:directory-files directory))
           (mapcar (lambda (d) (car (last (pathname-directory d)))) (uiop:subdirectories directory))))
 
-(defun copy-package-tree (from to)
+(defun copy-package-tree (from to &key except)
   "Copy FROM to the new directory TO, without version control, other tools'
-   state and *STATE-FILES*. cp keeps modes (helper programs of an overlay) and
-   dates."
+   state, *STATE-FILES* and the directories EXCEPT. cp keeps modes (helper
+   programs of an overlay) and dates."
   (ensure-directories-exist to)
   (let ((skip '(".git" ".qlot" ".cl-repository"))
+        (except (remove nil (mapcar #'uiop:truename* except)))
         (files (remove-if (lambda (file) (member (file-namestring file) *state-files* :test #'string=))
                           (uiop:directory-files from))))
     (if (uiop:os-windows-p)
@@ -189,8 +191,10 @@ CL_SOURCE_REGISTRY)."
                             :error-output :string)))
     (dolist (directory (uiop:subdirectories from))
       (let ((name (car (last (pathname-directory directory)))))
-        (unless (member name skip :test #'string=)
-          (copy-package-tree directory (merge-pathnames (format nil "~a/" name) to)))))))
+        (unless (or (member name skip :test #'string=)
+                    (member (uiop:truename* directory) except :test #'uiop:pathname-equal))
+          (copy-package-tree directory (merge-pathnames (format nil "~a/" name) to)
+                             :except except))))))
 
 (defun drop-carried-asds (to packages)
   "Delete from each exported package in TO the top-level .asd files of systems

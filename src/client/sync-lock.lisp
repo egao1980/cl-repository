@@ -87,7 +87,8 @@
            #:client-releases-below
            #:client-release-below-floor
            #:locked-releases-below-floor
-           #:locked-releases-below-floor-releases))
+           #:locked-releases-below-floor-releases
+           #:file-content-digest))
 (in-package :cl-repository-client/sync-lock)
 
 ;;; cl-repo.lock as the record of a project's dependency closure: the

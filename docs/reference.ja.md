@@ -458,6 +458,28 @@ Windows ではコピーした DLL のインポートテーブルをたどりま�
 
 対象外: アイコン、`.app`、AppImage、アーカイブ、インストーラ（このディレクトリから別のツールで作ります）、CCL と ECL。
 
+### ブラウザ向けの Miser ワールド
+
+```sh
+cl-repo bundle --target emscripten/wasm32 --miser ../miser --work /tmp/my-app-build
+```
+
+`--target emscripten/wasm32` を付けると、`bundle` は実行ファイルの代わりに [Miser](https://github.com/egao1980/miser) のワールドを保存する（[#657](https://github.com/egao1980/cl-repository/issues/657)）。ビルドのソースをターゲット向けにエクスポートし（[別のプラットフォーム向けのビルド](#別のプラットフォーム向けのビルド) を参照。拒否の条件も同じ）、読み取り時の features をターゲットのものにするため Node.js 上の WebAssembly VM でロードし、余分を除いたワールドを保存する。Node.js と、`--miser` に `make release` と `make wasm wasm-worker` を済ませた checkout が必要。Miser 用の `asdf.lisp` は `build/libraries/miser-asdf/` に置くか `--asdf <file>` で指定する。
+
+```lisp
+:properties (:cl-repo (:bundle (:name "app"
+                                :keep-functions ("my-app:start" "my-app:entry")
+                                :strip-level 3
+                                :after-load "web/after-load.lisp")))
+```
+
+- `:entry-point`（ASDF のものも可）はワールドの toplevel。`:keep-functions` は JavaScript が名前で呼ぶ関数。どちらかが必要（`bundle-no-entry-point`）。
+- `:strip-level` または `--strip-level`、0 から 4、既定は 3。Miser の `save-the-world` が取り除く範囲。
+- `:after-load`: システムのロード後、ワールドの保存前に VM がロードするプロジェクトのファイル。`cl-user::*bundle-directory*` はバンドルになるディレクトリで、そこに書いたファイル（ロードしたシステムの JavaScript など）はバンドルに入る。
+- `--work <dir>` はソースとコンパイル済みファイルを次回のために残す。なければ一時ディレクトリを使い、毎回すべてコンパイルする。ワールドはこれらのディレクトリ名の一部を覚えているので、自分の名前を含まない場所を選ぶ。VM の出力は `log.txt` にあり、VM が失敗すると最後の数行を表示する（`bundle-build-failed`）。
+
+ディレクトリには `<name>.mir`、`miser-worker.js`、`miser-worker.wasm`、`:after-load` のファイル、`bundle.sexp` が入る。マニフェストは `:EXECUTABLE NIL`、`:OS "emscripten"`、`:ARCH "wasm32"` で、`:LIBRARIES`、`:HELPERS`、`:LICENSES` の代わりに `:WORLD`、`:ENTRY-POINT`、`:KEEP-FUNCTIONS`、`:VM`（ファイル）、`:DATA`（その他のファイル）、`:PACKAGES`（各パッケージの名前とバージョン）を持つ。ページ、worker スクリプト、service worker はアプリケーション側で用意する。ファイルがあるのに `bundle.sexp` がない出力ディレクトリは拒否される（`export-directory-in-use`）。
+
 ## Lisp の実行
 
 `cl-repo run -- <command…>` は sync してからコマンドを実行する。Lisp（ros、sbcl、ccl、ecl、abcl）は source registry を設定済みの状態で起動し、`CL_SOURCE_REGISTRY` はエクスポートしない。`cl-repo ros …` は `cl-repo run -- ros …` の短縮形（他の Lisp も同様）。先頭の `--system NAME` / `--overlay NAME` は cl-repo のオプションで、それ以降は `--help` や `ros run` も含めてそのまま Lisp に渡す。`cl-repo ros` は Roswell を `+Q`（Quicklisp なし）で起動する。プロジェクトのレジストリにないシステムは Roswell の Quicklisp dist から読み込まれず、ロードに失敗する。引数に `-Q` を入れると Quicklisp が再び有効になる。

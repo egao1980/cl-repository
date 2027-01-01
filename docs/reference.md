@@ -458,6 +458,28 @@ New keys may be added. If the meaning of one changes, `:bundle-format` goes up.
 
 Not covered: icons, `.app` bundles, AppImage, archives and installers (other tools make them from this directory), CCL and ECL.
 
+### A Miser world for the browser
+
+```sh
+cl-repo bundle --target emscripten/wasm32 --miser ../miser --work /tmp/my-app-build
+```
+
+With `--target emscripten/wasm32`, `bundle` saves a [Miser](https://github.com/egao1980/miser) world instead of an executable ([#657](https://github.com/egao1980/cl-repository/issues/657)). It exports the build's sources for the target (see [Build for another platform](#build-for-another-platform), with the same refusals), loads them on the WebAssembly VM under Node.js, because read-time features are the target's, and saves the stripped world. Needs Node.js and, in `--miser`, a checkout after `make release` and `make wasm wasm-worker`, with Miser's `asdf.lisp` in `build/libraries/miser-asdf/` or named by `--asdf <file>`.
+
+```lisp
+:properties (:cl-repo (:bundle (:name "app"
+                                :keep-functions ("my-app:start" "my-app:entry")
+                                :strip-level 3
+                                :after-load "web/after-load.lisp")))
+```
+
+- `:entry-point` (ASDF's too) is the world's toplevel. `:keep-functions` are what JavaScript calls by name. One of the two is needed (`bundle-no-entry-point`).
+- `:strip-level` or `--strip-level`, 0 to 4, default 3: what Miser's `save-the-world` leaves out.
+- `:after-load`: a file of the project that the VM loads after the system and before it saves the world. `cl-user::*bundle-directory*` is the directory that becomes the bundle: files written there are part of it, such as the JavaScript of the loaded systems.
+- `--work <dir>` keeps the sources and compiled files for the next time. Without it a temporary directory is used and everything is compiled again. A world remembers the names of some of these directories, so choose one that does not name you. `log.txt` there has the VM's output; when the VM fails its last lines are printed (`bundle-build-failed`).
+
+The directory has `<name>.mir`, `miser-worker.js`, `miser-worker.wasm`, the files of `:after-load` and `bundle.sexp`. The manifest has `:EXECUTABLE NIL`, `:OS "emscripten"`, `:ARCH "wasm32"` and, in place of `:LIBRARIES`, `:HELPERS` and `:LICENSES`, the keys `:WORLD`, `:ENTRY-POINT`, `:KEEP-FUNCTIONS`, `:VM` (files), `:DATA` (the other files) and `:PACKAGES` (name and version of each). The page, the worker script and the service worker are the application's. An output directory that has files and no `bundle.sexp` is refused (`export-directory-in-use`).
+
 ## Run a Lisp
 
 `cl-repo run -- <command…>` syncs, then runs the command. A Lisp (ros, sbcl, ccl, ecl, abcl) starts with the source registry already set; `CL_SOURCE_REGISTRY` is not exported. `cl-repo ros …` is short for `cl-repo run -- ros …`, and the same goes for the other Lisps. Leading `--system NAME` / `--overlay NAME` are cl-repo's; everything after goes to the Lisp unchanged, `--help` and `ros run` included. `cl-repo ros` starts Roswell with `+Q`, without Quicklisp: a system the project registry lacks fails to load instead of coming from Roswell's Quicklisp dist. A `-Q` among the arguments turns Quicklisp on again.
